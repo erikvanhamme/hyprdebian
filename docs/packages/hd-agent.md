@@ -118,7 +118,7 @@ The layout is described in [hd-dashboard](hd-dashboard.md#reports); `hd-agent` f
 | Units | `systemctl is-system-running` and the failed units. |
 | Updates | The packages `apt full-upgrade` would upgrade, from the package lists apt has now (`hd-agent` does not run `apt update`), when the lists were updated, the last upgrade in the apt history, and whether a reboot is pending, as `hd-reboot-check` of hd-base finds it: a newer kernel, a new ZFS module, or `/run/reboot-required`. |
 | Snapshot | The newest `hd-up-` snapshot of `rpool/hyprdebian`, see `hd-up` in [hd-base](hd-base.md). |
-| Timers | The enabled timers in `/etc/systemd/system`, those of the admin, and the `hd-*` timers of the packages in `/usr/lib/systemd/system`, with the last and next run and the result of their service. `hd-agent.timer` itself is left out. |
+| Timers | The enabled timers in `/etc/systemd/system`, those of the admin, and the `hd-*` timers of the packages in `/usr/lib/systemd/system`, with the last and next run, from `systemctl list-timers -o json`, which gives them on systemd 257 of trixie as well, the next run of a monotonic timer too, and the result of their service. `hd-agent.timer` itself is left out. |
 | Jobs | The stored jobs, see [Jobs](#jobs): those that have not ended as `scheduled`, also a running one, and the ended ones with their result, start and end time. |
 
 The report is of `FORMAT` 2, which `hd-dashboard` knows from version 0.11 on; update the dashboard before the systems.

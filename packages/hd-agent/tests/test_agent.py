@@ -140,11 +140,58 @@ class TestParsing(unittest.TestCase):
         self.assertEqual(agent.parse_snapshots(text), {"name": "hd-up-2026-10-02_100000", "time": 300})
         self.assertIsNone(agent.parse_snapshots(None))
 
-    def test_systemd_timestamps(self):
-        properties = agent.parse_properties("LastTriggerUSec=@1792114200\nNextElapseUSecRealtime=\n")
+    def test_timer_times_of_systemd_257(self):
+        # systemctl list-timers --all -o json of systemd 257, on trixie (git).
+        output = ('[{"next":1796095800000000,"left":1796095800000000,"last":1795491006553644,'
+                  '"passed":551925213438,"unit":"hd-up.timer","activates":"hd-up.service"}]\n')
 
-        self.assertEqual(agent.unix_time(properties["LastTriggerUSec"]), 1792114200)
-        self.assertIsNone(agent.unix_time(properties["NextElapseUSecRealtime"]))
+        self.assertEqual(agent.parse_list_timers(output),
+                         {"hd-up.timer": {"last": 1795491006, "next": 1796095800}})
+
+    def test_timer_times_of_systemd_262(self):
+        # systemctl list-timers --all -o json of systemd 262, on unstable (beast).
+        output = ('[{"next":1796095800000000,"left":1796095800000000,"last":1795537736292753,'
+                  '"passed":0,"unit":"hd-up.timer","activates":"hd-up.service"}]\n')
+
+        self.assertEqual(agent.parse_list_timers(output),
+                         {"hd-up.timer": {"last": 1795537736, "next": 1796095800}})
+
+    def test_timer_that_never_ran(self):
+        output = ('[{"next":1796095800000000,"left":1796095800000000,"last":null,"passed":null,'
+                  '"unit":"backup.timer","activates":"backup.service"},'
+                  '{"next":null,"left":null,"last":1795491006553644,"passed":551925213438,'
+                  '"unit":"once.timer","activates":"once.service"}]')
+
+        self.assertEqual(agent.parse_list_timers(output),
+                         {"backup.timer": {"last": None, "next": 1796095800},
+                          "once.timer": {"last": 1795491006, "next": None}})
+
+    def test_no_timer_times(self):
+        for output in (None, "", "not json", "{}", '[1, {"next": 1}]'):
+            with self.subTest(output=output):
+                self.assertEqual(agent.parse_list_timers(output), {})
+
+    def test_collect_timers(self):
+        def fake_run(*args, check=True):
+            if args[:2] == ("systemctl", "list-timers"):
+                return ('[{"next":1796095800000000,"last":1795491006553644,"unit":"hd-up.timer",'
+                        '"activates":"hd-up.service"}]')
+            if args[:3] == ("systemctl", "show", "hd-up.timer"):
+                return "UnitFileState=enabled\nTriggers=hd-up.service\n"
+            if args[:3] == ("systemctl", "show", "hd-up.service"):
+                return "Result=success\n"
+            if args[:3] == ("systemctl", "show", "off.timer"):
+                return "UnitFileState=disabled\nTriggers=off.service\n"
+            return None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("hd-up.timer", "off.timer", agent.OWN_TIMER):
+                open(os.path.join(tmp, name), "w").close()
+            with unittest.mock.patch.object(agent, "run", fake_run):
+                timers = agent.collect_timers([os.path.join(tmp, "*.timer")])
+
+        self.assertEqual(timers, [{"unit": "hd-up.timer", "service": "hd-up.service", "last": 1795491006,
+                                   "next": 1796095800, "result": "success"}])
 
     def test_arrays_use_the_name_in_dev_md(self):
         with tempfile.TemporaryDirectory() as tmp:

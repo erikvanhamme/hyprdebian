@@ -369,39 +369,62 @@ def parse_properties(text):
     return properties
 
 
-def unix_time(value):
-    """Converts a timestamp of `systemctl show --timestamp=unix` (@1792114200) to a number."""
-    if value and value.startswith("@"):
-        return int(value[1:])
+def parse_list_timers(output):
+    """The last and next run of each timer, in seconds since the epoch, from the JSON of
+    `systemctl list-timers --all -o json`, such as {"hd-up.timer": {"last": 1795491006, "next":
+    1796095800}}. systemd gives them in microseconds, and null for a timer that never ran or will
+    not run again; those are None. `systemctl show --timestamp=unix` is not used, as systemd 257
+    of trixie ignores --timestamp there."""
+    try:
+        entries = json.loads(output or "")
+    except ValueError:
+        return {}
+    if not isinstance(entries, list):
+        return {}
 
-    return None
+    times = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("unit"), str):
+            continue
+        times[entry["unit"]] = {key: seconds(entry.get(key)) for key in ("last", "next")}
+
+    return times
+
+
+def seconds(microseconds):
+    """Converts a time of systemd in microseconds since the epoch to seconds, or None when there is
+    none."""
+    if isinstance(microseconds, bool) or not isinstance(microseconds, int) or microseconds <= 0:
+        return None
+
+    return microseconds // 1000000
 
 
 def collect_timers(timer_globs=TIMER_GLOBS):
-    """Returns the enabled timers of the admin and of the hyprdebian packages, with the result of the
-    last run of their service."""
+    """Returns the enabled timers of the admin and of the hyprdebian packages, with their last and
+    next run and the result of the last run of their service."""
     timers = []
     names = sorted({os.path.basename(path) for pattern in timer_globs for path in glob.glob(pattern)})
+    times = parse_list_timers(run("systemctl", "list-timers", "--all", "-o", "json"))
 
     for timer in names:
         if timer == OWN_TIMER:
             continue
 
-        properties = parse_properties(run(
-            "systemctl", "show", "--timestamp=unix", timer,
-            "-p", "UnitFileState,Triggers,LastTriggerUSec,NextElapseUSecRealtime"))
+        properties = parse_properties(run("systemctl", "show", timer, "-p", "UnitFileState,Triggers"))
 
         if properties.get("UnitFileState") != "enabled":
             continue
 
         service = properties.get("Triggers", "").split(" ")[0]
         result = parse_properties(run("systemctl", "show", service, "-p", "Result"))
+        timer_times = times.get(timer, {})
 
         timers.append({
             "unit": timer,
             "service": service,
-            "last": unix_time(properties.get("LastTriggerUSec")),
-            "next": unix_time(properties.get("NextElapseUSecRealtime")),
+            "last": timer_times.get("last"),
+            "next": timer_times.get("next"),
             "result": result.get("Result", ""),
         })
 
