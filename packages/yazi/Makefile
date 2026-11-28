@@ -50,7 +50,7 @@ BUILD := build
 # The release of yazi, without the v of its tag, and the revision of the
 # package of it.
 YAZI_VERSION := 26.9.1
-DEB_REVISION := 3
+DEB_REVISION := 4
 
 DEB_NAME := yazi
 DEB_VERSION := $(YAZI_VERSION)-$(DEB_REVISION)
@@ -91,6 +91,7 @@ $(DIST): build-yazi.sh | $(BUILD)
 		-e YAZI_VERSION=$(YAZI_VERSION) \
 		-e HOST_UID=$$(id -u) \
 		-e HOST_GID=$$(id -g) \
+		$(RUST_VOLUME) \
 		-v $(CURDIR)/build-yazi.sh:/build-yazi.sh:ro \
 		-v $(CURDIR)/$@.tmp:/out, \
 		bash /build-yazi.sh)

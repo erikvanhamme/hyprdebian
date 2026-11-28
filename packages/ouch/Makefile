@@ -71,6 +71,7 @@ $(DIST): build-ouch.sh | $(BUILD)
 		-e OUCH_VERSION=$(OUCH_VERSION) \
 		-e HOST_UID=$$(id -u) \
 		-e HOST_GID=$$(id -g) \
+		$(RUST_VOLUME) \
 		-v $(CURDIR)/build-ouch.sh:/build-ouch.sh:ro \
 		-v $(CURDIR)/$@.tmp:/out, \
 		bash /build-ouch.sh)

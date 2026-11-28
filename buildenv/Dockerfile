@@ -54,7 +54,9 @@ FROM shared AS unstable
 
 # rustup of Debian conflicts with the rustc that the kernel is built with, so the toolchain comes
 # from the installer of rustup, in /opt/rust and not in the PATH: the Rust builds source
-# $CARGO_HOME/env and run rustup update stable, so they use the latest stable toolchain.
+# $CARGO_HOME/env and run rustup update stable, so they use the latest stable toolchain. They mount
+# the docker volume hd-rust on /opt/rust, RUST_VOLUME of buildenv.mk, as rustup cannot replace a
+# toolchain in this layer.
 # wiremix needs libpipewire-0.3-dev, and libclang-dev for the bindings that bindgen makes of it.
 ENV RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo
 

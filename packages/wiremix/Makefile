@@ -72,6 +72,7 @@ $(DIST): build-wiremix.sh | $(BUILD)
 		-e WIREMIX_VERSION=$(WIREMIX_VERSION) \
 		-e HOST_UID=$$(id -u) \
 		-e HOST_GID=$$(id -g) \
+		$(RUST_VOLUME) \
 		-v $(CURDIR)/build-wiremix.sh:/build-wiremix.sh:ro \
 		-v $(CURDIR)/$@.tmp:/out, \
 		bash /build-wiremix.sh)
