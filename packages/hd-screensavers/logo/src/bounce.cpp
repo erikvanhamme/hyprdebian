@@ -55,7 +55,7 @@ Layout find_layout(int monitor_width, int monitor_height, double aspect, double 
                 if (!found || key < best) {
                     found = true;
                     best = key;
-                    layout = {width, height, step, range_x, range_y, widened};
+                    layout = {width, height, step, range_x, range_y, widened, rate};
                 }
             }
         }
@@ -72,7 +72,7 @@ Layout find_layout(int monitor_width, int monitor_height, double aspect, double 
             const int width =
                 std::clamp(static_cast<int>(std::lround(height * aspect)), 1, std::max(1, monitor_width));
             return {width, height, 1, std::max(0, monitor_width - width), std::max(0, monitor_height - height),
-                    widened + 1};
+                    widened + 1, rate};
         }
     }
 }
@@ -148,11 +148,34 @@ Event Bounce::tick()
             dy_ = -dy_;
         }
     }
-    if (!edge_x && !edge_y) {
-        return Event::none;
+    if (edge_x && edge_y) {
+        since_corner_ = 0;
+        changes_ = 0;
+        celebrate();
+        return Event::corner;
     }
-    colour_ = (colour_ + 1) % LOGO_COLOURS;
-    return edge_x && edge_y ? Event::corner : Event::bounce;
+    if (celebrating()) {
+        since_corner_++;
+        celebrate();
+    } else if (edge_x || edge_y) {
+        colour_ = (colour_ + 1) % LOGO_COLOURS;
+    }
+    if (edge_x || edge_y) {
+        return Event::bounce;
+    }
+    return Event::none;
+}
+
+void Bounce::celebrate()
+{
+    while (changes_ < CELEBRATION_CHANGES) {
+        const int64_t due = std::llround(static_cast<double>(changes_ + 1) * layout_.rate / CELEBRATION_CHANGES);
+        if (due > since_corner_) {
+            break;
+        }
+        changes_++;
+        colour_ = (colour_ + 1) % LOGO_COLOURS;
+    }
 }
 
 int64_t tick_at(std::chrono::nanoseconds elapsed, double rate)

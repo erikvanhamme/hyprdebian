@@ -1,8 +1,9 @@
 // The tests of the motion of hd-logo, logo/src/bounce.cpp: the search of the
 // size and step on the monitors of the spec, 1366x768 among them, which
 // needs the ranges widened; the start on a path that passes a corner; the
-// bounces at each edge with the colour that moves on, and a corner hit; and
-// the ticks on the clock at any frame rate, also when frames are late.
+// bounces at each edge with the colour that moves on; a corner hit and its
+// celebration at several frame rates, with a bounce and a new corner within
+// it; and the ticks on the clock at any frame rate, also when frames are late.
 //
 // make test in the package directory compiles and runs it; it prints a line
 // for every check that fails and exits with 1 when one did.
@@ -245,10 +246,119 @@ void test_bounces()
     check(corner.tick() == Event::corner && corner.column() == columns && corner.row() == rows,
           "bounces: a corner hit at the bottom right");
     check(corner.dx() == -1 && corner.dy() == -1, "bounces: a corner turns both directions");
-    check(corner.colour() == 1, "bounces: a corner moves on one colour, as a bounce for now");
+    check(corner.celebrating(), "bounces: a corner starts a celebration");
     Bounce top_left(l, 1, 1, -1, -1, 2);
     check(top_left.tick() == Event::corner && top_left.x() == 0 && top_left.y() == 0,
           "bounces: a corner hit at the top left");
+}
+
+/** @brief A layout made by hand, with a step of 1 pixel: a logo of 10 x 10 with the given ranges. */
+Layout layout_of(int range_x, int range_y, double rate)
+{
+    return {10, 10, 1, range_x, range_y, 0, rate};
+}
+
+/**
+ * @brief Ticks a logo and notes on which ticks its colour changes, counted from 1 for the next tick.
+ * @param events The events of the ticks, from the first.
+ */
+std::vector<int64_t> changes_until(Bounce& b, int64_t ticks, std::vector<Event>* events = nullptr)
+{
+    std::vector<int64_t> changes;
+    int colour = b.colour();
+    for (int64_t t = 1; t <= ticks; t++) {
+        const Event e = b.tick();
+        if (events != nullptr) {
+            events->push_back(e);
+        }
+        // At 30 a tick has one change at most.
+        if (b.colour() != colour) {
+            changes.push_back(t);
+            colour = b.colour();
+        }
+    }
+    return changes;
+}
+
+void test_celebration()
+{
+    check(find_layout(1920, 1080, LOGO, 59.951).rate == 59.951, "celebration: the layout has the rate");
+
+    // A corner hit at the top left, with no edge for 5000 ticks after it.
+    for (double rate : {1.0, 2.0, 4.0, 5.0, 24.0, 30.0, 59.951, 60.0, 144.0, 1000.0}) {
+        const std::string what = "celebration at " + std::to_string(rate);
+        Bounce b(layout_of(5000, 5000, rate), 1, 1, -1, -1, 1);
+        check(!b.celebrating(), what + ": no celebration before the corner");
+        check(b.tick() == Event::corner && b.celebrating(), what + ": a corner hit starts a celebration");
+
+        // Change k on the tick nearest k * 200 ms; at a low rate some are on one tick, or on the
+        // tick of the corner hit, tick 0. Three on one tick show as none, so the colour is checked
+        // on every tick against the changes due by then.
+        std::vector<int64_t> due;
+        for (int k = 1; k <= CELEBRATION_CHANGES; k++) {
+            due.push_back(std::llround(k * rate / 5.0));
+        }
+        check(due.back() == std::llround(rate), what + ": the fifth change a second after the corner hit");
+        bool on_time = true;
+        for (int64_t t = 0; t <= std::llround(rate) + 100; t++) {
+            if (t > 0) {
+                b.tick();
+            }
+            const auto made = std::count_if(due.begin(), due.end(), [t](int64_t d) { return d <= t; });
+            on_time = on_time && b.colour() == (1 + made) % LOGO_COLOURS &&
+                      b.celebrating() == (made < CELEBRATION_CHANGES);
+        }
+        check(on_time, what + ": the five changes, on the tick nearest each 200 ms");
+        check(b.colour() == 0, what + ": it keeps the colour of the fifth change, two colours on");
+        check(!b.celebrating(), what + ": the celebration is over after a second");
+    }
+
+    // At 30: the changes on ticks 6, 12, 18, 24 and 30, and at 60 on 12 to 60.
+    {
+        Bounce b(layout_of(5000, 5000, 30), 1, 1, -1, -1, 0);
+        b.tick();
+        check(changes_until(b, 100) == std::vector<int64_t>{6, 12, 18, 24, 30}, "celebration at 30: ticks 6 to 30");
+        check(b.colour() == 2, "celebration at 30: from the first colour to the third");
+        Bounce c(layout_of(5000, 5000, 60), 1, 1, -1, -1, 0);
+        c.tick();
+        check(changes_until(c, 100) == std::vector<int64_t>{12, 24, 36, 48, 60}, "celebration at 60: ticks 12 to 60");
+    }
+
+    // A bounce within the second changes nothing: 10 rows, so the top and the bottom come on
+    // ticks 10, 20 and 30 after the corner hit, the last on the tick of the fifth change. The
+    // bounce on tick 40 is after the second, and moves on a colour.
+    {
+        Bounce b(layout_of(5000, 10, 30), 1, 1, -1, -1, 0);
+        check(b.tick() == Event::corner, "celebration: the corner hit before the bounces");
+        std::vector<Event> events;
+        const std::vector<int64_t> changes = changes_until(b, 40, &events);
+        check(events[9] == Event::bounce && events[19] == Event::bounce && events[29] == Event::bounce &&
+                  events[39] == Event::bounce,
+              "celebration: bounces on ticks 10, 20, 30 and 40");
+        check(changes == std::vector<int64_t>{6, 12, 18, 24, 30, 40},
+              "celebration: the bounces within the second change nothing, the one after it moves on");
+        check(b.colour() == 0, "celebration: two colours on, and one for the bounce after");
+    }
+
+    // A new corner hit within the second starts it again: in a square of 20 steps a corner comes
+    // every 20 ticks, after the third change, so the fourth never comes.
+    {
+        Bounce b(layout_of(20, 20, 30), 1, 1, -1, -1, 0);
+        check(b.tick() == Event::corner, "celebration: the first corner hit of the square");
+        check(changes_until(b, 19) == std::vector<int64_t>{6, 12, 18}, "celebration: three changes before the next corner");
+        check(b.colour() == 0, "celebration: three changes, back at the first colour");
+        check(b.tick() == Event::corner && b.celebrating(), "celebration: a new corner hit within the second");
+        check(changes_until(b, 19) == std::vector<int64_t>{6, 12, 18}, "celebration: the count starts again at it");
+        check(b.tick() == Event::corner && b.celebrating(), "celebration: and again at the next");
+
+        // In a square of 40 the corner on tick 40 is after the second: a celebration of its own.
+        Bounce c(layout_of(40, 40, 30), 1, 1, -1, -1, 0);
+        c.tick();
+        check(changes_until(c, 39) == std::vector<int64_t>{6, 12, 18, 24, 30} && !c.celebrating(),
+              "celebration: five changes when the next corner is after the second");
+        check(c.tick() == Event::corner && c.colour() == 2 && c.celebrating(),
+              "celebration: the corner after the second starts a new one, from the colour it kept");
+    }
 }
 
 void test_ticks()
@@ -290,6 +400,7 @@ int main()
     test_layouts();
     test_start();
     test_bounces();
+    test_celebration();
     test_ticks();
 
     if (failures > 0) {

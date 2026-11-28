@@ -63,7 +63,7 @@ build/hd-pipes --window
 | `test_walk.cpp` | The grid walk of hd-pipes: pipes never overlap, stay in the grid, end at `size` or when boxed in, follow the turn rules with and without `tightturns`, and the same seed gives the same pipes. |
 | `test_mesh.cpp` | The meshes of hd-pipes: the tube, the elbow and the ball. |
 | `test_gpu_pick.cpp` | The choice of the Vulkan device: the GPU of the compositor first, the order of the kinds without feedback or without a match, Vulkan 1.2 only with both extensions, and the three devices of a laptop with an HD Graphics 4000, a Quadro K3000M and llvmpipe. |
-| `test_bounce.cpp` | The motion of hd-logo: the size and step on the monitors of 1920×1080 to 3840×2160, 1366×768 among them, where the ranges are widened; the start on a path that passes a corner; the bounces at each edge with the next colour, and a corner hit; the ticks on the clock at any frame rate, also when frames are late. |
+| `test_bounce.cpp` | The motion of hd-logo: the size and step on the monitors of 1920×1080 to 3840×2160, 1366×768 among them, where the ranges are widened; the start on a path that passes a corner; the bounces at each edge with the next colour; a corner hit and its celebration at several frame rates, with a bounce and a new corner hit within it; the ticks on the clock at any frame rate, also when frames are late. |
 | `test_options.cpp` | The options of hd-pipes and of hd-logo: the defaults, the configuration of the system, that of the user over it, the command line over both, and values out of range or of the wrong type; and the colours of hd-logo from `hd-theme`. |
 
 The drawing is checked by eye on the test vm.

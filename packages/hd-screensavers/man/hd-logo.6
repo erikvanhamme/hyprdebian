@@ -26,8 +26,14 @@ divides the distances the logo can travel; so the speed on the screen is the
 same at any frame rate.
 It starts at a random place, in a random direction, on a path that passes a
 corner, sooner or later.
-At an edge it bounces and takes the next colour; a corner, where it reaches
-two edges on the same tick, is a bounce too.
+At an edge it bounces and takes the next colour.
+A corner hit, where it reaches two edges on the same tick, is a happy
+occasion: for 1 second the logo runs through the colours, 5 changes a
+second on the tick nearest each 200 ms, and keeps the colour of the fifth
+change, two colours on.
+A bounce within that second changes nothing; a new corner hit within it
+starts the second again.
+The logo moves on as usual all the while.
 .PP
 The colours are
 .BR normal ,

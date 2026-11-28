@@ -1,5 +1,5 @@
 ## Introduction
-`hd-logo` is the moving logo of the old DVD players, a screensaver of the package [hd-screensavers](hd-screensavers.md): the Debian swirl with "HyprDebian" over it, bouncing on black and changing colour at each bounce. It is made for a laptop with a slow CPU and a worn battery: one textured quad per monitor, 30 frames a second, on the GPU that drives the panel. It is a C++ program that draws with Vulkan on a wlr-layer-shell surface on every monitor, so it needs Hyprland or another compositor with wlr-layer-shell.
+`hd-logo` is the moving logo of the old DVD players, a screensaver of the package [hd-screensavers](hd-screensavers.md): the Debian swirl with "HyprDebian" over it, bouncing on black and changing colour at each bounce, and running through the colours when it hits a corner. It is made for a laptop with a slow CPU and a worn battery: one textured quad per monitor, 30 frames a second, on the GPU that drives the panel. It is a C++ program that draws with Vulkan on a wlr-layer-shell surface on every monitor, so it needs Hyprland or another compositor with wlr-layer-shell.
 
 The package makes hd-pipes the screensaver of a system that has none yet; to take hd-logo instead, set the key `hd-screensaver` of the configuration, see [hd-screensaver](hd-screensaver.md#the-key):
 ```
@@ -46,7 +46,7 @@ packages/hd-screensavers/deb/copyright
 | `main.cpp` | Reads the options and the colours and runs the screen. |
 | `logo_options.cpp` | The option `framerate` and `--window`. |
 | `theme_colours.cpp` | The colours from the key `hd-theme`. |
-| `bounce.cpp` | The size and step per monitor, the start, the ticks on the clock and the bounces. No Wayland or Vulkan, tested by `test_bounce.cpp`. |
+| `bounce.cpp` | The size and step per monitor, the start, the ticks on the clock, the bounces and the celebration of a corner hit. No Wayland or Vulkan, tested by `test_bounce.cpp`. |
 | `logo.cpp` | The mask on the device and a scene per monitor that draws the quad. |
 | `logo.vert`, `logo.frag` | The shaders: the quad, and the mask tinted with the colour. |
 
@@ -66,7 +66,8 @@ Every monitor has a logo of its own, with its own size, step, start and colour.
 - The ticks follow the clock at `framerate` a second, or with 0 at the refresh rate of the current mode of the monitor; a frame is drawn at each tick, and a late frame skips to the tick of its time, so the logo does not slow down.
 - **The size and the step** are found per monitor at the start: the height nearest to 20% of the height of the monitor, the width from the aspect of the SVG, and the step nearest to 10 heights of the monitor per minute divided by the ticks per second, among the pairs where `s` divides `Rx` and `Ry`. The search takes heights of 15–25% of the monitor and steps within ±25% of the target; when no pair fits, it widens both by as much again, 10–30% and ±50%, and so on, until one does. A window too small for a logo that moves gets one that stands still.
 - **The start**: a random place on the grid, in a random one of the four diagonal directions, on a path that passes a corner, and a random one of the three colours. In steps, the path passes a corner when `x0 − y0` is a multiple of `gcd(Rx, Ry)`, on the diagonal from the top left to the bottom right, and `x0 + y0` on the other. When the first corner comes is left to chance.
-- **A bounce** at an edge moves on to the next colour. A corner hit, the tick on which the logo reaches a vertical and a horizontal edge both, is one bounce.
+- **A bounce** at an edge moves on to the next colour.
+- **A corner hit**, the tick on which the logo reaches a vertical and a horizontal edge both, is a happy occasion: for 1 second the logo runs through the colours, 5 changes a second, on the tick nearest each 200 ms, and keeps the colour of the fifth change, two colours on. At a low `framerate` two changes can fall on one tick; at 1 tick a second the first two are on the tick of the corner hit and the other three on the next. A bounce within that second changes nothing; a new corner hit within it starts the second again. The logo moves on as usual all the while.
 
 In a window the logo starts again when the window is resized.
 

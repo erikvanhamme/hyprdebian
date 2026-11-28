@@ -12,7 +12,10 @@
  *
  * At an edge it bounces and takes the next of the three colours. A corner
  * hit, the tick on which it reaches a vertical and a horizontal edge both,
- * is one bounce.
+ * is a celebration: for one second the colour changes CELEBRATION_CHANGES
+ * times, on the tick nearest each 200 ms, and keeps the colour of the last
+ * change. A bounce within that second changes nothing; a new corner hit
+ * within it starts the second again.
  */
 #pragma once
 
@@ -22,6 +25,9 @@
 
 /** @brief The colours the logo goes through, one after the other: normal, highlight and light of the theme. */
 constexpr int LOGO_COLOURS = 3;
+
+/** @brief The changes of colour of the celebration of a corner hit, in its one second. */
+constexpr int CELEBRATION_CHANGES = 5;
 
 /** @brief The size and step of the logo on a monitor, in pixels. */
 struct Layout {
@@ -35,6 +41,8 @@ struct Layout {
     int range_y = 0;
     /** @brief How often the ranges of the search were widened; 0 when a pair fits in the first ones. */
     int widened = 0;
+    /** @brief The ticks per second that the step is for; they time the celebration of a corner hit. */
+    double rate = 30.0;
 };
 
 /** @brief The share of the height of the monitor that the height of the logo aims at. */
@@ -77,7 +85,7 @@ Layout find_layout(int monitor_width, int monitor_height, double aspect, double 
 enum class Event {
     none,   ///< The logo moved on.
     bounce, ///< It reached a vertical or a horizontal edge.
-    corner, ///< It reached a vertical and a horizontal edge both.
+    corner, ///< It reached a vertical and a horizontal edge both, and a celebration starts.
 };
 
 /** @brief The logo on one monitor: where it is, where it goes and its colour. */
@@ -105,8 +113,20 @@ public:
      */
     Bounce(const Layout& layout, std::mt19937& random);
 
-    /** @brief Moves one step and bounces at the edges. */
+    /**
+     * @brief Moves one step and bounces at the edges.
+     *
+     * A bounce takes the next colour, but not within the second of a
+     * celebration; a corner hit starts one, also within that second. In a
+     * celebration, the changes whose time has come are made: change k on
+     * the tick nearest k * 200 ms after the corner hit, rounded from
+     * k * rate / 5 ticks; at a low rate two may fall on one tick, or on
+     * that of the corner hit itself.
+     */
     Event tick();
+
+    /** @brief Whether the second of a celebration is still on: not every change is made yet. */
+    bool celebrating() const { return changes_ < CELEBRATION_CHANGES; }
 
     /** @brief Where the top left corner of the logo is, in pixels. */
     int x() const { return x_ * layout_.step; }
@@ -130,6 +150,9 @@ private:
     /** @brief Turns the directions inwards at an edge. */
     void face_inwards();
 
+    /** @brief Makes the changes of the celebration whose tick has come. */
+    void celebrate();
+
     Layout layout_;
     /** @brief The last column and row, the ranges in steps. */
     int columns_ = 0;
@@ -139,6 +162,9 @@ private:
     int dx_ = 1;
     int dy_ = 1;
     int colour_ = 0;
+    /** @brief The ticks since the last corner hit, and the changes of its celebration made; all of them when there is none. */
+    int64_t since_corner_ = 0;
+    int changes_ = CELEBRATION_CHANGES;
 };
 
 /**
