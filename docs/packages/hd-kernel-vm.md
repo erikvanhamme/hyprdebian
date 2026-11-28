@@ -21,7 +21,7 @@ In a virtual machine with `hd-base`:
 sudo apt install hd-kernel-vm
 ```
 
-This removes the other HyprDebian kernels, `hd-kernel`, `hd-kernel-server` and `hd-kernel-desktop`, and `linux-image-amd64`, `linux-headers-amd64`, `linux-base-amd64` and `zfs-dkms`, as installing `hd-kernel` does. The new kernel is at the top of the menu of the bootloader. Once it boots, the other kernels can be purged, as [hd-kernel](hd-kernel.md#switching) describes for the kernels of Debian.
+This removes the other HyprDebian kernels, `hd-kernel`, `hd-kernel-server` and `hd-kernel-desktop`, and `linux-image-amd64`, `linux-headers-amd64`, `linux-base-amd64` and `zfs-dkms`, as installing `hd-kernel` does, and writes `/etc/zfs/zpool.cache` again when the removal of `zfs-dkms` deleted it, so that every pool that was imported comes up at the next boot, see [Switching](hd-kernel.md#switching). The new kernel is at the top of the menu of the bootloader. Once it boots, the other kernels can be purged, as [hd-kernel](hd-kernel.md#switching) describes for the kernels of Debian.
 
 To switch back to the kernel of `hd-kernel`, or to that of Debian:
 ```
@@ -50,6 +50,7 @@ packages/hd-kernel-vm/deb/hd-kernel-vm/control
 packages/hd-kernel-vm/man/hd-kernel-vm.7
 packages/hd-kernel/kernel.mk
 packages/hd-kernel/build-kernel.sh
+packages/hd-kernel/deb/meta/postinst
 ```
 
 ## Files

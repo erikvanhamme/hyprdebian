@@ -97,6 +97,20 @@ and
 .B linux-modules-<version>-amd64
 of the kernels of Debian since forky.
 .PP
+The removal of
+.B zfs-dkms
+deletes
+.IR /etc/zfs/zpool.cache ,
+without which
+.B zfs-import-cache.service
+imports no pool at the next boot, and only the root pool, which the initramfs
+imports, comes up.
+So when the cache file is missing or empty, the package writes it again, for
+every imported pool whose
+.B cachefile
+is the default, and says so; it fails when the kernel does not write it.
+A cache file that is there stays as it is, and in a chroot nothing is done.
+.PP
 To switch back to the kernel of Debian, which gets its ZFS module from
 .B zfs-dkms
 again:
@@ -117,6 +131,13 @@ The kernel and its modules.
 .TP
 .IR /lib/modules/ release /extra/zfs
 The ZFS module.
+.TP
+.I /etc/zfs/zpool.cache
+The pools that
+.B zfs-import-cache.service
+imports at the boot, written again when the switch from
+.B zfs-dkms
+removed it.
 .SH SEE ALSO
 .BR hd-bootloader-update (8),
 .BR hd-buildserver (8),

@@ -25,8 +25,8 @@
 # hd-kernel-desktop, and <id> six hex digits of a sha256 of
 # everything the packages are made of: the versions of linux, zfs-linux and PACKAGE, this script,
 # the shared layer of the Dockerfile of the build image, in /Dockerfile, the templates of
-# zfs-modules, the control file, the man page and the keep list of PACKAGE, and in the mode test
-# the modules in /lsmod. Every build signs the modules with a key of its own, so a build of
+# zfs-modules and the postinst of PACKAGE, the control file, the man page and the keep list of
+# PACKAGE, and in the mode test the modules in /lsmod. Every build signs the modules with a key of its own, so a build of
 # anything else also gets another release: it installs next to the kernel that runs, whose
 # modules stay signed with the key it trusts.
 #
@@ -65,7 +65,7 @@
 #
 # The container gets:
 #   /src    the directory of this script, read-only: the templates of zfs-modules in
-#           deb/zfs-modules
+#           deb/zfs-modules, and the postinst of PACKAGE in deb/meta, the same for every kernel
 #   /package
 #           the package directory of PACKAGE, read-only: its control file in deb/<PACKAGE>,
 #           its man page in man/<PACKAGE>.7 and its keep list; that of hd-kernel is /src
@@ -207,7 +207,7 @@ DEBNN="$(grep -oE '\+deb[0-9]+(\.[0-9]+)?' <<< "${DEBIAN_RELEASE}")"
 # shared layer of the Dockerfile without its comments and empty lines: everything before the
 # layers of the suites, which have the packages of the other builds, so that a change to those
 # does not make a new kernel.
-inputs="$(cd /src && find build-kernel.sh deb/zfs-modules -type f | LC_ALL=C sort | xargs sha256sum)"
+inputs="$(cd /src && find build-kernel.sh deb/zfs-modules deb/meta -type f | LC_ALL=C sort | xargs sha256sum)"
 inputs="${inputs}"$'\n'"$(sed -e '/^FROM shared /,$d' -e '/^#/d' -e '/^$/d' /Dockerfile | sha256sum \
   | sed 's|-$|Dockerfile|')"
 package_files=("deb/${PACKAGE}" "man/${PACKAGE}.7")
@@ -507,6 +507,8 @@ install -d "${stage}/DEBIAN" "${stage}/usr/share/man/man7"
 gzip -9n < "/package/man/${PACKAGE}.7" > "${stage}/usr/share/man/man7/${PACKAGE}.7.gz"
 chmod 0644 "${stage}/usr/share/man/man7/${PACKAGE}.7.gz"
 fill "/package/deb/${PACKAGE}/control" "${stage}/DEBIAN/control" "${stage}"
+fill /src/deb/meta/postinst "${stage}/DEBIAN/postinst" "${stage}"
+chmod 0755 "${stage}/DEBIAN/postinst"
 meta_deb="${BUILD_DIR}/${PACKAGE}_${META_DEB_VERSION}_amd64.deb"
 dpkg-deb --root-owner-group --build "${stage}" "${meta_deb}"
 

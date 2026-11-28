@@ -1,0 +1,56 @@
+#!/bin/sh
+# Writes /etc/zfs/zpool.cache again when it is missing or empty, for the imported pools that keep
+# their cache there. The package conflicts with zfs-dkms, whose prerm removes the cache file, so a
+# switch from zfs-dkms leaves none; zfs-import-cache.service then skips the next boot, and only
+# the root pool, which the initramfs imports, comes up. Setting the cachefile of a pool makes the
+# kernel write the file, a moment later, with every imported pool that has it. In a chroot the
+# kernel would write the cache file of the system outside it, so nothing is done there; the
+# installer copies the cache file into the new system itself.
+set -e
+
+CACHE=/etc/zfs/zpool.cache
+
+# Prints the imported pools whose cache file is the default one, a line each.
+default_pools() {
+    zpool get -H -o name,value cachefile | while read -r pool value; do
+        if [ "${value}" = "-" ] || [ "${value}" = "${CACHE}" ]; then
+            echo "${pool}"
+        fi
+    done
+}
+
+restore_cache() {
+    if [ -s "${CACHE}" ]; then
+        return 0
+    fi
+    if ischroot; then
+        return 0
+    fi
+    if ! command -v zpool > /dev/null 2>&1; then
+        return 0
+    fi
+    if [ ! -e /dev/zfs ]; then
+        return 0
+    fi
+    pools="$(default_pools)"
+    if [ -z "${pools}" ]; then
+        return 0
+    fi
+    for pool in ${pools}; do
+        zpool set cachefile="${CACHE}" "${pool}"
+    done
+    tries=0
+    while [ ! -s "${CACHE}" ] && [ "${tries}" -lt 100 ]; do
+        sleep 0.1
+        tries=$((tries + 1))
+    done
+    if [ ! -s "${CACHE}" ]; then
+        echo "${CACHE} was not written; the pools" ${pools} "are not imported at the next boot." >&2
+        exit 1
+    fi
+    echo "${CACHE} was missing and is written again, with the pools" ${pools}"."
+}
+
+if [ "$1" = "configure" ]; then
+    restore_cache
+fi

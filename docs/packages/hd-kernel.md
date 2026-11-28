@@ -15,7 +15,7 @@ The installer installs the one that is asked, from the live ISO; an existing sys
 | `linux-image-<release>` | The kernel and its modules. |
 | `zfs-modules-<release>` | `zfs.ko` and `spl.ko` in `/lib/modules/<release>/extra/zfs`. It provides `zfs-modules`, which `zfs-initramfs` takes in place of `zfs-dkms`, and adds the module to the initrd of its kernel. |
 | `linux-headers-<release>` | The headers of the kernel, for DKMS, which no package depends on: `sudo apt install linux-headers-$(uname -r)` installs those of the kernel that runs. |
-| `hd-kernel` | Depends on the exact versions of the kernel and its ZFS module, so that the newest build is installed and upgraded with it. It conflicts with `hd-kernel-vm`, `hd-kernel-server`, `hd-kernel-desktop`, `linux-image-amd64`, `linux-headers-amd64`, `linux-base-amd64` and `zfs-dkms`, and installs the man page `man hd-kernel`. |
+| `hd-kernel` | Depends on the exact versions of the kernel and its ZFS module, so that the newest build is installed and upgraded with it. It conflicts with `hd-kernel-vm`, `hd-kernel-server`, `hd-kernel-desktop`, `linux-image-amd64`, `linux-headers-amd64`, `linux-base-amd64` and `zfs-dkms`, writes `/etc/zfs/zpool.cache` again when it is missing, see [Switching](#switching), and installs the man page `man hd-kernel`. |
 
 The release is `<x.y.z>+debNN-hd<id>-amd64`, such as `7.2.12+deb14-hd1a2b3c-amd64`: `debNN` as in the release of the kernel of Debian, with its `.N` when it has one, such as `deb13.1`, and `<id>` six hex digits of a sha256 of everything the packages are made of: the versions of `linux`, `zfs-linux` and `hd-kernel`, `build-kernel.sh` and the files in `deb/` and `man/`. A build of anything else has another release, and so installs next to the kernel that runs, whose modules stay signed with the key it trusts. The versions of the packages are those of `linux` and `zfs-linux` with `+hd` and the version of `hd-kernel`; `hd-kernel` itself also has the version of `zfs-linux`, so that it goes up with each of the three.
 
@@ -39,7 +39,9 @@ On a system with `hd-base`:
 sudo apt install hd-kernel
 ```
 
-This installs the kernel and its ZFS module, and removes `zfs-dkms`, and `linux-image-amd64`, `linux-headers-amd64` and `linux-base-amd64`, so the kernels of Debian get no more upgrades. The new kernel is at the top of the menu of the bootloader, with the kernel of Debian below it as the way back: it has no ZFS module any more, but its UKI on the ESP does, see [The way back](hd-bootloader.md#the-way-back). Once the new kernel boots, the kernels of Debian can go:
+This installs the kernel and its ZFS module, and removes `zfs-dkms`, and `linux-image-amd64`, `linux-headers-amd64` and `linux-base-amd64`, so the kernels of Debian get no more upgrades. The removal of `zfs-dkms` deletes `/etc/zfs/zpool.cache`, without which `zfs-import-cache.service` imports no pool at the next boot, and only the root pool, which the initramfs imports, would come up: a pool with `/boot`, such as `bpool`, or with data would stay out. So when the cache file is missing or empty, the postinst of `hd-kernel` writes it again, for every imported pool whose `cachefile` is the default, and says so; it fails when the kernel does not write it. A cache file that is there stays as it is, and in a chroot nothing is done, as the installer copies the cache file into the new system itself. The other HyprDebian kernels do the same.
+
+The new kernel is at the top of the menu of the bootloader, with the kernel of Debian below it as the way back: it has no ZFS module any more, but its UKI on the ESP does, see [The way back](hd-bootloader.md#the-way-back). Once the new kernel boots, the kernels of Debian can go:
 ```
 sudo apt purge linux-image-<version>-amd64 linux-headers-<version>-amd64
 sudo apt autoremove --purge
@@ -101,6 +103,7 @@ packages/hd-kernel/build-kernel.sh
 buildenv/Dockerfile
 buildenv/buildenv.mk
 packages/hd-kernel/deb/hd-kernel/control
+packages/hd-kernel/deb/meta/postinst
 packages/hd-kernel/deb/zfs-modules/control
 packages/hd-kernel/deb/zfs-modules/postinst
 packages/hd-kernel/deb/zfs-modules/postrm

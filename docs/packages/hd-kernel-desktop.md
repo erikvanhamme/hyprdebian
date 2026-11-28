@@ -22,7 +22,7 @@ On a desktop or laptop with `hd-base`:
 sudo apt install hd-kernel-desktop
 ```
 
-This removes the other HyprDebian kernels, `hd-kernel`, `hd-kernel-vm` and `hd-kernel-server`, and `linux-image-amd64`, `linux-headers-amd64`, `linux-base-amd64` and `zfs-dkms`, as installing `hd-kernel` does. The new kernel is at the top of the menu of the bootloader.
+This removes the other HyprDebian kernels, `hd-kernel`, `hd-kernel-vm` and `hd-kernel-server`, and `linux-image-amd64`, `linux-headers-amd64`, `linux-base-amd64` and `zfs-dkms`, as installing `hd-kernel` does, and writes `/etc/zfs/zpool.cache` again when the removal of `zfs-dkms` deleted it, so that every pool that was imported comes up at the next boot, see [Switching](hd-kernel.md#switching). The new kernel is at the top of the menu of the bootloader.
 
 Before the system boots it, check that the kernel has the drivers of its graphics, disks and network: a driver that is not in `/lib/modules/<release>` is not in the kernel. Once it boots, the other kernels can be purged, as [hd-kernel](hd-kernel.md#switching) describes for the kernels of Debian.
 
@@ -53,6 +53,7 @@ packages/hd-kernel-desktop/deb/hd-kernel-desktop/control
 packages/hd-kernel-desktop/man/hd-kernel-desktop.7
 packages/hd-kernel/kernel.mk
 packages/hd-kernel/build-kernel.sh
+packages/hd-kernel/deb/meta/postinst
 ```
 
 ## Files
