@@ -2,9 +2,10 @@
 # config, and the ZFS module of the zfs-linux of Debian built against it and
 # signed with its key, so a system needs no compiler and no DKMS for ZFS.
 # Each suite in SUITES gets a kernel of its own, built from the most recent
-# linux and zfs-linux of that suite in a container of the build image of the
-# suite, hd-build:<suite> of buildenv/Dockerfile, so the build needs docker
-# and a user that may run it. build-kernel.sh does the work, see there,
+# linux and zfs-linux of that suite, or the newest linux of the suite that
+# its zfs-linux supports when the most recent is newer, in a container of
+# the build image of the suite, hd-build:<suite> of buildenv/Dockerfile, so
+# the build needs docker and a user that may run it. build-kernel.sh does the work, see there,
 # and kernel.mk runs it, also for hd-kernel-vm, hd-kernel-server and
 # hd-kernel-desktop, whose Makefiles have the same targets.
 #
@@ -43,7 +44,7 @@
 #               nothing for a suite that is not built
 #   make sources
 #               print the versions of linux and zfs-linux that make deb would
-#               build, a line per suite, as
+#               build, the fallback of build-kernel.sh too, a line per suite, as
 #               "<suite> linux <version> zfs-linux <version>"; run it with
 #               make -s, so make does not print the commands
 #   make test-build

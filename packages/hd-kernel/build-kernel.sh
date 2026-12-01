@@ -5,7 +5,8 @@
 # and hd-kernel-desktop. MODE says what it does:
 #
 #   sources  print the versions of the source packages linux and zfs-linux that a build would use,
-#            the most recent ones in the suite, as "<suite> linux <version> zfs-linux <version>"
+#            as "<suite> linux <version> zfs-linux <version>": the most recent ones in the suite,
+#            or the linux of the fallback below; everything else it says goes to stderr
 #   full     build the kernel with the config of Debian, and the ZFS module against it
 #   test     the same, quicker: only the modules in /lsmod and no debug info
 #
@@ -30,16 +31,32 @@
 # anything else also gets another release: it installs next to the kernel that runs, whose
 # modules stay signed with the key it trusts.
 #
-# A build only builds when it has to. When /out already has the four packages of the release, it
-# stops there: they only get there at the end of a build that went through. A make clean removes
-# them, and with them the reason to skip. Otherwise, when /cache has them, it copies them from
-# there. Only then does it build, and first removes the packages of other releases from /out.
+# A build only builds when it has to. Once it knows the versions, those of the fallback below
+# too, and so the release: when /out already has the four packages of the release, it stops
+# there: they only get there at the end of a build that went through. A make clean removes them,
+# and with them the reason to skip. Otherwise, when /cache has them, it copies them from there.
+# Only then does it build, and first removes the packages of other releases from /out.
 #
 # A suite whose linux is newer than its zfs-linux supports, the Linux-Maximum of the META of ZFS
-# with the patches of Debian, is not built: ZFS would not build against it. The build says so and
-# stops without an error, and /out keeps what it has, so the other suite, the other packages and
-# their uploads still go through and systems keep the last kernel with ZFS. A new zfs-linux or
-# linux of the suite is built again.
+# with the patches of Debian, builds the newest linux that Debian uploaded to the suite and that
+# zfs-linux supports instead, as ZFS would not build against the newest: of the uploads of linux
+# that snapshot.debian.org lists, the newest of the form <x.y.z>-<n> (no ~bpo, +debNNuN, ~exp or
+# ports) whose series is not newer than the Linux-Maximum. It takes the time that the .dsc of that
+# version and its linux-config-<series> of amd64 were first seen in the archive debian there, and
+# adds the suite of the snapshot archive of that time to apt, in
+# /etc/apt/sources.list.d/snapshot.sources of the container, with Check-Valid-Until: no and the
+# Signed-By of the suite, so apt checks what comes from there with the Debian archive keys as it
+# does the suite. The API of snapshot.debian.org only gives the version and the time; the sources
+# and the config come through apt. When that version is not in the suite at that time, the next
+# older one is tried, up to FALLBACK_TRIES. The fallback is built as the newest would be, with the
+# zfs-linux of the suite, and it ends by itself once the suite has a linux that zfs-linux
+# supports. When no version is found, or snapshot.debian.org cannot be reached, the suite is not
+# built: the build says so and stops without an error, and /out keeps what it has, so the other
+# suite, the other packages and their uploads still go through and systems keep the last kernel
+# with ZFS. The mode sources then prints the newest version.
+#
+# The Linux-Maximum comes from zfs-linux unpacked in /work/src, so the mode sources unpacks it
+# too, under the lock of the suite, as a build does.
 #
 # ZFS is not copied into the kernel tree: with copy-builtin, the configure of ZFS takes it to be
 # built into the kernel and skips its checks for the symbols that only GPL modules may use, so a
@@ -184,14 +201,221 @@ keep_modules() {
   fi
 }
 
+# In the mode sources only the versions go to stdout, on fd 3, as make sources prints them; what
+# the build says, and what apt prints, goes to stderr.
+if [[ "${MODE}" == "sources" ]]; then
+  exec 3>&1 1>&2
+fi
+
 # The build environment has the deb-src entries that apt source needs, but not the newest lists.
 apt-get update -qq
 
 KERNEL_VERSION="$(latest_source linux)"
 ZFS_VERSION="$(latest_source zfs-linux)"
 
+# One build of the suite at a time, as they share the sources: a build of another package waits
+# here until this one is done.
+exec 9> /work/lock
+if ! flock -n 9; then
+  echo "--> Waiting for the build of another package of ${SUITE}..."
+  flock 9
+fi
+
+mkdir -p /work/src
+
+# What the layouts before /ccache and the directories per package left in /work.
+for old in ccache config zfs-deb meta-deb keep.lsmod; do
+  if [[ -e "/work/${old}" ]]; then
+    rm -rf "/work/${old:?}"
+  fi
+done
+
+cd /work/src
+
+# Everything else in src is of no use any more: the trees of the layout before src/linux, and
+# what a get_source that stopped halfway left.
+for old in *; do
+  case "${old}" in
+    linux | linux.version | zfs-linux | zfs-linux.version) ;;
+    *)
+      if [[ -e "${old}" ]]; then
+        rm -rf "${old}"
+      fi
+      ;;
+  esac
+done
+
+# Unpacks the source package $1 of the version $2 into /work/src/$1, unless it is there already:
+# apt source unpacks it into $1-<upstream version>, with the patches of Debian, and $1.version
+# says which version /work/src/$1 has. The source packages go once they are unpacked.
+get_source() {
+  local name="$1" version="$2"
+  if [[ -d "${name}" && -f "${name}.version" && "$(< "${name}.version")" == "${version}" ]]; then
+    return 0
+  fi
+  echo "--> Getting ${name} ${version}..."
+  rm -rf "${name}" "${name}.version"
+  apt-get source --only-source "${name}=${version}"
+  mv "${name}-${version%-*}" "${name}"
+  rm -f "${name}_"*
+  echo "${version}" > "${name}.version"
+}
+get_source zfs-linux "${ZFS_VERSION}"
+
+# The newest series of linux that this zfs-linux builds against, with the patches of Debian.
+ZFS_MAXIMUM="$(sed -n 's/^Linux-Maximum:[[:space:]]*//p' zfs-linux/META)"
+
+# The fallback, see the top: snapshot.debian.org, how many of the newest versions of linux that
+# zfs-linux supports are tried, and the sources list of the snapshot archive.
+SNAPSHOT=https://snapshot.debian.org
+FALLBACK_TRIES=5
+SNAPSHOT_LIST=/etc/apt/sources.list.d/snapshot.sources
+
+# Asks the API of snapshot.debian.org:
+#   snapshot_query versions
+#             the versions of the source package linux that it has, one per line
+#   snapshot_query first-seen <version> <series>
+#             the later of the times that the .dsc of linux <version> and the
+#             linux-config-<series> of amd64 of that version were first seen in the archive
+#             debian, as YYYYMMDDTHHMMSSZ; nothing when either is not there
+# Fails when snapshot.debian.org cannot be reached or does not answer as expected.
+snapshot_query() {
+  QUERY="$1" VERSION="${2:-}" SERIES="${3:-}" SNAPSHOT="${SNAPSHOT}" python3 -I - <<'EOF'
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+
+def get(path):
+    """The JSON that snapshot.debian.org answers for path, None when it has nothing there."""
+    try:
+        with urllib.request.urlopen(os.environ["SNAPSHOT"] + path, timeout=120) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+
+
+def first_seen(answer, name):
+    """When the file name was first seen in the archive debian, None when it was not."""
+    if answer is None:
+        return None
+    for files in answer["fileinfo"].values():
+        for file in files:
+            if file["archive_name"] == "debian" and file["name"] == name:
+                return file["first_seen"]
+    return None
+
+
+try:
+    if os.environ["QUERY"] == "versions":
+        answer = get("/mr/package/linux/")
+        if answer is None:
+            raise ValueError("no versions of linux")
+        for entry in answer["result"]:
+            print(entry["version"])
+    else:
+        version, series = os.environ["VERSION"], os.environ["SERIES"]
+        times = [
+            first_seen(get(f"/mr/package/linux/{version}/srcfiles?fileinfo=1"),
+                       f"linux_{version}.dsc"),
+            first_seen(get(f"/mr/binary/linux-config-{series}/{version}/binfiles?fileinfo=1"),
+                       f"linux-config-{series}_{version}_amd64.deb"),
+        ]
+        if None not in times:
+            print(max(times))
+except (OSError, ValueError, KeyError, TypeError) as e:
+    print(f"snapshot.debian.org: {e}", file=sys.stderr)
+    sys.exit(1)
+EOF
+}
+
+# Finds the newest linux of the suite that zfs-linux supports, see the top, and leaves the
+# snapshot archive that has it in the sources of apt: sets FALLBACK to its version and
+# FALLBACK_TIME to the time of that archive. Leaves FALLBACK empty, and the sources of apt as they
+# were, when there is none or snapshot.debian.org cannot be reached, and says why.
+find_fallback() {
+  local versions version series signed_by tries=0
+  FALLBACK=""
+  FALLBACK_TIME=""
+  if ! versions="$(snapshot_query versions)"; then
+    echo "--> snapshot.debian.org cannot be reached."
+    return 0
+  fi
+  signed_by="$(sed -n 's/^Signed-By:[[:space:]]*//p' /etc/apt/sources.list.d/debian.sources \
+    | sed -n 1p)"
+  # Only uploads of Debian to its own suites: no ~bpo, ~exp, ~rc, +debNNuN or ports.
+  for version in $(grep -E '^[0-9]+\.[0-9]+(\.[0-9]+)?-[0-9]+$' <<< "${versions}" | sort -rV); do
+    series="$(cut -d. -f1-2 <<< "${version%-*}")"
+    if dpkg --compare-versions "${series}" gt "${ZFS_MAXIMUM}"; then
+      continue
+    fi
+    if (( tries == FALLBACK_TRIES )); then
+      break
+    fi
+    tries=$((tries + 1))
+    if ! FALLBACK_TIME="$(snapshot_query first-seen "${version}" "${series}")"; then
+      echo "--> snapshot.debian.org cannot be reached."
+      rm -f "${SNAPSHOT_LIST}"
+      return 0
+    fi
+    if [[ -z "${FALLBACK_TIME}" ]]; then
+      echo "--> snapshot.debian.org has no linux ${version} with linux-config-${series} of amd64."
+      continue
+    fi
+    cat > "${SNAPSHOT_LIST}" <<EOF
+Types: deb deb-src
+URIs: ${SNAPSHOT}/archive/debian/${FALLBACK_TIME}
+Suites: ${SUITE}
+Components: main
+Architectures: amd64
+Check-Valid-Until: no
+Signed-By: ${signed_by}
+EOF
+    if ! apt-get update -qq; then
+      echo "--> The snapshot archive of ${FALLBACK_TIME} cannot be read."
+      rm -f "${SNAPSHOT_LIST}"
+      return 0
+    fi
+    # grep reads all of the output, so apt-cache does not end on a closed pipe, as with grep -q.
+    if apt-cache showsrc --only-source linux | grep -xF "Version: ${version}" > /dev/null \
+      && apt-cache show "linux-config-${series}=${version}" > /dev/null 2>&1; then
+      FALLBACK="${version}"
+      return 0
+    fi
+    echo "--> linux ${version} is not in ${SUITE} in the snapshot archive of ${FALLBACK_TIME}."
+  done
+  echo "--> None of the ${FALLBACK_TRIES} newest versions of linux that zfs-linux ${ZFS_VERSION}" \
+    "supports is one of ${SUITE} on snapshot.debian.org."
+  FALLBACK_TIME=""
+  rm -f "${SNAPSHOT_LIST}"
+}
+
+SERIES="$(cut -d. -f1-2 <<< "${KERNEL_VERSION%-*}")"
+if [[ -n "${ZFS_MAXIMUM}" ]]; then
+  if dpkg --compare-versions "${SERIES}" gt "${ZFS_MAXIMUM}"; then
+    echo "--> zfs-linux ${ZFS_VERSION} supports linux up to ${ZFS_MAXIMUM}," \
+      "not ${KERNEL_VERSION} of ${SUITE}."
+    find_fallback
+    if [[ -z "${FALLBACK}" ]]; then
+      if [[ "${MODE}" == "sources" ]]; then
+        echo "${SUITE} linux ${KERNEL_VERSION} zfs-linux ${ZFS_VERSION}" >&3
+      else
+        echo "    ${PACKAGE} of ${SUITE} is not built, the last build stays."
+      fi
+      exit 0
+    fi
+    echo "--> Building linux ${FALLBACK} instead of ${KERNEL_VERSION}: the newest of ${SUITE} that"
+    echo "    zfs-linux ${ZFS_VERSION} supports, from the snapshot archive of ${FALLBACK_TIME}."
+    KERNEL_VERSION="${FALLBACK}"
+  fi
+fi
+
 if [[ "${MODE}" == "sources" ]]; then
-  echo "${SUITE} linux ${KERNEL_VERSION} zfs-linux ${ZFS_VERSION}"
+  echo "${SUITE} linux ${KERNEL_VERSION} zfs-linux ${ZFS_VERSION}" >&3
   exit 0
 fi
 
@@ -276,62 +500,7 @@ if [[ -d /cache ]] && has_packages "${CACHE}/${RELEASE}"; then
   exit 0
 fi
 
-# One build of the suite at a time, as they share the sources: a build of another package waits
-# here until this one is done.
-exec 9> /work/lock
-if ! flock -n 9; then
-  echo "--> Waiting for the build of another package of ${SUITE}..."
-  flock 9
-fi
-
-mkdir -p /work/src "${BUILD_DIR}"
-
-# What the layouts before /ccache and the directories per package left in /work.
-for old in ccache config zfs-deb meta-deb keep.lsmod; do
-  if [[ -e "/work/${old}" ]]; then
-    rm -rf "/work/${old:?}"
-  fi
-done
-
-cd /work/src
-
-# Everything else in src is of no use any more: the trees of the layout before src/linux, and
-# what a get_source that stopped halfway left.
-for old in *; do
-  case "${old}" in
-    linux | linux.version | zfs-linux | zfs-linux.version) ;;
-    *)
-      if [[ -e "${old}" ]]; then
-        rm -rf "${old}"
-      fi
-      ;;
-  esac
-done
-
-# Unpacks the source package $1 of the version $2 into /work/src/$1, unless it is there already:
-# apt source unpacks it into $1-<upstream version>, with the patches of Debian, and $1.version
-# says which version /work/src/$1 has. The source packages go once they are unpacked.
-get_source() {
-  local name="$1" version="$2"
-  if [[ -d "${name}" && -f "${name}.version" && "$(< "${name}.version")" == "${version}" ]]; then
-    return 0
-  fi
-  echo "--> Getting ${name} ${version}..."
-  rm -rf "${name}" "${name}.version"
-  apt-get source --only-source "${name}=${version}"
-  mv "${name}-${version%-*}" "${name}"
-  rm -f "${name}_"*
-  echo "${version}" > "${name}.version"
-}
-get_source zfs-linux "${ZFS_VERSION}"
-
-# The newest series of linux that this zfs-linux builds against, with the patches of Debian.
-ZFS_MAXIMUM="$(sed -n 's/^Linux-Maximum:[[:space:]]*//p' zfs-linux/META)"
-if [[ -n "${ZFS_MAXIMUM}" ]] && dpkg --compare-versions "${SERIES}" gt "${ZFS_MAXIMUM}"; then
-  echo "--> zfs-linux ${ZFS_VERSION} supports linux up to ${ZFS_MAXIMUM}, not ${KERNEL_VERSION}:"
-  echo "    ${PACKAGE} of ${SUITE} is not built, the last build stays."
-  exit 0
-fi
+mkdir -p "${BUILD_DIR}"
 
 rm -f /out/*.deb
 
