@@ -5,9 +5,11 @@ A tool of the test vm, see .claude/skills/hyprdebian-test-vm. The test disk of t
 the zvol rpool/vmdk/test of the host. A snapshot of it holds all of the test system: the pool, the
 ESP and the partitions, also the snapshots that test-snapshot.py makes in the pool. The vm is shut
 down first, so the disk is not in use. zfs runs as the user, who needs the permissions snapshot and
-rollback on the zvol, and destroy and mount for destroy and for a rollback past newer snapshots:
+rollback on the zvol, and destroy and mount for destroy and for a rollback past newer snapshots.
+They are given without -l: zfs counts the snapshots as descendants, and checks destroy and mount
+on them only as permissions of the descendants:
 
-    sudo zfs allow -l -u $USER snapshot,rollback,destroy,mount rpool/vmdk/test
+    sudo zfs allow -u $USER snapshot,rollback,destroy,mount rpool/vmdk/test
 
     zvol-snapshot.py save <name>        shut the vm down and snapshot the test disk as <name>
     zvol-snapshot.py rollback <name>    shut the vm down and bring the test disk back to <name>;
@@ -27,7 +29,7 @@ import sys
 import testvm
 
 ZVOL = "rpool/vmdk/test"
-PERMISSIONS = f"sudo zfs allow -l -u $USER snapshot,rollback,destroy,mount {ZVOL}"
+PERMISSIONS = f"sudo zfs allow -u $USER snapshot,rollback,destroy,mount {ZVOL}"
 
 
 def zfs(*args):

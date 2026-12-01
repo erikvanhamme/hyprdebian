@@ -25,7 +25,11 @@ which
 takes in place of
 .BR zfs-dkms .
 .PP
-What the config of Debian builds into the kernel stays, and so do the modules
+What the config of Debian builds into the kernel stays, and so do FAT, VFAT
+and the code page 437 and ASCII tables, which every HyprDebian kernel builds
+in so that it mounts the ESP without a module from the root, see
+.BR hd-kernel (7).
+So do the modules
 that are not drivers: the file systems, the network protocols and netfilter,
 crypto, and kvm, for virtual machines. Of the drivers only these stay:
 .IP \(bu 2

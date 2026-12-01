@@ -51,6 +51,12 @@
 #   - the kernel trusts no keys of Debian, and every module, zfs.ko too, is signed with a key that
 #     the build makes in certs/signing_key.pem and removes once zfs.ko is signed
 #   - the kernel release ends in the suffix above, set as CONFIG_LOCALVERSION
+#   - FAT, VFAT and the code page 437 and ASCII tables, the defaults of the mount of the ESP, are
+#     built in (ESP_OPTIONS), so the ESP mounts without a module of the root, also with a kernel
+#     whose modules a rollback of the root removed. They are built in before make localmodconfig,
+#     which would turn them off and lose the default code page and character set of Debian, 437
+#     and ascii. The build stops when one of them is not =y in the final config, or the defaults
+#     are not those two.
 # and in the mode test also only the modules in /lsmod (make localmodconfig) and no debug info, so
 # no BTF. The mode full checks that every option Debian has on is on in the config before those
 # changes, as olddefconfig silently turns off what the tools in the container cannot build, such
@@ -365,6 +371,11 @@ cd "${OBJ_DIR}"
 cp "${BUILD_DIR}/config/debian.config" .config
 kmake olddefconfig
 
+# The options of the support for the ESP, which are built in, and the settings of the final config
+# that it needs: the default code page and character set of FAT have to be those built in.
+ESP_OPTIONS=(FAT_FS VFAT_FS NLS_CODEPAGE_437 NLS_ASCII)
+ESP_SETTINGS=(CONFIG_FAT_DEFAULT_CODEPAGE=437 'CONFIG_FAT_DEFAULT_IOCHARSET="ascii"')
+
 # Prints the options that the config $1 has on, as y or m, sorted.
 options_on() {
   grep -E '^CONFIG_[A-Z0-9_]+=[ym]$' "$1" | cut -d= -f1 | LC_ALL=C sort -u
@@ -378,6 +389,11 @@ if [[ "${MODE}" == "full" ]]; then
     exit 1
   fi
 fi
+
+for option in "${ESP_OPTIONS[@]}"; do
+  "${KERNEL_DIR}/scripts/config" --file .config -e "${option}"
+done
+kmake olddefconfig
 
 if [[ -n "${KEEP}" ]]; then
   (cd "${KERNEL_DIR}" && keep_modules) > "${BUILD_DIR}/keep.lsmod"
@@ -399,6 +415,23 @@ fi
   --set-str LOCALVERSION "${LOCALVERSION_SUFFIX}" \
   -d LOCALVERSION_AUTO
 kmake olddefconfig
+
+missing=""
+for option in "${ESP_OPTIONS[@]}"; do
+  if ! grep -qxF "CONFIG_${option}=y" .config; then
+    missing+="CONFIG_${option}=y"$'\n'
+  fi
+done
+for setting in "${ESP_SETTINGS[@]}"; do
+  if ! grep -qxF "${setting}" .config; then
+    missing+="${setting}"$'\n'
+  fi
+done
+if [[ -n "${missing}" ]]; then
+  echo "The config of the build lacks these settings of the support for the ESP:" >&2
+  printf '%s' "${missing}" >&2
+  exit 1
+fi
 
 # A new key for every build: the key of a build that failed before it was removed is removed now,
 # so the build makes another.

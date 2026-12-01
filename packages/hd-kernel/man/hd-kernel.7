@@ -50,6 +50,11 @@ other for its modules.
 A system with this kernel needs neither DKMS nor a compiler for ZFS, and
 under Secure Boot not even root can load a module that the build did not
 sign.
+.PP
+FAT, VFAT and the code page 437 and ASCII tables, the defaults of the mount
+of the ESP, are built into the kernel, where Debian has them as modules.
+So the kernel mounts the ESP without a module from the root, also when a
+rollback of the root removed the modules of the kernel that runs.
 .SH SWITCHING
 To switch a system to the HyprDebian kernel:
 .PP
