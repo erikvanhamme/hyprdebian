@@ -4,7 +4,8 @@ update-bootloader.py adds them to assets.efi when the config has
 "frontend": "text":
 
     .banner   banner_text, unless it is empty
-    .lblN     the label of menu row N
+    .labels   the labels of the menu rows, a table of table.py with an
+              entry per row: entry N is the label of row N (from 0)
 
 The texts are UCS-2 in little endian without a terminating nul, as the
 firmware's text console takes them. The frontend draws the selected row in
@@ -16,6 +17,8 @@ stores them from deb/txt/defaults.json.
 """
 
 import sys
+
+import table
 
 # The config keys of the text frontend, with their defaults.
 DEFAULTS = {}
@@ -39,12 +42,11 @@ def cmdline(config):
 def sections(config, labels):
     """Returns the {name: data} sections of the frontend for the menu rows with the given label texts.
 
-    labels holds the text of each row, top to bottom; row N (from 1) gets
-    .lblN.
+    labels holds the text of each row, top to bottom; row N (from 0) gets
+    entry N of .labels.
     """
     result = {}
     if config["banner_text"]:
         result[".banner"] = to_ucs2(config["banner_text"], "banner_text")
-    for row, text in enumerate(labels, start=1):
-        result[f".lbl{row}"] = to_ucs2(text, "menu label")
+    result[".labels"] = table.pack([to_ucs2(text, "menu label") for text in labels])
     return result

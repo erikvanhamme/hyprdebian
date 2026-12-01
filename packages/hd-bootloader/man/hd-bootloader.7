@@ -31,6 +31,10 @@ has no DKMS MOK: their ZFS module is signed with the key the kernel was built
 with, and
 .I assets.efi
 then has no MOK.
+The UKIs and the labels of all menu rows are in one section each, so
+.I assets.efi
+has the same number of sections whatever the number of kernels: the firmware
+of a Dell laptop refused it under Secure Boot with 31.
 .PP
 .I /usr/lib/hd-bootloader/update-esps
 runs

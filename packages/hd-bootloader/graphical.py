@@ -10,8 +10,9 @@ update-bootloader.py adds them to assets.efi when the config has
     .area     the left, top, width and height of the work area in pixels,
               each a 32-bit little-endian unsigned integer
     .banner   banner_text
-    .lblN     the label of menu row N, unselected
-    .lblNs    the label of menu row N, selected
+    .labels   the labels of the menu rows, a table of table.py with two
+              entries per row: entry 2N is the label of row N (from 0)
+              unselected, entry 2N + 1 the one selected
 
 It also adds video=<res_x>x<res_y> to the kernel command lines of the
 UKIs, so that the kernel sets the displays to the resolution of the
@@ -82,6 +83,7 @@ from PIL import Image, ImageDraw
 
 import menubox
 import png2bin
+import table
 import text2png
 
 # The config keys of the graphical frontend, with their defaults.
@@ -264,8 +266,8 @@ def label(text, theme, size, text_height, radius, selected):
 def sections(config, labels):
     """Returns the {name: data} sections of the frontend for the menu rows with the given label texts.
 
-    labels holds the text of each row, top to bottom; row N (from 1) gets
-    .lblN and .lblNs.
+    labels holds the text of each row, top to bottom; row N (from 0) gets
+    entries 2N and 2N + 1 of .labels.
     """
     res_x, res_y = resolution(config)
 
@@ -314,7 +316,9 @@ def sections(config, labels):
         ".banner": to_bin(text2png.render(config["banner_text"], theme["light"], theme["font"], text_height)),
     }
     label_height = fitting_text_height(labels, theme, bar_size[0] - 2 * padding, text_height)
-    for row, text in enumerate(labels, start=1):
-        result[f".lbl{row}"] = to_bin(label(text, theme, bar_size, label_height, inner_radius, False))
-        result[f".lbl{row}s"] = to_bin(label(text, theme, bar_size, label_height, inner_radius, True))
+    images = []
+    for text in labels:
+        images.append(to_bin(label(text, theme, bar_size, label_height, inner_radius, False)))
+        images.append(to_bin(label(text, theme, bar_size, label_height, inner_radius, True)))
+    result[".labels"] = table.pack(images)
     return result

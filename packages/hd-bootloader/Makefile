@@ -2,8 +2,8 @@
 # hd-bootloader-txt, and a FAT32 disk image to boot it in QEMU.
 #
 #   make        build build/bootx64-<frontend>.efi for every frontend in
-#               FRONTENDS, the core (bootloader.cpp) linked with that
-#               frontend (<frontend>.cpp), and build/assets.efi, the stub that
+#               FRONTENDS, the core (bootloader.cpp and bytes.cpp) linked with
+#               that frontend (<frontend>.cpp), and build/assets.efi, the stub that
 #               update-bootloader.py adds the assets to
 #   make esp    run update-bootloader.py into build/esp/ with the defaults of
 #               the package ESP_PACKAGE, deb/$(ESP_PACKAGE)/defaults.json:
@@ -58,6 +58,14 @@
 #               relative to this directory, for the Makefile in the root;
 #               a package with REPOS_<package> as <repos>:<path>, as it only
 #               goes to those repos, not to the repos of deploy.json
+#   make test   compile tests/test_table.cpp with bytes.cpp, the reader of
+#               the tables of assets.efi, into build/tests/, with make
+#               test-binaries in a container of hd-build:trixie, which it
+#               builds first, and run it on this computer, also on a table
+#               that tests/pack_table.py writes with table.py
+#   make test-binaries
+#               compile the tests without running them, without a
+#               container; make test runs it in the container
 #   make clean  remove build/
 #
 # make all compiles in one container of hd-build:trixie, the build image of trixie from
@@ -93,7 +101,7 @@ IMAGE := $(BUILD)/esp.img
 IMAGE_SIZE := 1G
 
 # The Python scripts of every package, and those of each frontend.
-CORE_SCRIPTS := update-bootloader.py mkuki.py
+CORE_SCRIPTS := update-bootloader.py mkuki.py table.py
 SCRIPTS_graphical := graphical.py text2png.py png2bin.py menubox.py
 SCRIPTS_text := text.py
 SCRIPTS := $(CORE_SCRIPTS) $(foreach frontend,$(FRONTENDS),$(SCRIPTS_$(frontend)))
@@ -122,15 +130,30 @@ MANPAGES := man/hd-bootloader.7 man/hd-bootloader-update.8
 
 MKFS_FAT := /usr/sbin/mkfs.fat
 # The sources of the bootloaders and the stub, which make all compiles.
-SOURCES := bootloader.cpp bootloader.hpp assets.cpp $(FRONTENDS:%=%.cpp)
+SOURCES := bootloader.cpp bootloader.hpp bytes.cpp bytes.hpp assets.cpp $(FRONTENDS:%=%.cpp)
 SUITE := trixie
 
-.PHONY: all esp image deb deb-path clean
+# The tests: each tests/test_<name>.cpp is a binary of its own for this computer, linked with
+# TEST_SOURCES, the sources they test, which use nothing of UEFI. They use only the C library, so
+# they run with the libc6 of trixie or later.
+TESTS := $(wildcard tests/test_*.cpp)
+TEST_SOURCES := bytes.cpp
+TEST_BINARIES := $(TESTS:tests/%.cpp=$(BUILD)/tests/%)
+TEST_CXXFLAGS := -std=c++23 -O2 -g -Wall -Wextra -I.
+# The table that tests/pack_table.py writes with table.py, which test_table checks.
+TEST_TABLE := $(BUILD)/tests/table.bin
+
+.PHONY: all esp image deb deb-path test test-binaries clean
 
 all: $(TARGETS) $(ASSETS_STUB)
 
-$(BUILD):
+$(BUILD) $(BUILD)/tests:
 	mkdir -p $@
+
+$(BUILD)/tests/%: tests/%.cpp $(TEST_SOURCES) bytes.hpp | $(BUILD)/tests
+	g++ $(TEST_CXXFLAGS) -o $@ $< $(TEST_SOURCES)
+
+test-binaries: $(TEST_BINARIES)
 
 ifeq ($(IN_BUILD),)
 
@@ -145,6 +168,19 @@ $(TARGETS) $(ASSETS_STUB) &: $(SOURCES) | $(BUILD)
 		-v $(CURDIR):$(CURDIR) \
 		-w $(CURDIR), \
 		make -j$$(nproc) all IN_BUILD=1)
+
+# Like the bootloaders, the test binaries are compiled in the container, for this computer.
+test: | $(BUILD)/tests
+	$(call build-image,$(SUITE))
+	$(call in-build,$(SUITE), \
+		--user $$(id -u):$$(id -g) \
+		-v $(CURDIR):$(CURDIR) \
+		-w $(CURDIR), \
+		make -j$$(nproc) test-binaries IN_BUILD=1)
+	$(PYTHON) tests/pack_table.py $(TEST_TABLE)
+	for test in $(TEST_BINARIES); do \
+		$$test $(TEST_TABLE) || exit 1; \
+	done
 
 else
 
@@ -188,15 +224,15 @@ LDFLAGS := \
 	-entry:efi_main \
 	-nodefaultlib
 
-$(BUILD)/%.obj: %.cpp bootloader.hpp | $(BUILD)
+$(BUILD)/%.obj: %.cpp bootloader.hpp bytes.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/bootx64-%.efi: $(BUILD)/bootloader.obj $(BUILD)/%.obj
+$(BUILD)/bootx64-%.efi: $(BUILD)/bootloader.obj $(BUILD)/bytes.obj $(BUILD)/%.obj
 	$(LD) $(LDFLAGS) -out:$@ $^
 
 # Made by chained pattern rules, so make would delete them as intermediate
 # files and rebuild them every time.
-.SECONDARY: $(BUILD)/bootloader.obj $(FRONTENDS:%=$(BUILD)/%.obj)
+.SECONDARY: $(BUILD)/bootloader.obj $(BUILD)/bytes.obj $(FRONTENDS:%=$(BUILD)/%.obj)
 
 # ukify adds the sections to the headers of the stub, but lld-link leaves
 # only room for the stub's own one in the headers it pads to the file

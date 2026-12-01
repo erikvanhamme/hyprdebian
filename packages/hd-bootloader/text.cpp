@@ -4,8 +4,9 @@
 // the banner, centred, a tenth of the way down the screen, and below it,
 // after a blank line, a row per menu entry. The rows are as wide as the
 // longest label plus a space on either side and are centred together; the
-// selected one is drawn in inverse video. The texts are sections of
-// assets.efi in UCS-2, made by text.py.
+// selected one is drawn in inverse video. The texts are in UCS-2, made by
+// text.py: the banner in a section of its own, the labels in the table of the
+// .labels section, the label of slot N in entry N.
 
 #include "bootloader.hpp"
 
@@ -14,11 +15,6 @@ namespace hd {
 namespace {
 
 constexpr const char* banner_section = ".banner";
-
-// Per slot, the label.
-constexpr const char* label_sections[slot_count] = {
-    ".lbl1", ".lbl2", ".lbl3", ".lbl4", ".lbl5", ".lbl6", ".lbl7", ".lbl8",
-};
 
 // The longest text the frontend shows, in characters. Wider than any text
 // console, so the screen width is what limits a text in practice.
@@ -46,7 +42,7 @@ Row rows[slot_count];
 // space on either side.
 size_t label_width = 0;
 
-// Copies a text section of assets.efi into text, nul-terminated, and returns
+// Copies a text of assets.efi into text, nul-terminated, and returns
 // its length in length. Returns false if it is empty, longer than
 // max_length, not a whole number of UCS-2 characters or holds a character
 // the console cannot show: a control character or half of a surrogate pair.
@@ -123,7 +119,7 @@ bool add_row(size_t slot, size_t row)
 {
     Row& entry = rows[row];
     if (columns < 3
-        || !read_text(asset_section(label_sections[slot]), entry.label, columns - 3, entry.length)) {
+        || !read_text(table_entry(asset_section(labels_section), slot), entry.label, columns - 3, entry.length)) {
         return false;
     }
     if (banner_line + 2 + row + 1 >= lines) {

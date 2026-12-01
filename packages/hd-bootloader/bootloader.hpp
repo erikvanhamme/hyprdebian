@@ -15,16 +15,17 @@
 
 #include <efi.h>
 
+#include "bytes.hpp"
+
 namespace hd {
 
-// A view of a block of bytes in memory.
-struct Bytes {
-    uint8_t* data = nullptr;
-    size_t size = 0;
-};
-
-// The menu has at most a row per slot of assets.efi, top to bottom.
+// The menu has at most a row per slot of assets.efi, top to bottom: an entry
+// of the table in its .slots section.
 constexpr size_t slot_count = 8;
+
+// The table of the labels of the menu rows; what its entries are is up to
+// the frontend.
+constexpr const char* labels_section = ".labels";
 
 extern EFI_HANDLE image;
 extern EFI_SYSTEM_TABLE* st;
@@ -32,8 +33,6 @@ extern EFI_BOOT_SERVICES* bs;
 
 // gnu-efi declares strings as CHAR16* (uint16_t); this converts a u"" literal.
 CHAR16* efi_string(const char16_t* text);
-
-uint32_t read_u32_le(const uint8_t* bytes);
 
 // Finds a section (at most 8 characters, such as ".banner") of assets.efi.
 // Returns empty Bytes if there is no such section or assets.efi is not

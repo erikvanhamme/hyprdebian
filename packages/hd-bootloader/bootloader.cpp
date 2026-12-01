@@ -57,13 +57,11 @@ constexpr const char16_t* uki_directory = u"\\EFI\\Linux";
 // FAT allows file names of 255 characters; one more for the terminating nul.
 constexpr size_t max_name_length = 256;
 
-// The menu has a row per slot, top to bottom. Per slot, assets.efi holds the
-// UKI to boot and its profile as "name profile", such as
-// "HyprDebian-Kernel-7.2.10.efi 1"; the frontend has its own sections for
-// how the row looks.
-constexpr const char* slot_sections[slot_count] = {
-    ".slot1", ".slot2", ".slot3", ".slot4", ".slot5", ".slot6", ".slot7", ".slot8",
-};
+// The menu has a row per slot, top to bottom. The table in this section has
+// an entry per slot, with the UKI to boot and its profile as "name profile",
+// such as "HyprDebian-Kernel-7.2.10.efi 1"; the frontend has the entries of
+// .labels for how the row looks.
+constexpr const char* slots_section = ".slots";
 
 // The UEFI APIs take non-const pointers to their GUIDs.
 EFI_GUID loaded_image_protocol_guid = EFI_LOADED_IMAGE_PROTOCOL_GUID;
@@ -196,16 +194,6 @@ uint16_t read_u16_le(const uint8_t* bytes)
 {
     return static_cast<uint16_t>(bytes[0] | bytes[1] << 8);
 }
-
-} // namespace
-
-uint32_t read_u32_le(const uint8_t* bytes)
-{
-    return static_cast<uint32_t>(bytes[0]) | static_cast<uint32_t>(bytes[1]) << 8
-           | static_cast<uint32_t>(bytes[2]) << 16 | static_cast<uint32_t>(bytes[3]) << 24;
-}
-
-namespace {
 
 // Opens a file or directory on the volume the bootloader was loaded from.
 // Returns nullptr on failure.
@@ -356,9 +344,10 @@ bool parse_slot(Bytes text, MenuEntry& entry)
 // frontend does not take are left out.
 void build_menu()
 {
+    const Bytes slots = asset_section(slots_section);
     for (size_t slot = 0; slot < slot_count; ++slot) {
         MenuEntry& entry = menu[menu_count];
-        if (!parse_slot(asset_section(slot_sections[slot]), entry) || !uki_exists(entry.name)
+        if (!parse_slot(table_entry(slots, slot), entry) || !uki_exists(entry.name)
             || !frontend::add_row(slot, menu_count)) {
             continue;
         }

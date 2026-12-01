@@ -12,10 +12,11 @@ writes, below the directory given with --esp (default: /boot/efi):
     EFI/BOOT/assets.efi       the assets stub (--assets-stub) with the assets
                               added as PE sections:
                                 .config   the bootloader config: the timeout
-                                .slotN    for menu row N (1 to 8, top to
-                                          bottom): the UKI file name in
-                                          EFI/Linux and the profile to boot,
-                                          such as
+                                .slots    a table of table.py with an
+                                          entry per menu row (at most 8,
+                                          top to bottom): the UKI file name
+                                          in EFI/Linux and the profile to
+                                          boot, such as
                                           "HyprDebian-Kernel-7.2.10.efi 1"
                                 .mok      the DKMS MOK (--mok) as an
                                           EFI_SIGNATURE_LIST, which the
@@ -28,6 +29,11 @@ writes, below the directory given with --esp (default: /boot/efi):
                                           graphical.py
                                 text      the banner and the label texts of
                                           the rows; see text.py
+                              The labels of all rows are in one section,
+                              .labels, a table like .slots, so assets.efi
+                              has the same number of sections whatever the
+                              number of kernels: the firmware of a Dell
+                              laptop refused it under Secure Boot with 31.
     EFI/Linux/HyprDebian-Kernel-x.y.z.efi
                               multi-profile UKIs (mkuki.py) of the 4 most
                               recent kernels in /boot with a ZFS module;
@@ -144,6 +150,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.dont_write_bytecode = True
 
 import mkuki  # noqa: E402
+import table  # noqa: E402
 
 CONFIG_FILE = Path("/etc/hyprdebian/config.json")
 CONFIG_KEY = "hd-bootloader"
@@ -153,7 +160,8 @@ CONFIG_KEY = "hd-bootloader"
 #   DEFAULTS                  its config keys with their defaults
 #   PATH_KEYS                 those of its keys that are file paths, which
 #                             may be relative to the config file
-#   sections(config, labels)  builds its sections
+#   sections(config, labels)  builds its sections, the labels of the rows
+#                             in .labels, a table of table.py
 #   cmdline(config)           the arguments it adds to the kernel command
 #                             lines, before those of extra
 # A package installs only the module of its own frontend, so a module is only
@@ -170,7 +178,7 @@ DEFAULTS = {
     "cmdline": {"root": "ZFS=rpool/hyprdebian", "quiet": True, "splash": True, "extra": []},
 }
 
-# The bootloader menu has this many rows (slot_count in bootloader.cpp), a
+# The bootloader menu has this many rows (slot_count in bootloader.hpp), a
 # row per profile of the KERNEL_COUNT most recent kernels.
 SLOT_COUNT = 8
 KERNEL_COUNT = SLOT_COUNT // len(mkuki.PROFILE_SUFFIXES)
@@ -628,7 +636,7 @@ def main():
         ASSETS_SBAT,
         {
             ".config": config_text,
-            **{f".slot{slot}": f"{name} {profile}\n".encode() for slot, (name, profile, _) in enumerate(rows, 1)},
+            ".slots": table.pack([f"{name} {profile}".encode() for name, profile, _ in rows]),
             **mok,
             **frontend.sections(config, [label for _, _, label in rows]),
         },

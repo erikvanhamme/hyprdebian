@@ -3,7 +3,9 @@
 // Draws the menu with the graphics output protocol: the background with the
 // work area over it, the banner in the top row of the work area and a label
 // image per menu row, in the unselected or the selected colour. The images
-// are sections of assets.efi in the raw image format of png2bin.py; the
+// are in the raw image format of png2bin.py: the background and the banner in
+// sections of their own, the labels in the table of the .labels section, the
+// unselected and the selected label of slot N in entries 2N and 2N + 1. The
 // bootloader takes the display resolution from the size of the background
 // and the place of the work area from the .area section.
 
@@ -17,11 +19,9 @@ constexpr const char* background_section = ".backgnd";
 constexpr const char* banner_section = ".banner";
 constexpr const char* area_section = ".area";
 
-// Per slot, the label in the unselected and in the selected colour.
-constexpr const char* label_sections[slot_count][2] = {
-    {".lbl1", ".lbl1s"}, {".lbl2", ".lbl2s"}, {".lbl3", ".lbl3s"}, {".lbl4", ".lbl4s"},
-    {".lbl5", ".lbl5s"}, {".lbl6", ".lbl6s"}, {".lbl7", ".lbl7s"}, {".lbl8", ".lbl8s"},
-};
+// The entries of .labels per slot: the label in the unselected and in the
+// selected colour.
+constexpr size_t labels_per_slot = 2;
 
 // Size of the width and height fields in front of the pixels of an image.
 constexpr size_t image_header_size = 8;
@@ -302,8 +302,9 @@ bool init()
 bool add_row(size_t slot, size_t row)
 {
     Row& entry = rows[row];
-    entry.labels[0] = asset_section(label_sections[slot][0]);
-    entry.labels[1] = asset_section(label_sections[slot][1]);
+    const Bytes labels = asset_section(labels_section);
+    entry.labels[0] = table_entry(labels, slot * labels_per_slot);
+    entry.labels[1] = table_entry(labels, slot * labels_per_slot + 1);
     uint32_t label_width = 0;
     uint32_t label_height = 0;
     uint32_t selected_width = 0;
