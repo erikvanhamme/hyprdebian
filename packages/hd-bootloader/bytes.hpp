@@ -1,5 +1,5 @@
-// hyprdebian EFI bootloader: views of the bytes in assets.efi and the tables
-// that hold the data of the menu rows.
+// hyprdebian EFI bootloader: views of the bytes in assets.efi, the tables
+// that hold the data of the menu rows, and the compressed entries.
 //
 // Nothing here uses UEFI, so tests/test_table.cpp compiles it for the
 // computer that runs make test.
@@ -18,6 +18,11 @@
 //     the entries
 //
 // An entry can be empty, as when a frontend has nothing for a row.
+//
+// A compressed entry, such as an image of the graphical frontend, is what
+// compress of png2bin.py writes: the size of the data once inflated, a 32-bit
+// little-endian unsigned integer, then the data as a raw deflate stream
+// (RFC 1951), which tinf/tinflate.c inflates.
 
 #pragma once
 
@@ -40,5 +45,15 @@ uint32_t read_u32_le(const uint8_t* bytes);
 // access can write, so every number is checked against the size of the
 // table.
 Bytes table_entry(Bytes table, size_t index);
+
+// Returns the size a compressed entry has once inflated, as its header says:
+// the size of the memory to inflate it into. Returns 0 if it has no header.
+size_t inflated_size(Bytes compressed);
+
+// Inflates a compressed entry into out, which must be exactly as large as
+// inflated_size says. Returns false if the stream is not valid deflate, or
+// does not inflate to exactly out.size bytes. The stream is only ever read
+// within compressed and written within out.
+bool inflate(Bytes compressed, Bytes out);
 
 } // namespace hd

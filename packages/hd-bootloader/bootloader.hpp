@@ -60,8 +60,9 @@ void draw_row(size_t row, bool is_selected);
 // Clears the screen for an error message on the text console.
 void clear();
 
-// Drops all pointers into assets.efi, which is about to be unloaded. Nothing
-// is drawn afterwards.
+// Drops all pointers into assets.efi, which is about to be unloaded, and
+// frees the memory the frontend took for its assets, such as the images it
+// inflated. Nothing is drawn afterwards.
 void release_assets();
 
 } // namespace frontend

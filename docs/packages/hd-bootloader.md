@@ -33,7 +33,7 @@ Both recommend `dkms`. Install one of them with:
 sudo apt install ./build/hd-bootloader-gfx_<version>_amd64.deb
 ```
 
-`make test` runs the tests in `tests/`: `test_table.cpp`, compiled in a container of `hd-build:trixie`, checks how the bootloader reads the tables of `assets.efi`, also one that `table.py` wrote. It runs on the computer itself and needs only `python3` and the C library.
+`make test` runs the tests in `tests/`, compiled in a container of `hd-build:trixie`: `test_table.cpp` checks how the bootloader reads the tables of `assets.efi`, also one that `table.py` wrote, and `test_inflate.cpp` how it inflates the compressed images, also one that `png2bin.py` compressed as the graphical frontend does. They run on the computer itself and need only `python3` and the C library.
 
 For development, `make esp` writes the bootloader and the UKIs of the kernels in `/boot` to `build/esp/` with the defaults of `deb/gfx/defaults.json`, and `make image` makes `build/esp.img`, a FAT32 image to boot in QEMU. `make esp ESP_PACKAGE=txt` uses the text frontend.
 
@@ -57,9 +57,16 @@ packages/hd-bootloader/png2bin.py
 packages/hd-bootloader/menubox.py
 packages/hd-bootloader/text.py
 packages/hd-bootloader/update-esps
+packages/hd-bootloader/tinf/tinflate.c
+packages/hd-bootloader/tinf/tinf.h
+packages/hd-bootloader/tinf/LICENSE
+packages/hd-bootloader/freestanding/assert.h
 packages/hd-bootloader/tests/test_table.cpp
 packages/hd-bootloader/tests/pack_table.py
+packages/hd-bootloader/tests/test_inflate.cpp
+packages/hd-bootloader/tests/pack_image.py
 packages/hd-bootloader/deb/postinst
+packages/hd-bootloader/deb/copyright
 packages/hd-bootloader/deb/gfx/control
 packages/hd-bootloader/deb/gfx/defaults.json
 packages/hd-bootloader/deb/txt/control
@@ -152,7 +159,7 @@ hd-bootloader-update [options]
 | File | Content |
 | --- | --- |
 | `EFI/BOOT/BOOTX64.EFI` | The bootloader of the frontend of the installed package. |
-| `EFI/BOOT/assets.efi` | The settings, the menu rows, the DKMS MOK when there is one and the assets of the frontend, as sections of a PE image that the bootloader loads with LoadImage, so the firmware checks its signature under Secure Boot. The UKIs of all rows are in one section, and so are the labels: assets.efi has the same number of sections whatever the number of kernels, as the firmware of a Dell laptop refused it under Secure Boot with 31. |
+| `EFI/BOOT/assets.efi` | The settings, the menu rows, the DKMS MOK when there is one and the assets of the frontend, as sections of a PE image that the bootloader loads with LoadImage, so the firmware checks its signature under Secure Boot. The UKIs of all rows are in one section, and so are the labels: assets.efi has the same number of sections whatever the number of kernels, as the firmware of a Dell laptop refused it under Secure Boot with 31. The images of the graphical frontend are compressed with deflate, which the bootloader inflates with [tinf](https://github.com/jibsen/tinf), so assets.efi stays below 2 MB with 4 kernels, where it was 11.7 MB. |
 | `EFI/Linux/HyprDebian-Kernel-x.y.z.efi` | Multi-profile UKIs of the four kernels installed last in `/boot` with a ZFS module, the one installed last on top of the menu, with a normal and a ZFS recovery profile; `HyprDebian-Kernel-x.y.z-<build>.efi` for a kernel of [hd-kernel](hd-kernel.md), with the build as in its release, such as `hdvm1a2b3c`. A kernel without a ZFS module in `/lib/modules/<version>`, built in or as `zfs.ko` in any directory below it, cannot mount the root and gets no UKI, but see [The way back](#the-way-back). |
 
 The files are written in an order that leaves a bootable ESP when it is interrupted: first the UKIs, then `assets.efi` and `BOOTX64.EFI`, and only then are the UKIs of older kernels removed. A file whose contents would not change is not rewritten.

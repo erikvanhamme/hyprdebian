@@ -61,7 +61,7 @@ The test binaries and the tryouts are compiled in the build image of the suite o
 | --- | --- |
 | `make test` of `hd-base`, `hd-dashboard`, `hd-agent`, `hd-manager` | `python3`, only the standard library. The tests of `hd-agent` also load `packages/hd-dashboard/hd-dashboard`. |
 | `make test` of `hd-backup` | `python3`, and `blockwrite`, compiled on trixie, runs with the libc6 of trixie or unstable. Some tests are skipped without `tar`, without `unshare` (util-linux) and working unprivileged user namespaces, or when they run as root. |
-| `make test` of `hd-bootloader` | `python3`, only the standard library, and `test_table`, compiled on trixie, runs with the libc6 of trixie or unstable. |
+| `make test` of `hd-bootloader` | `python3`, only the standard library, and `test_table` and `test_inflate`, compiled on trixie, run with the libc6 of trixie or unstable. |
 | `make test` of `hd-screensavers` | Unstable, for the libstdc++ of unstable (`libstdc++6`). The tests need no Wayland or Vulkan. |
 | `make all` in `menu/` and `message/` of `hd-desktop` | Unstable, with `libwayland-client0`, `libxkbcommon0`, `libcairo2` and `librsvg2-2`, and a Wayland session to show them in. |
 | `make all` in `pipes/` and `logo/` of `hd-screensavers` | Unstable, with `libwayland-client0`, `libvulkan1` and a Vulkan driver, as `mesa-vulkan-drivers`, and a Wayland session. |

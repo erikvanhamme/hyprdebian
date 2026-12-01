@@ -49,7 +49,9 @@ less a padding on both sides, and a row high, with the text centred in it: the
 selected one has the bar in normal with rounded corners, the unselected one is
 transparent. The texts are TEXT_SCALE of the height of a row, the labels less
 when the longest does not fit. Images are in
-the raw image format of png2bin.py.
+the raw image format of png2bin.py, compressed with its compress: deflate, which
+graphical.cpp inflates. That keeps assets.efi below 2 MB with 4 kernels,
+where the raw images made it 11.7 MB.
 
 Config keys of the graphical frontend, besides those of every frontend (see
 update-bootloader.py), of which it uses banner_text:
@@ -195,10 +197,10 @@ def find_background(family, width, height):
 
 
 def to_bin(image):
-    """Converts a Pillow image to the bootloader's raw image format with png2bin.py."""
+    """Converts a Pillow image to the bootloader's raw image format with png2bin.py, compressed."""
     png = io.BytesIO()
     image.save(png, "PNG")
-    return png2bin.convert(png.getvalue())
+    return png2bin.compress(png2bin.convert(png.getvalue()))
 
 
 def scale_to_cover(image, width, height):

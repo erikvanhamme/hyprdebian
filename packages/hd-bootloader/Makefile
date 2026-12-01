@@ -2,8 +2,9 @@
 # hd-bootloader-txt, and a FAT32 disk image to boot it in QEMU.
 #
 #   make        build build/bootx64-<frontend>.efi for every frontend in
-#               FRONTENDS, the core (bootloader.cpp and bytes.cpp) linked with
-#               that frontend (<frontend>.cpp), and build/assets.efi, the stub that
+#               FRONTENDS, the core (bootloader.cpp, bytes.cpp and the inflate
+#               of tinf, tinf/tinflate.c) linked with that frontend
+#               (<frontend>.cpp), and build/assets.efi, the stub that
 #               update-bootloader.py adds the assets to
 #   make esp    run update-bootloader.py into build/esp/ with the defaults of
 #               the package ESP_PACKAGE, deb/$(ESP_PACKAGE)/defaults.json:
@@ -39,6 +40,9 @@
 #                                                   run update-esps when a
 #                                                   kernel or initrd changes,
 #                                                   conffiles
+#                 /usr/share/doc/hd-bootloader-<package>/copyright
+#                                                   deb/copyright, with the
+#                                                   licence of tinf
 #                 /usr/share/man/man7/hd-bootloader.7.gz
 #                 /usr/share/man/man8/hd-bootloader-update.8.gz
 #                                                   the man pages in man/
@@ -58,11 +62,15 @@
 #               relative to this directory, for the Makefile in the root;
 #               a package with REPOS_<package> as <repos>:<path>, as it only
 #               goes to those repos, not to the repos of deploy.json
-#   make test   compile tests/test_table.cpp with bytes.cpp, the reader of
-#               the tables of assets.efi, into build/tests/, with make
-#               test-binaries in a container of hd-build:trixie, which it
-#               builds first, and run it on this computer, also on a table
-#               that tests/pack_table.py writes with table.py
+#   make test   compile tests/test_table.cpp and tests/test_inflate.cpp with
+#               bytes.cpp, the reader of the tables and the compressed
+#               entries of assets.efi, and tinf/tinflate.c into build/tests/,
+#               with make test-binaries in a container of hd-build:trixie,
+#               which it builds first, and run them on this computer:
+#               test_table also on a table that tests/pack_table.py writes
+#               with table.py, test_inflate on an image that
+#               tests/pack_image.py writes with png2bin.py, as the graphical
+#               frontend does
 #   make test-binaries
 #               compile the tests without running them, without a
 #               container; make test runs it in the container
@@ -129,19 +137,26 @@ DEB_HOOKS := /etc/kernel/postinst.d/zz-hd-bootloader \
 MANPAGES := man/hd-bootloader.7 man/hd-bootloader-update.8
 
 MKFS_FAT := /usr/sbin/mkfs.fat
-# The sources of the bootloaders and the stub, which make all compiles.
-SOURCES := bootloader.cpp bootloader.hpp bytes.cpp bytes.hpp assets.cpp $(FRONTENDS:%=%.cpp)
+# The sources of the bootloaders and the stub, which make all compiles. tinf/ holds tinflate.c
+# and tinf.h of tinf 1.2.1 by Joergen Ibsen (https://github.com/jibsen/tinf), unchanged, with
+# its licence; freestanding/ the headers of the C library that it includes.
+TINF_SOURCES := tinf/tinflate.c tinf/tinf.h freestanding/assert.h
+SOURCES := bootloader.cpp bootloader.hpp bytes.cpp bytes.hpp assets.cpp $(FRONTENDS:%=%.cpp) $(TINF_SOURCES)
 SUITE := trixie
 
 # The tests: each tests/test_<name>.cpp is a binary of its own for this computer, linked with
-# TEST_SOURCES, the sources they test, which use nothing of UEFI. They use only the C library, so
-# they run with the libc6 of trixie or later.
+# TEST_SOURCES, the sources they test, and tinflate.c, which use nothing of UEFI. They use only
+# the C library, so they run with the libc6 of trixie or later.
 TESTS := $(wildcard tests/test_*.cpp)
 TEST_SOURCES := bytes.cpp
+TEST_TINFLATE := $(BUILD)/tests/tinflate.o
 TEST_BINARIES := $(TESTS:tests/%.cpp=$(BUILD)/tests/%)
 TEST_CXXFLAGS := -std=c++23 -O2 -g -Wall -Wextra -I.
-# The table that tests/pack_table.py writes with table.py, which test_table checks.
+TEST_CFLAGS := -std=c11 -O2 -g -Wall -Wextra
+# The table that tests/pack_table.py writes with table.py, which test_table checks, and the
+# image that tests/pack_image.py writes with png2bin.py, which test_inflate checks.
 TEST_TABLE := $(BUILD)/tests/table.bin
+TEST_IMAGE := $(BUILD)/tests/image.bin
 
 .PHONY: all esp image deb deb-path test test-binaries clean
 
@@ -150,8 +165,11 @@ all: $(TARGETS) $(ASSETS_STUB)
 $(BUILD) $(BUILD)/tests:
 	mkdir -p $@
 
-$(BUILD)/tests/%: tests/%.cpp $(TEST_SOURCES) bytes.hpp | $(BUILD)/tests
-	g++ $(TEST_CXXFLAGS) -o $@ $< $(TEST_SOURCES)
+$(TEST_TINFLATE): tinf/tinflate.c tinf/tinf.h | $(BUILD)/tests
+	gcc $(TEST_CFLAGS) -c -o $@ $<
+
+$(BUILD)/tests/%: tests/%.cpp $(TEST_SOURCES) $(TEST_TINFLATE) bytes.hpp tinf/tinf.h | $(BUILD)/tests
+	g++ $(TEST_CXXFLAGS) -o $@ $< $(TEST_SOURCES) $(TEST_TINFLATE)
 
 test-binaries: $(TEST_BINARIES)
 
@@ -178,13 +196,14 @@ test: | $(BUILD)/tests
 		-w $(CURDIR), \
 		make -j$$(nproc) test-binaries IN_BUILD=1)
 	$(PYTHON) tests/pack_table.py $(TEST_TABLE)
-	for test in $(TEST_BINARIES); do \
-		$$test $(TEST_TABLE) || exit 1; \
-	done
+	$(PYTHON) tests/pack_image.py $(TEST_IMAGE)
+	$(BUILD)/tests/test_table $(TEST_TABLE)
+	$(BUILD)/tests/test_inflate $(TEST_IMAGE)
 
 else
 
 CXX := clang++
+CC := clang
 LD := lld-link
 GNU_EFI_INC := /usr/include/efi
 
@@ -219,20 +238,39 @@ CXXFLAGS := \
 	-isystem $(GNU_EFI_INC) \
 	-isystem $(GNU_EFI_INC)/x86_64
 
+# tinflate.c is C, compiled for the same target with the same restrictions. freestanding/
+# stands in for the headers of the C library it includes; clang has the others.
+CFLAGS := \
+	--target=x86_64-unknown-windows \
+	-std=c11 \
+	-ffreestanding \
+	-fno-stack-protector \
+	-fno-stack-check \
+	-mno-stack-arg-probe \
+	-mno-red-zone \
+	-mgeneral-regs-only \
+	-O2 \
+	-Wall \
+	-Wextra \
+	-I freestanding
+
 LDFLAGS := \
 	-subsystem:efi_application \
 	-entry:efi_main \
 	-nodefaultlib
 
-$(BUILD)/%.obj: %.cpp bootloader.hpp bytes.hpp | $(BUILD)
+$(BUILD)/%.obj: %.cpp bootloader.hpp bytes.hpp tinf/tinf.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/bootx64-%.efi: $(BUILD)/bootloader.obj $(BUILD)/bytes.obj $(BUILD)/%.obj
+$(BUILD)/tinflate.obj: $(TINF_SOURCES) | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/bootx64-%.efi: $(BUILD)/bootloader.obj $(BUILD)/bytes.obj $(BUILD)/tinflate.obj $(BUILD)/%.obj
 	$(LD) $(LDFLAGS) -out:$@ $^
 
 # Made by chained pattern rules, so make would delete them as intermediate
 # files and rebuild them every time.
-.SECONDARY: $(BUILD)/bootloader.obj $(BUILD)/bytes.obj $(FRONTENDS:%=$(BUILD)/%.obj)
+.SECONDARY: $(BUILD)/bootloader.obj $(BUILD)/bytes.obj $(BUILD)/tinflate.obj $(FRONTENDS:%=$(BUILD)/%.obj)
 
 # ukify adds the sections to the headers of the stub, but lld-link leaves
 # only room for the stub's own one in the headers it pads to the file
@@ -275,7 +313,7 @@ deb-path:
 $(BUILD)/$(DEB_NAME)-%_$(DEB_VERSION)_amd64.deb: version.json \
 		$(BUILD)/bootx64-$$(FRONTEND_$$*).efi $(ASSETS_STUB) $(CORE_SCRIPTS) \
 		$$(SCRIPTS_$$(FRONTEND_$$*)) update-esps deb/%/control deb/%/defaults.json \
-		deb/postinst $(addprefix deb,$(DEB_HOOKS)) $(MANPAGES) | $(BUILD)
+		deb/postinst deb/copyright $(addprefix deb,$(DEB_HOOKS)) $(MANPAGES) | $(BUILD)
 	rm -rf $(BUILD)/deb-$*
 	install -d $(BUILD)/deb-$*/DEBIAN $(BUILD)/deb-$*$(DEB_LIB) $(BUILD)/deb-$*/usr/sbin \
 		$(BUILD)/deb-$*$(DEB_SHARE)
@@ -283,6 +321,7 @@ $(BUILD)/$(DEB_NAME)-%_$(DEB_VERSION)_amd64.deb: version.json \
 	install -m 0755 $(CORE_SCRIPTS) $(SCRIPTS_$(FRONTEND_$*)) update-esps $(BUILD)/deb-$*$(DEB_LIB)/
 	ln -s ../lib/$(DEB_NAME)/update-bootloader.py $(BUILD)/deb-$*/usr/sbin/hd-bootloader-update
 	install -m 0644 deb/$*/defaults.json $(BUILD)/deb-$*$(DEB_SHARE)/defaults.json
+	install -D -m 0644 deb/copyright $(BUILD)/deb-$*/usr/share/doc/$(DEB_NAME)-$*/copyright
 	for hook in $(DEB_HOOKS); do install -D -m 0755 deb$$hook $(BUILD)/deb-$*$$hook; done
 	printf '%s\n' $(DEB_HOOKS) > $(BUILD)/deb-$*/DEBIAN/conffiles
 	for page in $(MANPAGES); do \

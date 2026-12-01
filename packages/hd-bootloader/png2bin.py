@@ -10,6 +10,14 @@ B, G, R matches the PixelBlueGreenRedReserved8BitPerColor framebuffer format
 that UEFI firmware (OVMF and most real hardware) uses. The fourth byte holds
 the alpha channel, which the bootloader uses to blend the image.
 
+In assets.efi the images are compressed, as compress below writes them:
+    uint32 the size of the image above, little-endian
+    the image as a raw deflate stream (RFC 1951), without a zlib header
+
+The bootloader inflates them with tinf (tinf/tinflate.c, inflate of bytes.cpp).
+A raw background of 1920x1080 is 8.3 MB; compressed it is about 1.6 MB, and
+a label a few KB.
+
 Only 8-bit, non-interlaced RGB or RGBA PNGs are supported, which is what
 Inkscape and most tools write. Uses the Python standard library only.
 """
@@ -21,6 +29,9 @@ import zlib
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 COLOR_TYPE_RGB = 2
 COLOR_TYPE_RGBA = 6
+# The compression level of compress: the best, as an image is compressed once per update of the
+# ESPs and inflated at every boot.
+LEVEL = 9
 
 
 def read_chunks(data):
@@ -96,6 +107,12 @@ def convert(png):
             a = row[i + 3] if bpp == 4 else 0xFF
             out += bytes((b, g, r, a))
     return out
+
+
+def compress(image):
+    """Returns an image of convert compressed for assets.efi: its size, then raw deflate."""
+    compressor = zlib.compressobj(LEVEL, zlib.DEFLATED, -15)
+    return struct.pack("<I", len(image)) + compressor.compress(bytes(image)) + compressor.flush()
 
 
 def main():

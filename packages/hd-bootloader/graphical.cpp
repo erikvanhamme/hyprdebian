@@ -3,11 +3,13 @@
 // Draws the menu with the graphics output protocol: the background with the
 // work area over it, the banner in the top row of the work area and a label
 // image per menu row, in the unselected or the selected colour. The images
-// are in the raw image format of png2bin.py: the background and the banner in
-// sections of their own, the labels in the table of the .labels section, the
-// unselected and the selected label of slot N in entries 2N and 2N + 1. The
-// bootloader takes the display resolution from the size of the background
-// and the place of the work area from the .area section.
+// are in the raw image format of png2bin.py, compressed with deflate as
+// bytes.hpp describes: the background and the banner in sections of their
+// own, the labels in the table of the .labels section, the unselected and the
+// selected label of slot N in entries 2N and 2N + 1. The bootloader inflates
+// each into memory of its own, and frees it all in release_assets. It takes
+// the display resolution from the size of the background and the place of
+// the work area from the .area section.
 
 #include "bootloader.hpp"
 
@@ -30,6 +32,9 @@ constexpr size_t image_header_size = 8;
 // The limits also keep width * height * 4 far from overflowing.
 constexpr uint32_t max_image_width = 7680;
 constexpr uint32_t max_image_height = 4320;
+// The size of the largest image once inflated, its header and its pixels.
+constexpr size_t max_image_bytes =
+    image_header_size + static_cast<size_t>(max_image_width) * max_image_height * 4;
 
 // The UEFI APIs take non-const pointers to their GUIDs.
 EFI_GUID graphics_output_protocol_guid = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
@@ -183,6 +188,39 @@ bool image_size(Bytes buffer, uint32_t& width, uint32_t& height)
     return buffer.size - image_header_size == static_cast<size_t>(width) * height * 4;
 }
 
+// Inflates a compressed image of the format of png2bin.py into memory of its
+// own and returns it. Returns empty Bytes if it is not a valid compressed
+// image, larger than the largest the bootloader accepts, or there is no
+// memory. free_image frees it.
+Bytes load_image(Bytes compressed)
+{
+    const size_t size = inflated_size(compressed);
+    if (size < image_header_size || size > max_image_bytes) {
+        return {};
+    }
+    void* buffer = nullptr;
+    if (bs->AllocatePool(EfiLoaderData, size, &buffer) != EFI_SUCCESS) {
+        return {};
+    }
+    const Bytes loaded = {static_cast<uint8_t*>(buffer), size};
+    uint32_t width = 0;
+    uint32_t height = 0;
+    if (!inflate(compressed, loaded) || !image_size(loaded, width, height)) {
+        bs->FreePool(buffer);
+        return {};
+    }
+    return loaded;
+}
+
+// Frees an image of load_image, if there is one, and empties it.
+void free_image(Bytes& loaded)
+{
+    if (loaded.data != nullptr) {
+        bs->FreePool(loaded.data);
+    }
+    loaded = {};
+}
+
 // Mixes a colour channel of the image into the framebuffer by its alpha.
 uint32_t blend(uint32_t src, uint32_t dst, uint32_t alpha)
 {
@@ -280,9 +318,8 @@ namespace frontend {
 // is nothing to draw on.
 bool init()
 {
-    background = asset_section(background_section);
+    background = load_image(asset_section(background_section));
     if (!image_size(background, background_width, background_height)) {
-        background = {};
         background_width = 0;
         background_height = 0;
     }
@@ -292,31 +329,37 @@ bool init()
     draw_full_background();
 
     area = work_area();
-    draw_centred(asset_section(banner_section), area, area.y);
+    // The banner is drawn once, so it is freed right away.
+    Bytes banner = load_image(asset_section(banner_section));
+    draw_centred(banner, area, area.y);
+    free_image(banner);
     return true;
 }
 
 // A slot needs both its labels as valid images. The rows start half a row
 // below the banner in the top row of the work area; each label is centred in
-// its row.
+// its row. The labels of a row that is left out are freed, as the core may
+// add the next slot as the same row.
 bool add_row(size_t slot, size_t row)
 {
     Row& entry = rows[row];
+    const uint32_t first_row = area.y + area.row_height + area.row_height / 2;
+    const uint32_t top = first_row + static_cast<uint32_t>(row) * area.row_height;
+    if (top + area.row_height > area.y + area.height) {
+        return false;
+    }
+
     const Bytes labels = asset_section(labels_section);
-    entry.labels[0] = table_entry(labels, slot * labels_per_slot);
-    entry.labels[1] = table_entry(labels, slot * labels_per_slot + 1);
+    entry.labels[0] = load_image(table_entry(labels, slot * labels_per_slot));
+    entry.labels[1] = load_image(table_entry(labels, slot * labels_per_slot + 1));
     uint32_t label_width = 0;
     uint32_t label_height = 0;
     uint32_t selected_width = 0;
     uint32_t selected_height = 0;
     if (!image_size(entry.labels[0], label_width, label_height)
         || !image_size(entry.labels[1], selected_width, selected_height)) {
-        return false;
-    }
-
-    const uint32_t first_row = area.y + area.row_height + area.row_height / 2;
-    const uint32_t top = first_row + static_cast<uint32_t>(row) * area.row_height;
-    if (top + area.row_height > area.y + area.height) {
+        free_image(entry.labels[0]);
+        free_image(entry.labels[1]);
         return false;
     }
     entry.x = centred_x(area, label_width);
@@ -348,14 +391,16 @@ void clear()
     }
 }
 
+// The images are inflated copies, not pointers into assets.efi, but the
+// kernel needs none of them either.
 void release_assets()
 {
-    background = {};
+    free_image(background);
     background_width = 0;
     background_height = 0;
     for (Row& entry : rows) {
-        entry.labels[0] = {};
-        entry.labels[1] = {};
+        free_image(entry.labels[0]);
+        free_image(entry.labels[1]);
     }
 }
 

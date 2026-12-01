@@ -35,6 +35,10 @@ The UKIs and the labels of all menu rows are in one section each, so
 .I assets.efi
 has the same number of sections whatever the number of kernels: the firmware
 of a Dell laptop refused it under Secure Boot with 31.
+The images of the graphical frontend are compressed with deflate, which the
+bootloader inflates, so that
+.I assets.efi
+stays below 2 MB with four kernels.
 .PP
 .I /usr/lib/hd-bootloader/update-esps
 runs
