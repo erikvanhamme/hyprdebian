@@ -1,8 +1,8 @@
 # Tests for hd-agent, the agent of the package hd-agent: parsing what the system tools print for
 # the report, the settings, sending a report, and the jobs: accepting and refusing them,
-# cancelling, expiry, running them one at a time, and the jobs in the report, also against the hd-dashboard of
-# this repository. The jobs are signed with test keys made in a temporary directory, and the
-# store of the jobs is a temporary directory too; the transient units are faked.
+# cancelling, expiry, running them one at a time, the reboot job, and the jobs in the report, also
+# against the hd-dashboard of this repository. The jobs are signed with test keys made in a temporary directory, and the
+# store of the jobs is a temporary directory too; the transient units are faked, and so is the reboot.
 
 import contextlib
 import gzip
@@ -21,6 +21,8 @@ import unittest
 import unittest.mock
 
 PACKAGES_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+# The modules of this repository, also when hd-base is installed.
+sys.path.insert(0, os.path.join(PACKAGES_DIR, 'hd-base', 'lib'))
 HD_AGENT = os.path.join(PACKAGES_DIR, 'hd-agent', 'hd-agent')
 
 
@@ -35,6 +37,7 @@ def load_hd_agent():
 
 agent = load_hd_agent()
 job = agent.job
+work = agent.work
 
 
 def load_hd_dashboard():
@@ -336,6 +339,12 @@ def signed_jobs(*jobs, key=MANAGER):
                          for sequence, not_before, expires in jobs], key)
 
 
+# The real ones, which the tests of the jobs fake.
+COMMANDS = dict(agent.COMMANDS)
+BOOT_ID = agent.boot_id
+BOOT_TIME = agent.boot_time
+
+
 class FakeUnits:
     """The transient units of the jobs: the times of the waiting timers, the jobs started at once,
     and the running services."""
@@ -369,6 +378,15 @@ class Jobs(unittest.TestCase):
         self.log = io.StringIO()
         self.enterContext(contextlib.redirect_stdout(self.log))
         self.enterContext(contextlib.redirect_stderr(self.log))
+        # No test reboots the system it runs on, and what that system booted as does not matter.
+        self.enterContext(unittest.mock.patch.dict(agent.COMMANDS, {"reboot": ["false"]}))
+        self.enterContext(unittest.mock.patch.object(agent, "boot_id", side_effect=lambda: self.boot_id))
+        self.enterContext(unittest.mock.patch.object(agent, "boot_time", side_effect=lambda: self.boot_time))
+        self.boot_id = "first"
+        self.boot_time = NOW - 7200
+        self.enterContext(unittest.mock.patch.object(work, "LOCK_FILE", os.path.join(tmp.name, "work.lock")))
+        with open(work.LOCK_FILE, "w"):
+            pass
 
     def take(self, jobs, open=None, manager_keys=(MANAGER_KEY,), now=NOW):
         """Takes a reply with jobs; open has the sequence numbers of the jobs, unless it is given."""
@@ -616,16 +634,16 @@ class TestRunning(Jobs):
         self.assertEqual(self.states(), {5: "scheduled"})
 
 
-class TestOneAtATime(Jobs):
-    """Jobs of two commands, upgrade and other, as a newer job cancels one with the same command.
-    The runs are threads, each job with a command that logs its start and end."""
+class Runs(Jobs):
+    """Jobs of the commands upgrade, other and reboot, as a newer job cancels one with the same
+    command. The runs are threads, each job with a command that logs its start and end."""
 
     def setUp(self):
         super().setUp()
         self.record = os.path.join(self.store.directory, "record")
         self.gate = os.path.join(self.store.directory, "gate")
         self.enterContext(unittest.mock.patch.object(agent, "TURN_INTERVAL", 0.02))
-        self.enterContext(unittest.mock.patch.object(job, "COMMANDS", ["upgrade", "other"]))
+        self.enterContext(unittest.mock.patch.object(job, "COMMANDS", ["upgrade", "other", "reboot"]))
         self.commands(upgrade=self.command("upgrade"), other=self.command("other"))
 
     def commands(self, **commands):
@@ -674,6 +692,8 @@ class TestOneAtATime(Jobs):
             thread.join(20)
             self.assertFalse(thread.is_alive(), self.log.getvalue())
 
+
+class TestOneAtATime(Runs):
     def test_the_next_job_starts_when_the_one_before_it_ends(self):
         for status, result in ((0, "ok"), (3, "failed")):
             with self.subTest(result=result):
@@ -849,6 +869,291 @@ class TestOneAtATime(Jobs):
         self.assertEqual(self.states(), {5: "running", 6: "scheduled"})
         self.open_gate()
         self.join(first)
+
+
+class TestReboot(Runs):
+    def setUp(self):
+        super().setUp()
+        # A reboot that starts and goes wrong is over in no time.
+        self.enterContext(unittest.mock.patch.object(agent, "REBOOT_LIMIT", 0.3))
+        self.commands(reboot=self.command("reboot"))
+
+    def schedule(self, now=NOW):
+        with self.store.lock():
+            agent.schedule(self.store, self.units, now)
+
+    def started_reboot(self, sequence=5, started=NOW, **times):
+        """A job whose process started the reboot and was stopped by the shutdown."""
+        self.enterContext(unittest.mock.patch.object(agent, "REBOOT_LIMIT", 900))
+        self.add(sequence, "reboot", **times)
+        entry = self.store.jobs()[sequence]
+        entry.update(state=agent.RUNNING, started=started, boot_id=self.boot_id)
+        self.store.save(entry)
+
+    def hold_work(self):
+        held = work.hold()
+        self.addCleanup(held.close)
+        return held
+
+    def waits_for_work(self, sequence):
+        return f"Job {sequence} waits for an upgrade, a backup or a restore." in self.log.getvalue()
+
+    def test_the_boot_of_this_system(self):
+        with unittest.mock.patch.object(agent, "boot_id", BOOT_ID), \
+                unittest.mock.patch.object(agent, "boot_time", BOOT_TIME):
+            self.assertRegex(agent.boot_id(), "^[0-9a-f-]{36}$")
+            self.assertLess(agent.boot_time(), time.time())
+
+    def test_the_command(self):
+        self.assertEqual(COMMANDS["reboot"], ["/usr/bin/systemctl", "start", "--no-block",
+                                              "--job-mode=replace-irreversibly", "reboot.target"])
+
+    def test_the_boot_id_is_stored_before_the_reboot_starts(self):
+        path = os.path.join(self.store.jobs_dir, "5.json")
+        self.commands(reboot=["cp", path, self.record])
+        self.add(5, "reboot")
+
+        self.join(self.start(5))
+
+        stored = agent.read_json(self.record)
+        self.assertEqual((stored["state"], stored["boot_id"]), ("running", "first"))
+        self.assertGreaterEqual(stored["started"], NOW)
+
+    def test_the_work_lock_is_kept_after_the_reboot_started(self):
+        self.enterContext(unittest.mock.patch.object(agent, "REBOOT_LIMIT", 1.5))
+        self.add(5, "reboot")
+        run = self.start(5)
+        self.wait(lambda: self.recorded() == ["reboot start", "reboot end"])
+
+        with self.assertRaisesRegex(work.WorkLockError, "about to reboot"):
+            work.hold()
+        self.assertEqual(agent.reported_jobs(self.store.jobs()), [{"sequence": 5, "state": "scheduled"}])
+
+        self.join(run)
+        work.hold().close()
+
+    def test_it_waits_for_the_work_lock(self):
+        held = self.hold_work()
+        other = self.hold_work()
+        self.add(5, "reboot")
+        run = self.start(5)
+        self.wait(lambda: self.waits_for_work(5))
+        held.close()
+        time.sleep(0.1)
+        self.assertEqual(self.recorded(), [])
+        self.assertEqual(self.states(), {5: "scheduled"})
+
+        other.close()
+        self.join(run)
+
+        self.assertEqual(self.recorded(), ["reboot start", "reboot end"])
+
+    def test_a_later_job_stays_behind_one_that_waits(self):
+        held = self.hold_work()
+        self.add(5, "reboot")
+        self.add(6, "other")
+        first = self.start(5)
+        self.wait(lambda: self.waits_for_work(5))
+        second = self.start(6)
+        self.wait(lambda: "Job 6 waits for job 5." in self.log.getvalue())
+        self.assertEqual(self.recorded(), [])
+
+        held.close()
+        self.join(first, second)
+
+        self.assertEqual(self.recorded(), ["reboot start", "reboot end", "other start", "other end"])
+
+    def test_a_newer_reboot_job_cancels_one_that_waits(self):
+        held = self.hold_work()
+        self.add(5, "reboot")
+        run = self.start(5)
+        self.wait(lambda: self.waits_for_work(5))
+
+        self.add(6, "reboot")
+        self.join(run)
+
+        self.assertEqual(self.states(), {5: "cancelled", 6: "scheduled"})
+        held.close()
+        self.assertEqual(self.recorded(), [])
+
+    def test_the_expiry_passes_while_it_waits(self):
+        self.hold_work()
+        self.add(5, "reboot")
+        run = self.start(5)
+        self.wait(lambda: self.waits_for_work(5))
+
+        with unittest.mock.patch.object(agent.time, "time", return_value=NOW + 3601):
+            self.join(run)
+
+        self.assertEqual(self.states(), {5: "expired"})
+        self.assertEqual(self.recorded(), [])
+
+    def test_a_signature_that_no_longer_verifies_frees_the_work_lock(self):
+        self.add(5, "reboot")
+
+        self.join(self.start(5, manager_keys=[OTHER_KEY]))
+
+        self.assertEqual(self.states(), {5: "failed"})
+        self.assertEqual(self.recorded(), [])
+        work.hold().close()
+
+    def test_a_missing_work_lock_fails(self):
+        os.remove(work.LOCK_FILE)
+        self.add(5, "reboot")
+
+        self.join(self.start(5))
+
+        self.assertEqual(self.states(), {5: "failed"})
+        self.assertEqual(self.recorded(), [])
+
+    def test_it_is_ok_when_the_system_has_restarted(self):
+        self.started_reboot()
+        self.boot_id, self.boot_time = "second", NOW + 60
+
+        self.schedule(NOW + 180)
+
+        self.assertEqual(self.states(), {5: "ok"})
+        self.assertEqual(self.store.jobs()[5]["started"], NOW)
+
+    def test_it_is_ok_when_the_boot_ended_after_the_expiry(self):
+        self.started_reboot(expires=NOW + 60)
+        self.boot_id, self.boot_time = "second", NOW + 7200
+
+        self.schedule(NOW + 7300)
+
+        self.assertEqual(self.states(), {5: "ok"})
+
+    def test_a_boot_after_its_time_counts_as_the_reboot(self):
+        self.add(5, "reboot")
+        self.boot_id, self.boot_time = "second", NOW + 60
+        self.units.started.clear()
+
+        self.schedule(NOW + 180)
+
+        self.assertEqual(self.states(), {5: "ok"})
+        self.assertIsNone(self.store.jobs()[5]["started"])
+        self.assertEqual(self.units.started, [])
+
+    def test_a_boot_after_its_time_counts_when_its_turn_comes(self):
+        self.add(5, "reboot")
+        self.boot_time = NOW - 30
+
+        self.join(self.start(5))
+
+        self.assertEqual(self.states(), {5: "ok"})
+        self.assertEqual(self.recorded(), [])
+
+    def test_a_boot_after_its_time_counts_also_before_it_is_accepted(self):
+        self.boot_time = NOW - 30
+        self.add(5, "reboot")
+
+        self.assertEqual(self.states(), {5: "ok"})
+        self.assertEqual(self.units.started, [])
+
+    def test_a_boot_before_its_time_does_not_count(self):
+        self.add(5, "reboot", not_before=NOW + 600)
+        self.units = FakeUnits()
+        self.boot_id, self.boot_time = "second", NOW + 60
+
+        self.schedule(NOW + 180)
+
+        self.assertEqual(self.states(), {5: "scheduled"})
+        self.assertEqual(self.units.timers, {5: NOW + 600})
+
+    def test_a_boot_does_not_count_for_an_upgrade(self):
+        self.add(5, "upgrade")
+        self.boot_time = NOW + 60
+        self.units.started.clear()
+
+        self.schedule(NOW + 180)
+
+        self.assertEqual(self.states(), {5: "scheduled"})
+        self.assertEqual(self.units.started, [5])
+
+    def test_a_boot_after_the_expiry_is_expired(self):
+        self.add(5, "reboot", expires=NOW + 3600)
+        self.boot_id, self.boot_time = "second", NOW + 4000
+
+        self.schedule(NOW + 4100)
+
+        self.assertEqual(self.states(), {5: "expired"})
+
+    def test_an_error_of_systemctl_fails_at_once(self):
+        self.enterContext(unittest.mock.patch.object(agent, "REBOOT_LIMIT", 900))
+        for command in (["sh", "-c", "exit 1"], ["/nonexistent/systemctl"]):
+            with self.subTest(command=command):
+                self.commands(reboot=command)
+                sequence = self.store.highest() + 1
+                self.add(sequence, "reboot")
+
+                self.join(self.start(sequence))
+
+                self.assertEqual(self.states()[sequence], "failed")
+                work.hold().close()
+
+    def test_a_signal_of_the_shutdown_is_no_error(self):
+        self.enterContext(unittest.mock.patch.object(agent, "REBOOT_LIMIT", 1.5))
+        self.commands(reboot=["sh", "-c", f"echo killed >> {self.record}; kill -TERM $$"])
+        self.add(5, "reboot")
+        run = self.start(5)
+        self.wait(lambda: self.recorded() == ["killed"])
+        time.sleep(0.2)
+
+        self.assertEqual(self.states(), {5: "running"})
+        self.join(run)
+
+    def test_it_fails_when_the_system_does_not_restart(self):
+        for command in (["true"], ["sleep", "30"]):
+            with self.subTest(command=command):
+                self.commands(reboot=command)
+                sequence = self.store.highest() + 1
+                self.add(sequence, "reboot")
+
+                self.join(self.start(sequence))
+
+                self.assertEqual(self.states()[sequence], "failed")
+                work.hold().close()
+        self.assertIn("has not restarted", self.log.getvalue())
+
+    def test_it_fails_when_its_process_is_gone_and_the_system_does_not_restart(self):
+        self.started_reboot()
+
+        self.schedule(NOW + 899)
+        self.assertEqual(self.states(), {5: "running"})
+
+        self.units.started.clear()
+        self.schedule(NOW + 900)
+        self.assertEqual(self.states(), {5: "failed"})
+        self.assertEqual(self.units.started, [])
+
+    def test_the_next_job_waits_while_the_reboot_is_under_way(self):
+        self.started_reboot(started=int(time.time()))
+        self.add(6, "other")
+        run = self.start(6)
+        self.wait(lambda: "Job 6 waits for job 5." in self.log.getvalue())
+        self.assertEqual(self.recorded(), [])
+
+        with unittest.mock.patch.object(agent.time, "time", return_value=NOW + 1000):
+            self.join(run)
+
+        self.assertEqual(self.recorded(), ["other start", "other end"])
+
+    def test_a_newer_reboot_job_does_not_cancel_one_that_is_under_way(self):
+        self.started_reboot()
+
+        self.add(6, "reboot", not_before=NOW + 600)
+
+        self.assertEqual(self.states(), {5: "running", 6: "scheduled"})
+
+    def test_the_dashboard_learns_the_result_of_the_first_report_after_the_boot(self):
+        self.started_reboot()
+        self.assertEqual(agent.reported_jobs(self.store.jobs()), [{"sequence": 5, "state": "scheduled"}])
+        self.boot_id, self.boot_time = "second", NOW + 60
+
+        self.schedule(NOW + 180)
+
+        self.assertEqual(agent.reported_jobs(self.store.jobs()),
+                         [{"sequence": 5, "state": "ok", "started": NOW, "ended": NOW + 180}])
 
 
 class TestReportedJobs(Jobs):

@@ -15,6 +15,8 @@ import urllib.error
 import urllib.request
 
 PACKAGES_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+# The modules of this repository, also when hd-base is installed.
+sys.path.insert(0, os.path.join(PACKAGES_DIR, 'hd-base', 'lib'))
 HD_DASHBOARD = os.path.join(PACKAGES_DIR, 'hd-dashboard', 'hd-dashboard')
 
 NOW = 1_800_000_000
@@ -52,8 +54,8 @@ MANAGER, MANAGER_KEY = make_key("manager")
 OTHER, OTHER_KEY = make_key("other")
 
 
-def signed(sequence, host="box", key=MANAGER, not_before=NOW, expires=NOW + 86400):
-    return job.sign({"sequence": sequence, "host": host, "command": "upgrade", "not_before": not_before,
+def signed(sequence, host="box", key=MANAGER, not_before=NOW, expires=NOW + 86400, command="upgrade"):
+    return job.sign({"sequence": sequence, "host": host, "command": command, "not_before": not_before,
                      "expires": expires}, key)
 
 
@@ -482,6 +484,21 @@ class TestAssessJobs(unittest.TestCase):
             host = dash.load_hosts(db, NOW, 45, 14)[0]
         self.assertEqual((host["level"], host["issues"]), ("bad", [("bad", "Upgrade job 1 failed")]))
         self.assertEqual(host["format"], 2)
+
+
+    def test_a_reboot_job(self):
+        db = dash.connect(":memory:")
+        post(db, healthy())
+        send_jobs(db, signed(1, command="reboot"))
+        for state, issues in (("failed", [("bad", "Reboot job 1 failed")]), ("ok", [])):
+            with self.subTest(state=state):
+                sequence = dash.load_jobs(db)[-1]["sequence"]
+                post(db, agent_report(jobs=[{"sequence": sequence, "state": state, "started": None, "ended": NOW}]))
+
+                with unittest.mock.patch.object(dash, "hyprdebian_version", return_value=None):
+                    host = dash.load_hosts(db, NOW, 45, 14)[0]
+                self.assertEqual(host["issues"], issues)
+                send_jobs(db, signed(sequence + 1, command="reboot"))
 
 
 class TestPages(unittest.TestCase):

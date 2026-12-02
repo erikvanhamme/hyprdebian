@@ -9,7 +9,7 @@ run a job when it is signed by one of their manager_keys.
 
     hd-manager key                       make the manager key when there is none, and print its
                                          public key
-    hd-manager schedule upgrade <host>... | all [--at <time>] [--expires <time>]
+    hd-manager schedule upgrade | reboot <host>... | all [--at <time>] [--expires <time>]
                                          make, sign and send a job for each host
     hd-manager jobs [<host>]             list the jobs and their states
 """

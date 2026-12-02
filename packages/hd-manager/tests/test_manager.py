@@ -20,6 +20,8 @@ import unittest
 import unittest.mock
 
 PACKAGES_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+# The modules of this repository, also when hd-base is installed.
+sys.path.insert(0, os.path.join(PACKAGES_DIR, 'hd-base', 'lib'))
 HD_MANAGER = os.path.join(PACKAGES_DIR, 'hd-manager', 'hd-manager')
 HD_DASHBOARD = os.path.join(PACKAGES_DIR, 'hd-dashboard', 'hd-dashboard')
 
@@ -213,6 +215,17 @@ class TestScheduling(Home):
 
         self.assertEqual(self.stored(), [(1, "box", "waiting"), (2, "web", "waiting")])
         self.assertEqual([value["host"] for value in jobs], ["box", "web"])
+
+    def test_scheduling_a_reboot(self):
+        for targets, hosts in ((["web"], ["web"]), (["all"], ["box", "web"])):
+            with self.subTest(targets=targets):
+                jobs = manager.schedule(self.settings, "reboot", targets)
+
+                self.assertEqual([(value["host"], value["command"]) for value in jobs],
+                                 [(host, "reboot") for host in hosts])
+                self.assertEqual(jobs[0]["expires"], jobs[0]["not_before"] + 86400)
+
+        self.assertEqual(self.stored(), [(1, "web", "waiting"), (2, "box", "waiting"), (3, "web", "waiting")])
 
     def test_host_with_hd_report_is_refused(self):
         with self.assertRaisesRegex(manager.Failure, "old still runs hd-report"):

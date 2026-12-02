@@ -35,8 +35,8 @@
 #   make test   run the unittest tests in tests/test_agent.py, which need
 #               Python and ssh-keygen only; they also load
 #               ../hd-dashboard/hd-dashboard, which must accept the reports,
-#               and take hyprdebian.job from ../hd-base/lib when hd-base is
-#               not installed
+#               and take hyprdebian.job and hyprdebian.work from
+#               ../hd-base/lib
 #   make clean  remove build/
 
 BUILD := build

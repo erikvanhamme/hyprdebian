@@ -379,7 +379,7 @@ Services are enabled on their installation as on Debian: a package that comes wi
 | `/usr/share/man/man7/hd-base.7.gz`, `/usr/share/man/man1/hd-up.1.gz`, `/usr/share/man/man1/hd-reboot-check.1.gz`, `/usr/share/man/man1/hd-reboot.1.gz`, `/usr/share/man/man1/hd-poweroff.1.gz`, `/usr/share/man/man1/hd-sync-skel.1.gz`, `/usr/share/man/man8/hd-issue.8.gz`, `/usr/share/man/man8/hd-link-repo.8.gz`, `/usr/share/man/man8/hd-firmware.8.gz`, `/usr/share/man/man8/hd-harden.8.gz`, `/usr/share/man/man8/hd-rollback.8.gz` | The man pages. |
 
 ## Jobs
-`hd-base` installs the Python package `hyprdebian` in `/usr/lib/python3/dist-packages/hyprdebian`, with the code that other hd-* packages share. Its module `hyprdebian.job` holds the format of the jobs of the estate and their signatures, see [ADR 0001](../adr/0001-jobs-signed-by-manager.md); `hd-agent`, `hd-dashboard` and `hd-manager` import it and depend on `hd-base` 1.91 or later, `hd-manager` on 1.93, which brings `sign_all`. A job is one command for one host, to run once, not before `not_before` and not after `expires`:
+`hd-base` installs the Python package `hyprdebian` in `/usr/lib/python3/dist-packages/hyprdebian`, with the code that other hd-* packages share. Its module `hyprdebian.job` holds the format of the jobs of the estate and their signatures, see [ADR 0001](../adr/0001-jobs-signed-by-manager.md); `hd-agent`, `hd-dashboard` and `hd-manager` import it and depend on `hd-base` 1.124 or later, which brings the command `reboot`. A job is one command for one host, to run once, not before `not_before` and not after `expires`:
 ```json
 {
     "job": {"sequence": 412, "host": "beast", "command": "upgrade", "not_before": 1795000000, "expires": 1795086400},
@@ -387,7 +387,7 @@ Services are enabled on their installation as on Debian: a package that comes wi
 }
 ```
 
-- `check` checks the fields: exactly these five, `sequence` a positive integer, `host` a host name, `command` one of the known commands, only `upgrade` for now, and `not_before` and `expires` integers, `expires` after `not_before`.
+- `check` checks the fields: exactly these five, `sequence` a positive integer, `host` a host name, `command` one of the known commands, `upgrade` or `reboot`, and `not_before` and `expires` integers, `expires` after `not_before`.
 - `canonical` gives the canonical JSON of a job, which is what is signed: sorted keys, no spaces.
 - `sign` signs a job with `ssh-keygen -Y sign -n hd-job` and a private key, which asks for its passphrase on the terminal.
 - `sign_all` signs a list of jobs in one run of `ssh-keygen`, so the passphrase is asked for once, as `hd-manager` does, see [hd-manager](hd-manager.md).
@@ -398,7 +398,7 @@ The tests in `packages/hd-base/tests/test_job.py` sign jobs with test keys that 
 ## Work lock
 The module `hyprdebian.work` holds the work lock, `/run/hd-work.lock`, which keeps a reboot job from rebooting the system while it is being upgraded, backed up or restored:
 - `hold` holds it shared. [hd-up](#hd-up) and `hd-backup write`, `hd-backup write-tape`, `hd-backup-vm`, `hd-backup-vms` and `hd-restore-vm` of [hd-backup](hd-backup.md) hold it from before they change anything until they end, so any number of them can run at the same time. When a reboot job has the lock, `hold` raises `WorkLockError`, and the command stops with the error that the system is about to reboot.
-- `take` takes it exclusively, for a reboot job, or gives `None` while any of these commands holds it.
+- `take` takes it exclusively, for a reboot job of [hd-agent](hd-agent.md#reboot), or gives `None` while any of these commands holds it.
 
 Only a reboot job waits for the work lock; a reboot by hand ignores it. The kernel frees the lock when the process that holds it ends, however it ends, and the commands that the process runs do not inherit it. It is an open file description lock on a file that only root can write: every user can hold it shared, as `hd-backup` does not run as root, but only root can take it exclusively.
 

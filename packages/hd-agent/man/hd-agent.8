@@ -182,7 +182,8 @@ A job whose
 passed, as while the system was off, runs as soon as it is its turn; one whose expiry passed is
 .BR expired ;
 one that was running when the system went down
-.BR failed .
+.BR failed ,
+except a reboot.
 .PP
 The jobs of a system run one at a time, those that are due in the order of
 their sequence numbers.
@@ -212,11 +213,51 @@ The command
 runs
 .BR "hd-up \-\-unattended" ,
 which never reboots.
+The command
+.B reboot
+runs
+.B systemctl start reboot.target
+and is described below.
 The output is in the journal:
 .PP
 .RS
 journalctl \-u hd-agent-job-<sequence>.service
 .RE
+.PP
+A
+.B reboot
+job restarts the system, whether or not it needs it, also when users are logged
+in.
+The inhibitor locks of other programs, see
+.BR systemd-inhibit (1),
+do not stop it.
+When its turn has come, it waits until
+.BR hd-up (1),
+the backups and the restores have released the work lock, see
+.BR hd-base (7),
+takes the lock and keeps it until the system goes down.
+It is scheduled while it waits: a job with a higher sequence number stays behind
+it, a newer reboot job cancels it, and it can expire.
+Before it starts the reboot, it stores the ID of the running boot, and no other
+job runs until the system has restarted.
+The result is
+.TP
+.B ok
+when the system has restarted, also after the expiry, in the first report after
+the boot; also when the system booted after
+.B not_before
+for another reason and the job has not expired, and then it does not reboot
+again;
+.TP
+.B expired
+when the job did not start a reboot before its expiry;
+.TP
+.B failed
+when
+.B systemctl
+gives an error, when the work lock cannot be opened, or when the system has not
+restarted in 15 minutes.
+It is not tried again, and the next job may run.
 .PP
 The report has every stored job.
 An ended job is removed from the store once it is no longer in
@@ -240,7 +281,8 @@ The default settings.
 The token of the system.
 .TP
 .I /var/lib/hd-agent/jobs/<sequence>.json
-A stored job, with its state.
+A stored job, with its state; for a reboot that was started, also the ID of the
+boot.
 .TP
 .I /var/lib/hd-agent/jobs/<sequence>.lock
 Locked while the job runs or waits for its turn.
@@ -253,6 +295,7 @@ The highest sequence number accepted.
 .I /usr/lib/systemd/system/hd-agent.service
 Run hd-agent every 15 minutes.
 .SH SEE ALSO
+.BR hd-base (7),
 .BR hd-dashboard (7),
 .BR hd-manager (1),
 .BR hd-config-update (1),

@@ -20,7 +20,7 @@ cd packages/hd-dashboard
 make deb
 ```
 
-This builds `build/hd-dashboard_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `systemd` and `hd-base` 1.91 or later, whose module `hyprdebian.job` checks the signatures of the jobs, see [hd-base](hd-base.md#jobs); the dashboard needs nothing beyond Python itself. Run from this repository, it takes that module from `packages/hd-base/lib`. On a system with `hd-base` before 1.1, which kept services from being enabled on their installation, enable `hd-dashboard.service` by hand after installing it: `sudo systemctl enable --now hd-dashboard.service`. Install it with:
+This builds `build/hd-dashboard_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `systemd` and `hd-base` 1.124 or later, whose module `hyprdebian.job` checks the signatures of the jobs, see [hd-base](hd-base.md#jobs); the dashboard needs nothing beyond Python itself. Run from this repository, it takes that module from `packages/hd-base/lib`. On a system with `hd-base` before 1.1, which kept services from being enabled on their installation, enable `hd-dashboard.service` by hand after installing it: `sudo systemctl enable --now hd-dashboard.service`. Install it with:
 ```
 sudo apt install ./build/hd-dashboard_<version>_all.deb
 ```
@@ -149,7 +149,7 @@ Each system is judged on its last report. The card gets the color of its worst i
 | Note | Upgradable packages. Notes do not change the color of the card: on unstable there almost always are some. |
 
 ## Jobs
-A job is one command for one system, to run once, not before `not_before` and not after `expires`, signed by a manager; its format is in [hd-base](hd-base.md#jobs). The dashboard stores the job as it was sent, signature included, with its state, its start and end time and when it was stored.
+A job is one command, `upgrade` or `reboot`, for one system, to run once, not before `not_before` and not after `expires`, signed by a manager; its format is in [hd-base](hd-base.md#jobs). The dashboard stores the job as it was sent, signature included, with its state, its start and end time and when it was stored.
 
 A manager POSTs a JSON array of one or more signed jobs to `/jobs`. The dashboard stores them all, as `waiting`, or none, and answers 200, or refuses them with:
 
@@ -173,8 +173,8 @@ The reply to a report is JSON:
 | --- | --- | --- |
 | `waiting` | dashboard | Stored, not yet reported as scheduled by the agent. |
 | `scheduled` | agent | Accepted, its timer set, not ended. |
-| `ok` | agent | Ran and ended with 0. |
-| `failed` | agent | Ran and did not end with 0. |
+| `ok` | agent | Ran and ended with 0; for a reboot, the system has restarted, see [hd-agent](hd-agent.md#reboot). |
+| `failed` | agent | Ran and did not end with 0, see [hd-agent](hd-agent.md#jobs). |
 | `expired` | agent or dashboard | Its expiry passed before it could run. The dashboard marks a waiting job expired itself, as no agent will report it, for instance when the system still runs `hd-report`; its end time is then its expiry. |
 | `cancelled` | agent | Dropped while scheduled, for a newer job with the same command. |
 

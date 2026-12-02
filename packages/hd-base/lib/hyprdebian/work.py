@@ -1,7 +1,8 @@
 """The work lock, which a reboot job waits for.
 
 The package hd-base installs this as /usr/lib/python3/dist-packages/hyprdebian/work.py, since
-1.122. hd-up, hd-backup, hd-backup-vm, hd-backup-vms and hd-restore-vm import it:
+1.122. hd-up, hd-backup, hd-backup-vm, hd-backup-vms and hd-restore-vm import it, and
+hd-agent for take():
 
     import sys
     sys.dont_write_bytecode = True

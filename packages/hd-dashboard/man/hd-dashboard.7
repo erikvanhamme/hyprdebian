@@ -242,7 +242,11 @@ A reinstalled system has a new token: forget the old one with
 .BR "hd-dashboard forget" ,
 and the next report registers the new one.
 .SH JOBS
-A job is one command for one system, to run once, not before
+A job is one command,
+.B upgrade
+or
+.BR reboot ,
+for one system, to run once, not before
 .B not_before
 and not after
 .BR expires ,
@@ -268,6 +272,8 @@ the waiting jobs of the system in order of sequence, as they were signed, and
 the sequence numbers of its jobs that have not ended.
 A job is handed out with every reply until a report shows it as scheduled or
 ended.
+A system that a reboot job restarts is offline until it is back; the job stays
+scheduled until the first report after the boot.
 A waiting job whose expiry has passed is marked expired by the dashboard.
 A report only changes the jobs of its own system, and not one that ended ok,
 failed or cancelled.

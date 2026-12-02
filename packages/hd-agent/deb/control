@@ -3,7 +3,7 @@ Version: @VERSION@
 Architecture: all
 Maintainer: Erik Van Hamme <erik.vanhamme@gmail.com>
 Installed-Size: @INSTALLED_SIZE@
-Depends: python3, systemd, hd-base (>= 1.91)
+Depends: python3, systemd, hd-base (>= 1.124)
 Suggests: hd-dashboard
 Conflicts: hd-report
 Replaces: hd-report
@@ -19,8 +19,8 @@ Description: HyprDebian agent for the dashboard
  outgoing connections.
  .
  It also runs the jobs the dashboard hands out in its reply, made by
- hd-manager: each job is one command, like upgrade, which runs hd-up
- --unattended at the time of the job. A job only runs when it is signed by
+ hd-manager: each job is one command, upgrade, which runs hd-up --unattended,
+ or reboot, at the time of the job. A job only runs when it is signed by
  one of the manager_keys in the key hd-agent of /etc/hyprdebian/config.json;
  without them, no job runs.
  .

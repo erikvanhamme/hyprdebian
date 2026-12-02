@@ -61,8 +61,13 @@ class TestCheck(unittest.TestCase):
                 job.check(self.changed(host=host))
 
     def test_command(self):
-        for command in ["reboot", "upgrade --reboot", "", None]:
+        for command in ["poweroff", "upgrade --reboot", "", None]:
             with self.subTest(command=command), self.assertRaises(job.JobError):
+                job.check(self.changed(command=command))
+
+    def test_the_commands(self):
+        for command in ["upgrade", "reboot"]:
+            with self.subTest(command=command):
                 job.check(self.changed(command=command))
 
     def test_times(self):
@@ -103,7 +108,7 @@ class TestSignatures(unittest.TestCase):
         self.assertEqual([value["job"] for value in signed], jobs)
         self.assertEqual([job.verify(value, [self.public_key]) for value in signed], jobs)
         with self.assertRaises(job.JobError):
-            job.sign_all([JOB, dict(JOB, command="reboot")], self.key)
+            job.sign_all([JOB, dict(JOB, command="poweroff")], self.key)
 
     def test_signed_job(self):
         self.assertEqual(self.signed["job"], JOB)
@@ -166,7 +171,7 @@ class TestSignatures(unittest.TestCase):
 
     def test_malformed_job_is_not_a_signature_error(self):
         changed = copy.deepcopy(self.signed)
-        changed["job"]["command"] = "reboot"
+        changed["job"]["command"] = "poweroff"
         with self.assertRaises(job.JobError) as raised:
             job.verify(changed, [self.public_key])
         self.assertNotIsInstance(raised.exception, job.SignatureError)
@@ -179,7 +184,7 @@ class TestSignatures(unittest.TestCase):
 
     def test_sign_refuses_malformed_job(self):
         with self.assertRaises(job.JobError):
-            job.sign(dict(JOB, command="reboot"), self.key)
+            job.sign(dict(JOB, command="poweroff"), self.key)
 
     def test_sign_fails_without_key(self):
         with self.assertRaises(job.JobError):

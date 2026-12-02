@@ -19,12 +19,12 @@ cd packages/hd-agent
 make deb
 ```
 
-This builds `build/hd-agent_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `systemd` and `hd-base` 1.91 or later, whose module `hyprdebian.job` checks the signatures of the jobs, see [hd-base](hd-base.md#jobs), and suggests `hd-dashboard`. On a system with `hd-base` before 1.1, which kept services from being enabled on their installation, enable `hd-agent.timer` by hand after installing it: `sudo systemctl enable --now hd-agent.timer`. Install it with:
+This builds `build/hd-agent_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `systemd` and `hd-base` 1.124 or later, whose module `hyprdebian.work` has the work lock and whose module `hyprdebian.job` checks the signatures of the jobs, see [hd-base](hd-base.md#jobs), and suggests `hd-dashboard`. On a system with `hd-base` before 1.1, which kept services from being enabled on their installation, enable `hd-agent.timer` by hand after installing it: `sudo systemctl enable --now hd-agent.timer`. Install it with:
 ```
 sudo apt install ./build/hd-agent_<version>_all.deb
 ```
 
-Run from this repository, `hd-agent` takes the module `hyprdebian.job` from `packages/hd-base/lib`.
+Run from this repository, `hd-agent` takes the modules `hyprdebian.job` and `hyprdebian.work` from `packages/hd-base/lib`.
 
 The files involved are:
 ```
@@ -133,7 +133,7 @@ It ignores any other job; a job it accepted before silently, the others with a l
 
 An accepted job is stored, signature included, in `/var/lib/hd-agent/jobs/<sequence>.json`, as `scheduled`, and the highest sequence number accepted in `/var/lib/hd-agent/sequence`. A newer job with the same command cancels a job that is still scheduled; a running job is never cancelled.
 
-The jobs run in transient units of `systemd-run`: the timer `hd-agent-job-<sequence>.timer` starts the service `hd-agent-job-<sequence>.service` at `not_before`, which runs `hd-agent run <sequence>`. A reboot loses the transient timers, so every run of `hd-agent`, also the first one 2 minutes after the boot, makes them again for the stored jobs that are scheduled, before it sends the report; also when the dashboard cannot be reached. A job whose `not_before` passed, as while the system was off, runs as soon as it is its turn, and one whose expiry passed is `expired`. A job that was running when the system went down, as by a power cut, `failed`.
+The jobs run in transient units of `systemd-run`: the timer `hd-agent-job-<sequence>.timer` starts the service `hd-agent-job-<sequence>.service` at `not_before`, which runs `hd-agent run <sequence>`. A reboot loses the transient timers, so every run of `hd-agent`, also the first one 2 minutes after the boot, makes them again for the stored jobs that are scheduled, before it sends the report; also when the dashboard cannot be reached. A job whose `not_before` passed, as while the system was off, runs as soon as it is its turn, and one whose expiry passed is `expired`. A job that was running when the system went down, as by a power cut, `failed`, except a [reboot](#reboot).
 
 The jobs of a system run one at a time, those that are due in the order of their sequence numbers:
 - `hd-agent run` waits while another job runs, or while a job with a lower sequence number is due. It looks every 2 seconds whether its turn has come, so a job starts when the one before it ends, whatever its result.
@@ -146,14 +146,30 @@ When its turn has come, `hd-agent run` checks the signature again, runs the comm
 | Command | Runs |
 | --- | --- |
 | `upgrade` | `hd-up --unattended`, see [hd-base](hd-base.md). It never reboots. |
+| `reboot` | `systemctl start reboot.target`, once no upgrade, backup or restore runs, see [Reboot](#reboot). |
 
 | State | |
 | --- | --- |
 | `scheduled` | Accepted, not ended: its timer is set, or it waits for its turn. A job that runs is reported as scheduled too. |
-| `ok` | Ran and ended with 0. |
-| `failed` | Ran and did not end with 0, its run was broken off, or its signature no longer verifies on the run. |
+| `ok` | Ran and ended with 0; for a reboot, the system has restarted. |
+| `failed` | Ran and did not end with 0, its run was broken off, or its signature no longer verifies on the run; for a reboot, the system did not restart. |
 | `expired` | Its expiry passed before it could run. |
 | `cancelled` | Dropped while scheduled, for a newer job with the same command. |
+
+### Reboot
+A `reboot` job restarts the system, whether or not it needs it. Logged-in users do not stop it, and neither do the inhibitor locks of other programs: it starts `reboot.target` without asking systemd-logind, which refuses `systemctl reboot -i` of root while a program holds a lock of the mode `block`. The services are stopped as on any reboot. An encrypted system waits for its passphrase after it.
+
+- When its turn has come, the job takes the [work lock](hd-base.md#work-lock) of hd-base, and looks every 2 seconds whether it is free while `hd-up`, a backup or a restore holds it. It is `scheduled` while it waits: a job with a higher sequence number stays behind it, a newer reboot job cancels it, and it is `expired` when its expiry passes.
+- It keeps the work lock until the system goes down, so no such work starts.
+- Before it starts `reboot.target`, it stores that it started the reboot, with the ID of the running boot. Until the system has restarted, it is reported as `scheduled`, and no other job runs.
+
+| What happens | State |
+| --- | --- |
+| The job started the reboot, and the system has restarted, also after the expiry. The first report after the boot has it. | `ok` |
+| The job did not start a reboot, but the system booted after `not_before`, for any reason, and the job has not expired. It does not reboot again. | `ok` |
+| The job did not start a reboot before its expiry, also when the system was off all that time. | `expired` |
+| `systemctl` gives an error, or the work lock cannot be opened. | `failed` |
+| The system has not restarted 15 minutes after the job started the reboot. It is not tried again, and the next job may run. | `failed` |
 
 The output of a job is in the journal, on the host:
 ```
@@ -166,7 +182,7 @@ The report has every stored job, see [What a report holds](#what-a-report-holds)
 Removing the package stops the timer and the timers of the jobs, and keeps the settings, the token and the stored jobs; a job that is running is left alone, and one that waits for its turn does not run. Purging it also removes the key `hd-agent` of `/etc/hyprdebian/config.json` and the stored jobs in `/var/lib/hd-agent`; the token stays.
 
 ## Tests
-The tests are in `packages/hd-agent/tests`: parsing what the system tools print, the version and suite, the scrubs of the pools, the state of Secure Boot, the apt history with rotated logs, the settings, a report of the system the tests run on, which `hd-dashboard` must accept, and sending a report to a local test server. For the jobs: accepting them and each refusal, cancelling, expiry, a job whose time passed, the timers made again after a reboot, a run that was broken off, running a job and checking it again, the jobs running one at a time in their order, the jobs in the report and their removal, and the states the dashboard learns from the reports. They sign the jobs with test keys that they make in a temporary directory, keep the store in one too and fake the transient units, so they need nothing beyond Python and `ssh-keygen`, and run as a normal user:
+The tests are in `packages/hd-agent/tests`: parsing what the system tools print, the version and suite, the scrubs of the pools, the state of Secure Boot, the apt history with rotated logs, the settings, a report of the system the tests run on, which `hd-dashboard` must accept, and sending a report to a local test server. For the jobs: accepting them and each refusal, cancelling, expiry, a job whose time passed, the timers made again after a reboot, a run that was broken off, running a job and checking it again, the jobs running one at a time in their order, the reboot job with each of its results, without rebooting anything, the jobs in the report and their removal, and the states the dashboard learns from the reports. They sign the jobs with test keys that they make in a temporary directory, keep the store in one too and fake the transient units, so they need nothing beyond Python and `ssh-keygen`, and run as a normal user:
 ```
 cd packages/hd-agent
 make test
@@ -183,6 +199,6 @@ make test
 | `/usr/share/hd-agent/defaults.json` | The default settings. |
 | `/etc/hyprdebian/config.json` | The settings, in the key `hd-agent`. |
 | `/etc/hyprdebian/hd-agent/token` | The token of the system, mode 0600. |
-| `/var/lib/hd-agent/jobs/<sequence>.json` | A stored job, with its state. |
+| `/var/lib/hd-agent/jobs/<sequence>.json` | A stored job, with its state; for a reboot that was started, also the ID of the boot. |
 | `/var/lib/hd-agent/jobs/<sequence>.lock` | Locked while the job runs or waits for its turn. |
 | `/var/lib/hd-agent/sequence` | The highest sequence number accepted. |

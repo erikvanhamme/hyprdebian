@@ -101,7 +101,7 @@ keyboard. The screensaver is set by the key `hd-screensaver` (`man 7 hd-screensa
 | Command | What it does | Tier |
 | --- | --- | --- |
 | `hd-agent` | Sends the report and runs the jobs. | O |
-| `hd-manager` | Makes, signs and lists the jobs. | `jobs` R; `schedule`, `key` O |
+| `hd-manager` | Makes, signs and lists the jobs, which upgrade or reboot systems. | `jobs` R; `schedule`, `key` O |
 | `hd-dashboard` | Runs the dashboard. | O |
 
 ### Other servers
@@ -122,7 +122,9 @@ keyboard. The screensaver is set by the key `hd-screensaver` (`man 7 hd-screensa
   manager key (`~/.ssh/hd-manager`), give `hd-manager schedule upgrade <host>... --at <time>`
   (`all` for every agent) and follow it with `hd-manager jobs <host>`; otherwise give
   `ssh -t <host> sudo hd-up`. For the reboot, when `hd-reboot-check` gives a reason, give
-  `ssh -t <host> sudo hd-reboot`.
+  `hd-manager schedule reboot <host>... --at <time>` in the same case, and otherwise
+  `ssh -t <host> sudo hd-reboot`. Warn that a reboot job closes the sessions of logged-in users
+  without asking, and that an encrypted system then waits for its passphrase.
 - **Change the network.** Read `hd-network-iface list` and `show <name>`, give the
   `sudo hd-network-iface set ...` line, then `sudo hd-network-render -n` to preview and
   `sudo hd-network-render` to write. Warn that changing the interface of the ssh connection can

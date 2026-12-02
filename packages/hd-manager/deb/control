@@ -3,7 +3,7 @@ Version: @VERSION@
 Architecture: all
 Maintainer: Erik Van Hamme <erik.vanhamme@gmail.com>
 Installed-Size: @INSTALLED_SIZE@
-Depends: python3, openssh-client, hd-base (>= 1.93)
+Depends: python3, openssh-client, hd-base (>= 1.124)
 Suggests: hd-dashboard
 Section: admin
 Priority: optional
@@ -14,6 +14,7 @@ Description: HyprDebian manager of the jobs of the estate
  An agent only runs a job that is signed by one of its manager_keys.
  .
  hd-manager key makes the key and prints its public key, hd-manager schedule
- upgrade schedules an upgrade of some systems or of all that run hd-agent,
+ upgrade schedules an upgrade, and hd-manager schedule reboot a reboot, of
+ some systems or of all that run hd-agent,
  and hd-manager jobs lists the jobs and their states. It runs as the user,
  with the settings in the key hd-manager of ~/.config/hyprdebian/config.json.

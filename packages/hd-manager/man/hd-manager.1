@@ -4,7 +4,7 @@ hd-manager \- make and sign the jobs of the hyprdebian estate
 .SH SYNOPSIS
 .B hd-manager key
 .br
-.B hd-manager schedule upgrade
+.B hd-manager schedule upgrade\fR | \fBreboot
 .IR host ...\ | \ all
 .RB [ \-\-at
 .IR time ]
@@ -42,7 +42,13 @@ on the dashboard, in
 .IR /etc/hyprdebian/config.json .
 .TP
 .BI "schedule upgrade " host ...
-Make a job for each host, sign them all with one passphrase prompt, and send
+.TQ
+.BI "schedule reboot " host ...
+Make a job for each host, which upgrades it with
+.B hd-up \-\-unattended
+or restarts it once no upgrade, backup or restore runs on it, see
+.BR hd-agent (8).
+Sign them all with one passphrase prompt, and send
 them to the dashboard.
 With
 .BR all ,
@@ -54,6 +60,7 @@ are left out.
 A host that the dashboard does not know or that still runs
 .B hd-report
 is refused.
+An agent older than hd-agent 0.16 ignores a reboot job, which then expires.
 .RS
 .PP
 The sequence numbers are the next above both the highest the dashboard has

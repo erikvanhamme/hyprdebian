@@ -33,7 +33,7 @@ NAMESPACE = "hd-job"
 # key on the list signed it, so they all have the same one.
 PRINCIPAL = "hd-manager"
 # The commands an agent knows by name; nothing else can be run.
-COMMANDS = ["upgrade"]
+COMMANDS = ["upgrade", "reboot"]
 FIELDS = ["sequence", "host", "command", "not_before", "expires"]
 HOST_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,62}$")
 # An Ed25519 public key as in a .pub file, also one on a security key: its type, the key in

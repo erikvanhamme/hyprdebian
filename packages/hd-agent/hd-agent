@@ -11,7 +11,8 @@ The reply has the jobs for this system. A job is accepted when it is signed by o
 manager_keys of the settings, is for this host and has a sequence number above that of the last
 job accepted; it is stored in /var/lib/hd-agent/jobs, and a transient timer of systemd-run runs it
 at its time. Every run makes the timers of the stored jobs again, as a reboot loses them. The jobs
-run one at a time, those that are due in the order of their sequence numbers.
+run one at a time, those that are due in the order of their sequence numbers. A reboot job
+also waits for the work lock, see hyprdebian.work, and ends in the first run after the boot.
 
     hd-agent             collect and send a report, and accept the jobs of the reply
     hd-agent --print     only print the report, without sending it
@@ -37,10 +38,10 @@ import urllib.request
 # agent runs from there.
 sys.dont_write_bytecode = True
 try:
-    from hyprdebian import job
+    from hyprdebian import job, work
 except ImportError:
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hd-base", "lib"))
-    from hyprdebian import job
+    from hyprdebian import job, work
 
 CONFIG_FILE = "/etc/hyprdebian/config.json"
 CONFIG_KEY = "hd-agent"
@@ -67,11 +68,20 @@ FORMAT = 2
 # The jobs the agent accepted, see Store.
 STATE_DIR = "/var/lib/hd-agent"
 HD_AGENT = "/usr/sbin/hd-agent"
-# What each command of a job runs, see COMMANDS in hyprdebian.job. hd-up never reboots.
-COMMANDS = {"upgrade": ["/usr/bin/hd-up", "--unattended"]}
+REBOOT = "reboot"
+# What each command of a job runs, see COMMANDS in hyprdebian.job. hd-up never reboots. The
+# reboot starts reboot.target, as systemd-logind does, but without asking it: logind refuses a
+# reboot, also by root with -i, while a program holds an inhibitor lock of the mode block.
+COMMANDS = {"upgrade": ["/usr/bin/hd-up", "--unattended"],
+            REBOOT: ["/usr/bin/systemctl", "start", "--no-block", "--job-mode=replace-irreversibly",
+                     "reboot.target"]}
+# How long after a job started the reboot the system must have restarted, in seconds.
+REBOOT_LIMIT = 15 * 60
+BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id"
+STAT_FILE = "/proc/stat"
 # The transient units of a job: hd-agent-job-<sequence>.timer and hd-agent-job-<sequence>.service.
 JOB_UNIT = "hd-agent-job-{}"
-# How often a job that waits for its turn looks whether it has come, in seconds.
+# How often a job that waits for its turn or for the work lock looks whether it can run, in seconds.
 TURN_INTERVAL = 2
 # The states of a stored job. A running job is reported as scheduled: it has not ended yet.
 SCHEDULED = "scheduled"
@@ -564,6 +574,18 @@ def send(report, url, token):
 
 # --- The jobs ------------------------------------------------------------------------------------
 
+def boot_id():
+    """The ID of this boot, which another boot does not have."""
+    with open(BOOT_ID_FILE) as f:
+        return f.read().strip()
+
+
+def boot_time():
+    """When the system booted, as a Unix timestamp."""
+    with open(STAT_FILE) as f:
+        return int(re.search(r"^btime (\d+)$", f.read(), re.MULTILINE).group(1))
+
+
 def show_time(timestamp):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(timestamp))
 
@@ -572,7 +594,8 @@ class Store:
     """The jobs the agent accepted, each in <directory>/jobs/<sequence>.json as
     {"signed": <the signed job>, "state": ..., "started": ..., "ended": ...}, and the highest
     sequence number it accepted, in <directory>/sequence. An ended job stays until the dashboard
-    has its end.
+    has its end. A reboot job that started the reboot is running, with the ID of the boot it
+    started it in as "boot_id".
 
     Hold lock() while reading or changing them, and while taking a job_lock(). A job that runs or
     waits for its turn also holds its own lock, job_lock(), until its result is stored, so a
@@ -686,18 +709,39 @@ def end(store, entry, state, now):
     store.save(entry)
 
 
+def reboot_pending(entry, now):
+    """True when a running job started a reboot, the system has not restarted yet, and it still has
+    time to. The process of the job may be gone by then, as the shutdown stops it."""
+    return entry.get("boot_id") == boot_id() and now < entry["started"] + REBOOT_LIMIT
+
+
+def rebooted_already(value):
+    """True when the job asks for a reboot and the system booted after its not_before, so there is
+    nothing left to do."""
+    return value["command"] == REBOOT and boot_time() > value["not_before"]
+
+
 def schedule(store, units, now):
     """Brings the stored jobs up to date at the time now, with the lock of the store. A scheduled
     job whose expiry has passed is expired; one whose time has passed runs at once, also when it
     passed while the system was off; the others get their timer again, as a reboot loses them. A
-    running job whose run was broken off, as by a power cut, failed."""
+    running job whose run was broken off, as by a power cut, failed; one that started a reboot is
+    ok when the system has restarted, and failed when it has not in REBOOT_LIMIT. A scheduled
+    reboot is ok when the system booted after its time."""
     for sequence, entry in store.jobs().items():
         value = entry["signed"]["job"]
 
         if entry["state"] == RUNNING:
+            if "boot_id" in entry and entry["boot_id"] != boot_id():
+                print(f"Job {sequence} ended ok: the system has restarted.")
+                end(store, entry, "ok", now)
+                continue
+
             lock = store.job_lock(sequence)
             if lock is not None:
                 lock.close()
+                if reboot_pending(entry, now):
+                    continue
                 print(f"Job {sequence} was broken off while it ran.")
                 end(store, entry, "failed", now)
             continue
@@ -709,6 +753,10 @@ def schedule(store, units, now):
             units.stop(sequence)
             print(f"Job {sequence} expired before it could run.")
             end(store, entry, "expired", now)
+        elif rebooted_already(value):
+            units.stop(sequence)
+            print(f"Job {sequence} ended ok: the system booted after {show_time(value['not_before'])}.")
+            end(store, entry, "ok", now)
         elif not units.active(sequence):
             units.start(sequence, value["command"], value["not_before"] if value["not_before"] > now else None)
 
@@ -803,7 +851,7 @@ def take_reply(store, units, reply, manager_keys, host, now):
 
 def ahead(store, units, sequence, now):
     """The sequence number of the job that a due job waits for, or None when it is its turn, with
-    the lock of the store. That is a job that runs, or else a scheduled one with a lower sequence
+    the lock of the store. That is a job that runs, or whose reboot is under way, or else a scheduled one with a lower sequence
     number that is due and whose service or timer is there: one whose run was broken off has no
     turn until schedule() starts it again."""
     for other, entry in store.jobs().items():
@@ -816,7 +864,7 @@ def ahead(store, units, sequence, now):
             lock.close()
 
         if entry["state"] == RUNNING:
-            if held:
+            if held or reboot_pending(entry, now):
                 return other
             continue
 
@@ -828,13 +876,37 @@ def ahead(store, units, sequence, now):
     return None
 
 
+def reboot(sequence):
+    """Starts the reboot and waits for the system to go down, which ends this process. Returns when
+    the reboot cannot be started or the system is still up after REBOOT_LIMIT."""
+    deadline = time.monotonic() + REBOOT_LIMIT
+    try:
+        status = subprocess.run(COMMANDS[REBOOT], timeout=REBOOT_LIMIT).returncode
+    except subprocess.TimeoutExpired:
+        status = 0
+    except OSError as error:
+        print(f"Error: Unable to run {COMMANDS[REBOOT][0]}: {error}", file=sys.stderr)
+        return
+
+    # Negative when a signal ended it: the shutdown stops it together with this process.
+    if status > 0:
+        print(f"Error: Job {sequence} could not start the reboot: {COMMANDS[REBOOT][0]} ended with {status}.",
+              file=sys.stderr)
+        return
+
+    time.sleep(max(0, deadline - time.monotonic()))
+    print(f"Error: The system has not restarted in {REBOOT_LIMIT // 60} minutes.", file=sys.stderr)
+
+
 def run_job(store, units, sequence, read_manager_keys):
     """Runs a stored job, for its timer: waits for its turn, as the jobs run one at a time, those
     that are due in the order of their sequence numbers. Then it checks the signature again,
     against the keys that read_manager_keys() gives at that moment, runs the command and stores
     the result, ok when the command ends with 0, failed otherwise. A job whose signature no longer
     verifies failed, one whose expiry has passed, also while it waited, is expired. While it
-    waits, it stays scheduled, so a newer job can cancel it. Returns the exit status."""
+    waits, it stays scheduled, so a newer job can cancel it. A reboot job whose turn has come also
+    waits for the work lock, and keeps it until the system goes down, see reboot(). Returns the
+    exit status."""
     # With the lock of the store, as ahead() and schedule() take the lock of a job for a moment.
     with store.lock():
         lock = store.job_lock(sequence)
@@ -842,7 +914,7 @@ def run_job(store, units, sequence, read_manager_keys):
         print(f"Error: Job {sequence} is running or waiting for its turn already.", file=sys.stderr)
         return 1
 
-    with lock:
+    with lock, contextlib.ExitStack() as work_lock:
         waits_for = None
         while True:
             with store.lock():
@@ -864,8 +936,26 @@ def run_job(store, units, sequence, read_manager_keys):
                           file=sys.stderr)
                     return 1
 
+                if rebooted_already(value):
+                    print(f"Job {sequence} ended ok: the system booted after {show_time(value['not_before'])}.")
+                    end(store, entry, "ok", now)
+                    return 0
+
                 other = ahead(store, units, sequence, now)
-                if other is None:
+                waiting = None if other is None else f"job {other}"
+                if other is None and value["command"] == REBOOT:
+                    try:
+                        taken = work.take()
+                    except OSError as error:
+                        print(f"Error: Job {sequence} failed: cannot take the work lock: {error}", file=sys.stderr)
+                        end(store, entry, "failed", now)
+                        return 1
+                    if taken is None:
+                        waiting = "an upgrade, a backup or a restore"
+                    else:
+                        work_lock.enter_context(taken)
+
+                if waiting is None:
                     try:
                         job.verify(entry["signed"], read_manager_keys())
                     except job.JobError as error:
@@ -875,12 +965,15 @@ def run_job(store, units, sequence, read_manager_keys):
 
                     entry["state"] = RUNNING
                     entry["started"] = now
+                    if value["command"] == REBOOT:
+                        # Stored before the reboot: another boot ID later means it happened.
+                        entry["boot_id"] = boot_id()
                     store.save(entry)
                     break
 
-            if other != waits_for:
-                print(f"Job {sequence} waits for job {other}.", flush=True)
-                waits_for = other
+            if waiting != waits_for:
+                print(f"Job {sequence} waits for {waiting}.", flush=True)
+                waits_for = waiting
             time.sleep(TURN_INTERVAL)
 
             # A removal of the package leaves this process alone. The job stays stored.
@@ -889,13 +982,18 @@ def run_job(store, units, sequence, read_manager_keys):
                 return 1
 
         print(f"Running job {sequence}: {value['command']}.", flush=True)
-        try:
-            status = subprocess.run(COMMANDS[value["command"]]).returncode
-        except OSError as error:
-            print(f"Error: Unable to run {COMMANDS[value['command']][0]}: {error}", file=sys.stderr)
-            status = 1
+        if value["command"] == REBOOT:
+            # It only gets past this when the system did not go down.
+            reboot(sequence)
+            state = "failed"
+        else:
+            try:
+                status = subprocess.run(COMMANDS[value["command"]]).returncode
+            except OSError as error:
+                print(f"Error: Unable to run {COMMANDS[value['command']][0]}: {error}", file=sys.stderr)
+                status = 1
+            state = "ok" if status == 0 else "failed"
 
-        state = "ok" if status == 0 else "failed"
         with store.lock():
             end(store, entry, state, int(time.time()))
         print(f"Job {sequence} ended {state}.")
