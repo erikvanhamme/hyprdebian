@@ -11,12 +11,18 @@ import itertools
 import json
 import os
 import stat
+import sys
 import tempfile
 import unittest
 
 from unittest import mock
 
 PACKAGE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+# hyprdebian.work of this checkout, before that of an installed hd-base.
+sys.path.insert(0, os.path.join(PACKAGE, '..', 'hd-base', 'lib'))
+
+from hyprdebian import work
+
 FAKE_COMMAND = os.path.join(PACKAGE, 'tests', 'fake-command')
 
 
@@ -65,6 +71,16 @@ VM_XML = """<domain type='kvm' xmlns:qemu='http://libvirt.org/schemas/domain/qem
 """
 
 
+def make_work_lock(test, directory):
+    """Has the tools use a work lock in this directory. Returns its path."""
+    path = os.path.join(directory, 'work.lock')
+    open(path, 'w').close()
+    patch = mock.patch.object(work, 'LOCK_FILE', path)
+    patch.start()
+    test.addCleanup(patch.stop)
+    return path
+
+
 class FakeSystem:
     """A temporary folder with the fake commands first on PATH, the XML of the VM, its NVRAM and
     the backup folder."""
@@ -73,6 +89,7 @@ class FakeSystem:
         tmp = tempfile.TemporaryDirectory()
         test.addCleanup(tmp.cleanup)
         self.root = tmp.name
+        self.work_lock = make_work_lock(test, self.root)
         self.state = os.path.join(self.root, 'state')
         self.bin = os.path.join(self.root, 'bin')
         self.backups = os.path.join(self.root, 'backups')
@@ -331,6 +348,7 @@ class TestBackupVms(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.config = os.path.join(tmp.name, 'config.json')
         self.log = os.path.join(tmp.name, 'log')
+        make_work_lock(self, tmp.name)
         script = os.path.join(tmp.name, 'hd-backup-vm')
         with open(script, 'w') as f:
             f.write('#!/bin/sh\necho "$@" >> %s\n[ "$1" != bad ]\n' % self.log)

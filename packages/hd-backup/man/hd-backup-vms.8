@@ -15,6 +15,9 @@ A VM whose backup fails does not stop the backups of the others; the command
 fails at the end when one failed, or when an entry is invalid.
 Run it as root.
 .PP
+It holds the work lock while it runs, so a reboot job waits for it, and stops
+with an error when a reboot job has the lock: the system is about to reboot.
+.PP
 .B hd-backup-vms.timer
 runs it through
 .B hd-backup-vms.service
@@ -73,6 +76,10 @@ The VMs to back up, in the key
 .TQ
 .I /usr/lib/systemd/system/hd-backup-vms.service
 Run hd-backup-vms every night at 3:30.
+.TP
+.I /run/hd\-work.lock
+The work lock, of
+.BR hd-base (7).
 .SH SEE ALSO
 .BR hd\-backup\-vm (8),
 .BR hd\-restore\-vm (8),

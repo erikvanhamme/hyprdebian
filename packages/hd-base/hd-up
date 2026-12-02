@@ -16,7 +16,8 @@ recovery row of the boot menu. After an upgrade that succeeded, hd-reboot-check 
 /run/reboot-required when the new kernel or ZFS module needs a reboot, and hd-up says why; it never
 reboots. Only the newest hd-up snapshots are kept: as many as the value of keep
 under the key hd-up in /etc/hyprdebian/config.json, KEEP_DEFAULT without it. The snapshot has the
-property org.hyprdebian:hd-up, manual or unattended, after the way hd-up ran.
+property org.hyprdebian:hd-up, manual or unattended, after the way hd-up ran. hd-up holds the work
+lock while it runs, so a reboot job waits for it.
 """
 
 import argparse
@@ -27,6 +28,9 @@ import os
 import re
 import subprocess
 import sys
+
+sys.dont_write_bytecode = True
+from hyprdebian import work
 
 DATASET = "rpool/hyprdebian"
 POOL = DATASET.split("/")[0]
@@ -257,7 +261,13 @@ def main():
     if args.unattended:
         os.environ["DEBIAN_FRONTEND"] = "noninteractive"
     lock()
-    sys.exit(upgrade(args.unattended))
+    try:
+        with work.hold():
+            status = upgrade(args.unattended)
+    except work.WorkLockError as e:
+        print(f"Error: Not upgrading: {e}", file=sys.stderr)
+        status = 1
+    sys.exit(status)
 
 
 if __name__ == "__main__":

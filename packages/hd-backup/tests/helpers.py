@@ -5,6 +5,7 @@ import glob
 import importlib.machinery
 import importlib.util
 import io
+import json
 import os
 import shutil
 import sqlite3
@@ -18,7 +19,10 @@ import unittest
 from unittest import mock
 
 PACKAGE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+# hyprdebian.work of this checkout, before that of an installed hd-base.
+sys.path.insert(0, os.path.join(PACKAGE, '..', 'hd-base', 'lib'))
 HD_BACKUP = os.path.join(PACKAGE, 'hd-backup')
+RUN_TOOL = os.path.join(PACKAGE, 'tests', 'run-tool')
 
 _module = None
 
@@ -237,14 +241,17 @@ class CliTestCase(TempDirTestCase):
         self.data = self.path('data')
         os.makedirs(self.home)
         os.makedirs(self.data)
+        self.work_lock = write_file(self.path('work.lock'))
+
+    def tool(self, *args):
+        return [sys.executable, RUN_TOOL, HD_BACKUP, json.dumps({'LOCK_FILE': self.work_lock})] + list(args)
 
     def run_cli(self, *args, expect=0, path_prefix=None, wrapper=()):
         # wrapper is a command that runs hd-backup, given as its last arguments.
         env = dict(os.environ, HOME=self.home, TMPDIR=self.tempdir)
         if path_prefix is not None:
             env['PATH'] = path_prefix + os.pathsep + env['PATH']
-        result = subprocess.run(list(wrapper) + [sys.executable, HD_BACKUP] + list(args), env=env, capture_output=True,
-                                text=True)
+        result = subprocess.run(list(wrapper) + self.tool(*args), env=env, capture_output=True, text=True)
         if expect is not None:
             self.assertEqual(result.returncode, expect,
                              f'hd-backup {" ".join(args)} exited with {result.returncode}:\n'

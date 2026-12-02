@@ -572,6 +572,21 @@ Name the network interfaces by their path.
 The format of the jobs of the estate and their signatures by the manager
 keys, which hd\-agent, hd\-dashboard and hd\-manager import as
 .BR hyprdebian.job .
+.TP
+.I /usr/lib/python3/dist\-packages/hyprdebian/work.py
+The work lock, which the commands that upgrade, back up and restore import as
+.BR hyprdebian.work .
+.TP
+.I /run/hd\-work.lock
+The work lock.
+.BR hd-up (1),
+the backups and the restores hold it shared while they run; a reboot job waits
+until it can take it exclusively, and keeps it until the system goes down.
+.TP
+.I /usr/lib/tmpfiles.d/hd\-base.conf
+Makes
+.I /run/hd\-work.lock
+at boot; the installation of the package makes it too.
 .SH SEE ALSO
 .BR hd-up (1),
 .BR hd-reboot-check (1),

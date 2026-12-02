@@ -95,3 +95,7 @@ _Avoid_: Status, outcome, not ok
 **Upgrade**:
 The command that upgrades a managed system as `hd-up --unattended` does: a snapshot, then a full upgrade without removals, never a reboot.
 _Avoid_: Update (which in apt only refreshes the package lists)
+
+**Reboot**:
+The command that restarts a managed system, whether or not it needs it, once no upgrade, backup or restore runs on it. A restart of the system after the time of the job, whoever asked for it, counts as that reboot.
+_Avoid_: Restart (for the command)

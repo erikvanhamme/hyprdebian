@@ -2,12 +2,14 @@
 """A fake of virsh, zfs and zstd for the tests, called through symlinks with those names. It logs
 every call to $FAKE_STATE/log and keeps the snapshots in $FAKE_STATE/snapshots. The VM is
 running, unless $FAKE_STATE/domstate holds another state. A file
-$FAKE_STATE/fail-<command>-<subcommand> makes that call fail."""
+$FAKE_STATE/fail-<command>-<subcommand> makes that call fail, and a file $FAKE_STATE/hang-<command>-<subcommand> makes it
+hang."""
 
 import json
 import os
 import shutil
 import sys
+import time
 
 state = os.environ["FAKE_STATE"]
 command = os.path.basename(sys.argv[0])
@@ -19,6 +21,10 @@ with open(os.path.join(state, "log"), "a") as f:
 
 if args and os.path.exists(os.path.join(state, f"fail-{command}-{args[0]}")):
     sys.exit(1)
+
+if args and os.path.exists(os.path.join(state, f"hang-{command}-{args[0]}")):
+    open(os.path.join(state, "hanging"), "w").close()
+    time.sleep(60)
 
 
 def snapshots():

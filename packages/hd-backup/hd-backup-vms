@@ -17,6 +17,9 @@ import json
 import subprocess
 import sys
 
+sys.dont_write_bytecode = True
+from hyprdebian import work
+
 CONFIG_FILE = "/etc/hyprdebian/config.json"
 CONFIG_KEY = "hd-backup"
 BACKUP_VM = "/usr/sbin/hd-backup-vm"
@@ -76,17 +79,9 @@ def backup_all(entries):
     return failed
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(
-        description=f"Back up every virtual machine in the key {CONFIG_KEY} of {CONFIG_FILE}.")
-    parser.parse_args(argv)
-
-    try:
-        entries = load_entries(CONFIG_FILE)
-    except ConfigError as error:
-        print(f"Error: {error}", file=sys.stderr)
-        return 1
-
+def run():
+    """Backs up the VMs in the configuration, and returns the exit status."""
+    entries = load_entries(CONFIG_FILE)
     if not entries:
         print(f"No VMs to back up in the key {CONFIG_KEY} of {CONFIG_FILE}.")
         return 0
@@ -97,6 +92,19 @@ def main(argv=None):
         return 1
 
     return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description=f"Back up every virtual machine in the key {CONFIG_KEY} of {CONFIG_FILE}.")
+    parser.parse_args(argv)
+
+    try:
+        with work.hold():
+            return run()
+    except (ConfigError, work.WorkLockError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

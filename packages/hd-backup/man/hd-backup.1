@@ -22,6 +22,12 @@ Every write adds one tarball to a carrier, with a delete list: a Python
 script in
 .I tmp/
 of the tarball that removes the paths deleted since they were written.
+.PP
+.B write
+and
+.B write\-tape
+hold the work lock while they run, so a reboot job waits for them, and stop
+with an error when a reboot job has the lock: the system is about to reboot.
 .SH COMMANDS
 .TP
 .BI add\-fileset " fileset path" ...
@@ -95,6 +101,10 @@ A command run with
 uses the one of root.
 It is the only record of what is on which carrier: keep a copy of it
 elsewhere.
+.TP
+.I /run/hd\-work.lock
+The work lock, of
+.BR hd-base (7).
 .SH NOTES
 Writing to tape needs
 .BR mt\-st (1)

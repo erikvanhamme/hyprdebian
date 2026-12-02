@@ -43,6 +43,9 @@ of the run are removed again, so the next run continues from the last backup
 that did finish.
 Only one backup of a VM runs at a time.
 .PP
+It holds the work lock while it runs, so a reboot job waits for it, and stops
+with an error when a reboot job has the lock: the system is about to reboot.
+.PP
 When the snapshot of the last backup is gone, the backup cannot be continued:
 move the backup folder away, and the next run starts again with full
 streams.
@@ -68,6 +71,10 @@ The next sequence number and the snapshot of the last backup.
 .TP
 .IR /run/lock/hd\-backup\-vm\- vm .lock
 The lock of a running backup.
+.TP
+.I /run/hd\-work.lock
+The work lock, of
+.BR hd-base (7).
 .SH EXIT STATUS
 0 when the backup finished, 1 on an error, 2 on wrong arguments.
 .SH SEE ALSO

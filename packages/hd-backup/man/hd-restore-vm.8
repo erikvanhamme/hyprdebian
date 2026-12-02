@@ -36,9 +36,17 @@ the VM gets that name, a new UUID, and an NVRAM file of its own,
 .IB new_name _VARS.fd
 next to the one of the original VM.
 The VM is not started.
+.PP
+It holds the work lock while it runs, so a reboot job waits for it, and stops
+with an error when a reboot job has the lock: the system is about to reboot.
 .SH EXIT STATUS
 0 when the VM was restored, 1 on an error, 2 on wrong arguments, 130 when it
 was interrupted.
+.SH FILES
+.TP
+.I /run/hd\-work.lock
+The work lock, of
+.BR hd-base (7).
 .SH SEE ALSO
 .BR hd\-backup\-vm (8),
 .BR virsh (1),

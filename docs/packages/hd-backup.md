@@ -68,7 +68,9 @@ packages/hd-backup/tests/test_backup_restore.py
 packages/hd-backup/tests/test_vm.py
 packages/hd-backup/tests/test_blockwrite.py
 packages/hd-backup/tests/test_drive.py
+packages/hd-backup/tests/test_work_lock.py
 packages/hd-backup/tests/fake-command
+packages/hd-backup/tests/run-tool
 ```
 
 ## hd-backup
@@ -84,6 +86,9 @@ blockwrite <device>
 ```
 
 `hd-backup write-tape` writes its tarballs through `mbuffer` and `blockwrite`. `blockwrite` reads a stream from its standard input and writes it to the device in blocks of exactly 4 MiB, one `write` per block, with `O_DIRECT`, so every block is one record on the tape. The last block is filled up with zeros. A short write is an error and is never continued. At the end, also on an error, it prints `Total bytes written: <N>` on standard error, the bytes written in full blocks, from which `hd-backup` knows how much of a tarball is on a tape that ran full.
+
+## Work lock
+`hd-backup write`, `hd-backup write-tape`, `hd-backup-vm`, `hd-backup-vms` and `hd-restore-vm` hold the [work lock](hd-base.md#work-lock) of `hd-base` while they run, so a reboot job waits for them. When a reboot job has the lock, they stop with the error that the system is about to reboot, and change nothing. The other commands of `hd-backup`, also those that scan a fileset, do not hold it.
 
 ## Backup drives
 A hard drive for `hd-backup` is a ZFS pool of its own, made with `hd-backup-prep`, which wipes the whole drive:
@@ -182,3 +187,4 @@ make test
 | `/etc/hyprdebian/config.json` | The VMs to back up, in the key `hd-backup`. |
 | `~/.local/share/hyprdebian/hd-backup.db` | The database of `hd-backup`, one per user. |
 | `/run/lock/hd-backup-vm-<vm>.lock` | The lock of a running backup of a VM. |
+| `/run/hd-work.lock` | The [work lock](hd-base.md#work-lock). |

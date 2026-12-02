@@ -25,6 +25,9 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 
+sys.dont_write_bytecode = True
+from hyprdebian import work
+
 LOCK_DIR = "/run/lock"
 # The snapshots of the backups are named backup-<timestamp>.
 SNAP_PREFIX = "backup-"
@@ -364,13 +367,14 @@ def main(argv=None):
 
     state = Run(args.vm)
     try:
-        lock_file = lock(args.vm)
-        try:
-            backup(args.vm, args.dir, args.owner, state)
-        finally:
-            state.cleanup()
-            lock_file.close()
-    except BackupError as error:
+        with work.hold():
+            lock_file = lock(args.vm)
+            try:
+                backup(args.vm, args.dir, args.owner, state)
+            finally:
+                state.cleanup()
+                lock_file.close()
+    except (BackupError, work.WorkLockError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
     except subprocess.CalledProcessError as error:

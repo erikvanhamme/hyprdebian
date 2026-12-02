@@ -69,7 +69,8 @@
 #                                             package hyprdebian that other
 #                                             hd-* packages import: job.py,
 #                                             the format of the jobs and
-#                                             their signatures
+#                                             their signatures, and
+#                                             work.py, the work lock
 #                 /etc/...                    the files in etc/, at the
 #                                             same path, 0755 when they are
 #                                             executable and 0644 when not,
@@ -93,7 +94,9 @@
 #                                             swap, the sysctls for it,
 #                                             the resolved config, and the
 #                                             .link files that name network
-#                                             interfaces by their path
+#                                             interfaces by their path, and
+#                                             the tmpfiles.d file that
+#                                             makes the work lock
 #                 /usr/share/man/man*/*.gz    the man pages in man/
 #               with the control file deb/control, whose Depends are the
 #               packages of the base system, the maintainer scripts
@@ -102,7 +105,7 @@
 #               /etc/motd, diverts 10-uname and /etc/issue of base-files,
 #               writes the login banner with hd-issue, generates the
 #               Secure Boot keys in /etc/hyprdebian/secboot when they are not
-#               there yet, removes the files that dpkg leaves out from the
+#               there yet, makes the work lock, removes the files that dpkg leaves out from the
 #               packages installed before it, takes the group write
 #               permission off the conffiles on an upgrade from before 1.88 and
 #               enables the timers,

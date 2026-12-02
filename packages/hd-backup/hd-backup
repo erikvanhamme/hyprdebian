@@ -37,6 +37,9 @@ import tabulate
 
 from colorama import Fore
 
+sys.dont_write_bytecode = True
+from hyprdebian import work
+
 TOOL_VERSION = 13
 DB_VERSION = 8
 DB_PATH = '~/.local/share/hyprdebian/hd-backup.db'
@@ -1350,8 +1353,9 @@ def remove_backups(db, backup_names):
 Argument = namedtuple('Argument', 'name nargs help')
 
 # The commands: name, the function that runs it, its help and its arguments. The function is called with the
-# database and the values of the arguments, in this order.
-Command = namedtuple('Command', 'name function help arguments')
+# database and the values of the arguments, in this order. A command that writes a backup holds the work lock, so a
+# reboot job waits for it.
+Command = namedtuple('Command', 'name function help arguments work_lock', defaults=[False])
 
 COMMANDS = [
     Command('add-backup', add_backup, 'Adds a new backup', [
@@ -1392,11 +1396,11 @@ COMMANDS = [
     Command('write', write, 'Writes a backup to a block device mount point', [
         Argument('backup_name', None, 'Backup name'),
         Argument('mountpoint', None, 'Mount point'),
-    ]),
+    ], work_lock=True),
     Command('write-tape', write_tape, 'Writes a backup to a tape streamer', [
         Argument('backup_name', None, 'Backup name'),
         Argument('device', None, 'Device name'),
-    ]),
+    ], work_lock=True),
     Command('rename-backup', rename_backup, 'Renames a backup', [
         Argument('old_name', None, 'Backup old name'),
         Argument('new_name', None, 'Backup new name'),
@@ -1431,13 +1435,7 @@ def build_parser(commands):
     return parser
 
 
-def main():
-    colorama.init(autoreset=True)
-
-    printc(f"Backuptool [tool V{TOOL_VERSION}, database V{DB_VERSION}]", Fore.CYAN)
-    printc("  Copyright 2018-2026 Erik Van Hamme (erik.vanhamme@gmail.com)", Fore.CYAN)
-
-    args = build_parser(COMMANDS).parse_args()
+def run_command(args):
     command = args.command_info
 
     db_path = os.path.expanduser(DB_PATH)
@@ -1452,6 +1450,24 @@ def main():
     finally:
         if db is not None:
             db.close()
+
+
+def main():
+    colorama.init(autoreset=True)
+
+    printc(f"Backuptool [tool V{TOOL_VERSION}, database V{DB_VERSION}]", Fore.CYAN)
+    printc("  Copyright 2018-2026 Erik Van Hamme (erik.vanhamme@gmail.com)", Fore.CYAN)
+
+    args = build_parser(COMMANDS).parse_args()
+
+    if args.command_info.work_lock:
+        try:
+            with work.hold():
+                run_command(args)
+        except work.WorkLockError as e:
+            fail(f"Error: {e}")
+    else:
+        run_command(args)
 
     # A command that reported an error, but went on with the rest of its work, still fails.
     if had_errors:

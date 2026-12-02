@@ -62,6 +62,9 @@ or as root; as a user it runs itself again with
 Only one
 .B hd-up
 runs at a time.
+.PP
+It holds the work lock while it runs, so a reboot job waits for it, and stops
+with an error when a reboot job has the lock: the system is about to reboot.
 .SS Unattended upgrades
 .B hd-up.timer
 runs
@@ -133,9 +136,9 @@ sudo hd\-config\-update hd\-up '{"keep": 12}'
 .RE
 .SH EXIT STATUS
 0 when the system is up to date, was upgraded, or the upgrade was
-cancelled, 1 when an unattended upgrade was not started or another
+cancelled, 1 when an unattended upgrade was not started another
 .B hd-up
-is running, otherwise the exit status of the command that failed.
+is running or the system is about to reboot, otherwise the exit status of the command that failed.
 .SH EXAMPLES
 Undo the last upgrade: reboot, choose a
 .B (recovery)
@@ -160,6 +163,10 @@ The weekly unattended upgrade.
 The lock that keeps a second
 .B hd-up
 from running.
+.TP
+.I /run/hd\-work.lock
+The work lock, of
+.BR hd-base (7).
 .SH SEE ALSO
 .BR hd-base (7),
 .BR hd-config-update (1),

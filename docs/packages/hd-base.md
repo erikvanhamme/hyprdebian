@@ -47,6 +47,7 @@ packages/hd-base/templates/hd-harden-sysctl.conf.j2
 packages/hd-base/templates/hd-harden-modprobe.conf.j2
 packages/hd-base/lib/hyprdebian/__init__.py
 packages/hd-base/lib/hyprdebian/job.py
+packages/hd-base/lib/hyprdebian/work.py
 packages/hd-base/etc/skel/.bash_aliases
 packages/hd-base/etc/skel/.config/nano/nanorc
 packages/hd-base/etc/profile.d/local-bin-path.sh
@@ -65,6 +66,7 @@ packages/hd-base/usr/lib/systemd/system/hd-up.service
 packages/hd-base/usr/lib/systemd/system/hd-up.timer
 packages/hd-base/usr/lib/systemd/zram-generator.conf.d/hyprdebian.conf
 packages/hd-base/usr/lib/sysctl.d/50-zram.conf
+packages/hd-base/usr/lib/tmpfiles.d/hd-base.conf
 packages/hd-base/usr/lib/systemd/resolved.conf.d/00-direct-uplink.conf
 packages/hd-base/deb/postinst
 packages/hd-base/deb/prerm
@@ -87,11 +89,12 @@ packages/hd-base/tests/test_reboot_check.py
 packages/hd-base/tests/test_up.py
 packages/hd-base/tests/test_rollback.py
 packages/hd-base/tests/test_job.py
+packages/hd-base/tests/test_work.py
 ```
 
 The files of the shared parts are listed on their pages: [hd-config](hd-config.md#building-the-package), [hd-network](hd-network.md#building-the-package) and [hd-secboot](hd-secboot.md#building-the-package).
 
-`make test` runs the tests in `packages/hd-base/tests`, see [Firmware](#firmware), [hd-up](#hd-up), [hd-rollback](#hd-rollback), [hd-reboot-check](#hd-reboot-check), [hd-issue](#hd-issue), [hd-harden](#hd-harden), [Jobs](#jobs) and [hd-secboot](hd-secboot.md#tests).
+`make test` runs the tests in `packages/hd-base/tests`, see [Firmware](#firmware), [hd-up](#hd-up), [hd-rollback](#hd-rollback), [hd-reboot-check](#hd-reboot-check), [hd-issue](#hd-issue), [hd-harden](#hd-harden), [Jobs](#jobs), [Work lock](#work-lock) and [hd-secboot](hd-secboot.md#tests).
 
 ## Packages
 The installer starts from the minimal base of Debian, the `minbase` variant of debootstrap, so these are all the packages besides the required ones of Debian.
@@ -149,7 +152,7 @@ hd-up [--unattended]
 7. After an upgrade that succeeded, it destroys the oldest `hd-up-` snapshots, so only the newest 8 are kept. Other snapshots, such as `@install`, are left alone.
 8. It runs `hd-reboot-check --write`, which writes `/run/reboot-required` when the new kernel or ZFS module needs a reboot, and says why; also when everything was current.
 
-Run it as a user who may use sudo, or as root; as a user it runs itself again with sudo. Only one `hd-up` runs at a time. To undo an upgrade, reboot into a recovery row of the boot menu and run `hd-rollback`, see [below](#hd-rollback).
+Run it as a user who may use sudo, or as root; as a user it runs itself again with sudo. Only one `hd-up` runs at a time. It holds the [work lock](#work-lock) while it runs, and upgrades nothing when the system is about to reboot. To undo an upgrade, reboot into a recovery row of the boot menu and run `hd-rollback`, see [below](#hd-rollback).
 
 To keep another number of snapshots, set `keep` under the key `hd-up` of `/etc/hyprdebian/config.json`:
 ```
@@ -165,7 +168,7 @@ sudo systemctl disable --now hd-up.timer
 sudo systemctl edit hd-up.timer
 ```
 
-The tests in `packages/hd-base/tests/test_up.py` cover the parts that read the simulation of `apt-get`, the setting `keep` and the list of snapshots.
+The tests in `packages/hd-base/tests/test_up.py` cover the parts that read the simulation of `apt-get`, the setting `keep` and the list of snapshots, and how it holds the [work lock](#work-lock).
 
 ## hd-rollback
 `hd-rollback` undoes an upgrade: it rolls the root, `rpool/hyprdebian`, back to a snapshot and writes the EFI system partitions (ESPs) to match it. It is a command of the initrd, not of the running system. Reboot, choose a `(recovery)` row of the boot menu, and in the BusyBox shell that it starts run:
@@ -325,6 +328,7 @@ The files below `/usr/lib` are the defaults of the package: to change one, add a
 The postinst of the package:
 - masks `systemd-firstboot.service`, the setup of the first boot, and `rpcbind.socket` and `rpcbind.service`, which `nfs-common` pulls in when it is installed, but which NFS version 4 does not need. It does this on the first installation, and on an upgrade from a version before 0.2, so a unit that the admin unmasks again stays unmasked on upgrades. A purge unmasks them. An upgrade from a version before 1.1 unmasks `systemd-preset-all.service` and `systemd-machine-id-commit.service`, which those versions masked as well;
 - on an upgrade from a version before 1.11, renames the apt source `/etc/apt/sources.list.d/hyprdebian.local.sources`, the name of those versions, to `hyprdebian.sources`, unless that one already exists;
+- makes the lock file of the [work lock](#work-lock) with `systemd-tmpfiles`, on every installation and upgrade; one that exists stays as it is;
 - points `/etc/resolv.conf` at `/run/systemd/resolve/resolv.conf`, the name servers themselves, in place of `stub-resolv.conf`, as there is no stub resolver. It only replaces the link that systemd-resolved made. When that file is missing, because systemd-resolved does not run, as in the chroot of the installer, it is made with the name servers of the old link, so names keep resolving until systemd-resolved starts;
 - diverts `/etc/issue` of base-files to `/etc/issue.debian` and runs `hd-issue`, see below, on every installation and upgrade. A removal of the package removes the banner of `hd-issue` and puts the one of base-files back;
 - removes the files that `hyprdebian-excludes` leaves out from the packages that were installed before hd-base, on the first installation and on an upgrade from a version before 1.26: dpkg only applies the excludes to the packages it installs after. It reads the rules of that file, and the last rule that matches a path decides, as for dpkg. Directories that are left empty go too;
@@ -366,6 +370,8 @@ Services are enabled on their installation as on Debian: a package that comes wi
 | `/usr/lib/systemd/system/getty@.service.d/numlock.conf` | Num Lock on the console. |
 | `/usr/lib/systemd/zram-generator.conf.d/hyprdebian.conf` | The zram swap. |
 | `/usr/lib/sysctl.d/50-zram.conf` | The sysctls for the zram swap. |
+| `/usr/lib/tmpfiles.d/hd-base.conf`, `/run/hd-work.lock` | Makes the lock file of the [work lock](#work-lock), and that file. |
+| `/usr/lib/python3/dist-packages/hyprdebian` | The Python package `hyprdebian`, see [Jobs](#jobs) and [Work lock](#work-lock). |
 | `/usr/lib/systemd/resolved.conf.d/00-direct-uplink.conf` | The config of systemd-resolved. |
 | `/usr/bin/hd-config-*`, `/etc/hyprdebian/config.json` | The hyprdebian configuration, see [hd-config](hd-config.md#files). |
 | `/usr/sbin/hd-network-*`, `/usr/lib/hd-network`, `/usr/share/hd-network`, `/usr/lib/systemd/network/*.link` | The network configuration, see [hd-network](hd-network.md#files). |
@@ -388,3 +394,12 @@ Services are enabled on their installation as on Debian: a package that comes wi
 - `verify` checks a signed job against a list of Ed25519 public keys, the `manager_keys`, with `ssh-keygen -Y verify` and an allowed-signers file in a temporary directory, which gives every key the principal `hd-manager` for the namespace `hd-job` only. It raises `SignatureError` when the signature does not verify against any of the keys, so for a job signed by another key, a changed field, another namespace or a malformed signature, and `JobError` when the job or a key is malformed.
 
 The tests in `packages/hd-base/tests/test_job.py` sign jobs with test keys that they make in a temporary directory.
+
+## Work lock
+The module `hyprdebian.work` holds the work lock, `/run/hd-work.lock`, which keeps a reboot job from rebooting the system while it is being upgraded, backed up or restored:
+- `hold` holds it shared. [hd-up](#hd-up) and `hd-backup write`, `hd-backup write-tape`, `hd-backup-vm`, `hd-backup-vms` and `hd-restore-vm` of [hd-backup](hd-backup.md) hold it from before they change anything until they end, so any number of them can run at the same time. When a reboot job has the lock, `hold` raises `WorkLockError`, and the command stops with the error that the system is about to reboot.
+- `take` takes it exclusively, for a reboot job, or gives `None` while any of these commands holds it.
+
+Only a reboot job waits for the work lock; a reboot by hand ignores it. The kernel frees the lock when the process that holds it ends, however it ends, and the commands that the process runs do not inherit it. It is an open file description lock on a file that only root can write: every user can hold it shared, as `hd-backup` does not run as root, but only root can take it exclusively.
+
+`/usr/lib/tmpfiles.d/hd-base.conf` makes the file at boot, and the postinst on an installation or upgrade. The tests in `packages/hd-base/tests/test_work.py` use a lock file in a temporary directory.

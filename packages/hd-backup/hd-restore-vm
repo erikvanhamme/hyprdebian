@@ -22,6 +22,9 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
+sys.dont_write_bytecode = True
+from hyprdebian import work
+
 ZVOL_PREFIX = "/dev/zvol/"
 # The stream files: <dataset with underscores>.<sequence of 4 digits>.zst.
 STREAM = re.compile(r"^(?P<name>.+)\.(?P<seq>[0-9]{4})\.zst$")
@@ -233,8 +236,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
-        restore(args.backup_dir, args.new_name)
-    except RestoreError as error:
+        with work.hold():
+            restore(args.backup_dir, args.new_name)
+    except (RestoreError, work.WorkLockError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
     except subprocess.CalledProcessError as error:
