@@ -82,10 +82,28 @@ class RollbackCase(unittest.TestCase):
         with open(path) as f:
             return [line.strip().replace(self.root, "ROOT") for line in f]
 
+    def clear_log(self):
+        path = os.path.join(self.dir, "log")
+        if os.path.exists(path):
+            os.remove(path)
+
     def assert_not_rolled_back(self, log):
         self.assertEqual([c for c in log if c.startswith("zfs rollback")], [])
-        self.assertEqual([c for c in log if c.startswith(("mount", "chroot", "reboot"))], [])
+        self.assertEqual([c for c in log if c.startswith("reboot") or "update-esps" in c], [])
+        self.assert_mounts_read_only(log)
+        self.assert_all_unmounted(log)
         self.assertIn("Nothing was rolled back", self.output)
+
+    def assert_mounts_read_only(self, log):
+        for call in log:
+            if call.startswith("mount.zfs "):
+                self.assertIn(" -o zfsutil,ro ", call)
+            if " vfat " in call:
+                self.assertIn(" -o ro,", call)
+
+    def assert_all_unmounted(self, log):
+        self.assertEqual(log.count(f"mount.zfs -o zfsutil,ro {DATASET} ROOT"),
+                         log.count("umount ROOT"))
 
     def assert_exported_last(self, log):
         self.assertEqual(log[-1], "zpool export rpool")
@@ -136,9 +154,89 @@ class TestFailureBefore(RollbackCase):
 
     def test_rollback_fails(self):
         log = self.run_rollback("1\ny\n", '"zfs rollback "*) exit 1 ;;')
-        self.assertEqual([c for c in log if c.startswith(("mount", "chroot", "reboot"))], [])
+        self.assertEqual([c for c in log if c.startswith("reboot") or "update-esps" in c], [])
+        self.assert_mounts_read_only(log)
         self.assert_exported_last(log)
         self.assertIn("failed", self.output)
+
+
+class TestCheck(RollbackCase):
+    def assert_refused(self, log):
+        self.assert_not_rolled_back(log)
+        self.assert_exported_last(log)
+        self.assertEqual(self.result.returncode, 1)
+        self.assertEqual([c for c in log if c.startswith("zfs list ")], [])
+        self.assertNotIn("which number", self.output)
+
+    def check_calls(self, log):
+        return log[log.index("zfs load-key rpool") + 1:
+                   [i for i, c in enumerate(log) if c.startswith("zfs list ")][0]]
+
+    def expected(self, *esps):
+        binds = ["dev", "proc", "sys", "run"]
+        return [
+            f"mount.zfs -o zfsutil,ro {DATASET} ROOT",
+            *[f"mount -o bind /{d} ROOT/{d}" for d in binds],
+            *[f"chroot ROOT mount -t vfat -o ro,umask=0077 UUID={uuid} /boot/{name}"
+              for name, uuid in esps],
+            *[f"umount ROOT/boot/{name}" for name, _ in reversed(esps)],
+            *[f"umount ROOT/{d}" for d in reversed(binds)],
+            "umount ROOT",
+        ]
+
+    def test_one_esp(self):
+        log = self.run_rollback("\n")
+        self.assertEqual(self.check_calls(log), self.expected(("efi", "AAAA-0001")))
+        self.assertIn("which number", self.output)
+
+    def test_two_esps(self):
+        self.add_esp("efi2", "AAAA-0002")
+        log = self.run_rollback("\n")
+        self.assertEqual(self.check_calls(log),
+                         self.expected(("efi", "AAAA-0001"), ("efi2", "AAAA-0002")))
+        self.assertIn("which number", self.output)
+
+    def test_each_missing_esp(self):
+        self.add_esp("efi2", "AAAA-0002")
+        for name, uuid, other in [("efi", "AAAA-0001", "AAAA-0002"),
+                                  ("efi2", "AAAA-0002", "AAAA-0001")]:
+            with self.subTest(esp=name):
+                self.clear_log()
+                log = self.run_rollback("1\ny\n", f'*vfat*"{uuid}"*) exit 32 ;;')
+                self.assert_refused(log)
+                self.assertIn(f"UUID={uuid} on /boot/{name}\n", self.output)
+                self.assertNotIn(other, self.output)
+                # Only what was mounted is unmounted.
+                self.assertNotIn(f"umount ROOT/boot/{name}", log)
+
+    def test_names_both_missing_esps(self):
+        self.add_esp("efi2", "AAAA-0002")
+        log = self.run_rollback("1\ny\n", '*vfat*) exit 32 ;;')
+        self.assert_refused(log)
+        self.assertIn("AAAA-0001", self.output)
+        self.assertIn("AAAA-0002", self.output)
+
+    def test_no_mount_unit(self):
+        os.remove(os.path.join(self.root, "etc/systemd/system/boot-efi.mount"))
+        log = self.run_rollback("1\ny\n")
+        self.assert_refused(log)
+        self.assertIn("boot-efi.mount does not name one", self.output)
+
+    def test_mount_unit_without_device(self):
+        with open(os.path.join(self.root, "etc/systemd/system/boot-efi2.mount"), "w") as f:
+            f.write("[Mount]\nWhere=/boot/efi2\n")
+        log = self.run_rollback("1\ny\n")
+        self.assert_refused(log)
+        self.assertIn("boot-efi2.mount does not name one", self.output)
+
+    def test_root_cannot_be_mounted(self):
+        log = self.run_rollback("1\ny\n", '"mount.zfs "*) exit 1 ;;')
+        self.assertEqual([c for c in log if c.startswith(("zfs rollback", "umount"))], [])
+        self.assert_exported_last(log)
+
+    def test_esp_cannot_be_unmounted(self):
+        log = self.run_rollback("1\ny\n", '"umount "*/boot/efi) exit 1 ;;')
+        self.assert_refused(log)
 
 
 class TestQuit(RollbackCase):
@@ -256,6 +354,7 @@ class TestRollback(RollbackCase):
     def test_two_esps(self):
         self.add_esp("efi2", "AAAA-0002")
         log = self.run_rollback("1\ny\n")
+        log = self.from_rollback(log)
         first = log.index("chroot ROOT mount -t vfat -o umask=0077 UUID=AAAA-0001 /boot/efi")
         self.assertEqual(log[first + 1:first + 3], [
             "chroot ROOT mount -t vfat -o umask=0077 UUID=AAAA-0002 /boot/efi2",
@@ -270,9 +369,10 @@ class TestRollback(RollbackCase):
         self.assertEqual(self.result.returncode, 1)
 
     def test_esp_cannot_be_mounted(self):
-        log = self.run_rollback("1\ny\n", '*vfat*) exit 32 ;;')
+        log = self.run_rollback("1\ny\n", '*vfat*" -o umask"*) exit 32 ;;')
         self.assertNotIn("chroot ROOT /usr/lib/hd-bootloader/update-esps", log)
-        self.assertNotIn("umount ROOT/boot/efi", log)
+        rolled_back = self.from_rollback(log)
+        self.assertNotIn("umount ROOT/boot/efi", rolled_back)
         self.assertIn("UUID=AAAA-0001", self.output)
         self.assert_exported_last(log)
 

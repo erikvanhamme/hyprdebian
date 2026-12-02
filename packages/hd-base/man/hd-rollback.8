@@ -19,6 +19,16 @@ the row starts.
 It imports the pool without mounting anything and, when the pool is
 encrypted, asks for the passphrase.
 .IP 2. 4
+It mounts the root read-only, and then each of its ESPs, the
+.B What=
+of
+.I boot\-efi.mount
+and, when the root has it,
+.IR boot\-efi2.mount ,
+also read-only, and unmounts them all again. An ESP that cannot be found or
+mounted stops it: it names that ESP, so the rollback never leaves one out
+of date.
+.IP 3. 4
 It lists the snapshots of
 .BR rpool/hyprdebian ,
 newest first, with the time in UTC, and
@@ -28,32 +38,26 @@ or
 for those of
 .BR hd-up ,
 and asks for the number of one.
-.IP 3. 4
+.IP 4. 4
 It names the newer snapshots, which the rollback destroys, and asks to
 confirm; anything but
 .B y
 stops it.
-.IP 4. 4
+.IP 5. 4
 It rolls back with
 .BR "zfs rollback \-r" .
-.IP 5. 4
-It mounts the rolled-back root and its ESPs, the
-.B What=
-of
-.I boot\-efi.mount
-and
-.IR boot\-efi2.mount ,
-and runs
+.IP 6. 4
+It mounts the rolled-back root and its ESPs, and runs
 .I /usr/lib/hd\-bootloader/update\-esps
 in a chroot of it. The ESPs then have the kernels, the settings and the
 theme of that root.
-.IP 6. 4
+.IP 7. 4
 It unmounts everything, exports the pool and reboots, into the default row
 of the rolled-back system.
 .PP
 Nothing changes before the
 .BR y :
-an empty or wrong answer and Ctrl-C export the pool and return to the
+an ESP that cannot be mounted, an empty or wrong answer and Ctrl-C export the pool and return to the
 shell.
 After it, Ctrl-C does nothing.
 .PP

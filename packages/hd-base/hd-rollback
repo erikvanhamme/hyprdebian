@@ -6,10 +6,11 @@
 # "recovery" rows of the boot menu, before the root is mounted. It is written for the sh of BusyBox,
 # as the initrd has no Python.
 #
-# It imports the pool without mounting it, which asks for the passphrase, lists the snapshots of
-# rpool/hyprdebian and asks which one, names the newer snapshots that the rollback destroys and
-# asks to confirm. Nothing changes until then: any other answer and Ctrl-C export the pool and
-# return to the shell. It then rolls back, and runs update-esps of the hd-bootloader of the
+# It imports the pool without mounting it, which asks for the passphrase, and checks that every ESP
+# can be mounted, so that the rollback leaves none stale. It lists the snapshots of rpool/hyprdebian
+# and asks which one, names the newer snapshots that the rollback destroys and asks to confirm.
+# Nothing changes until then: an ESP that cannot be mounted, any other answer and Ctrl-C export the
+# pool and return to the shell. It then rolls back, and runs update-esps of the hd-bootloader of the
 # rolled-back root in a chroot of it, so that the ESPs have its kernels, settings and theme. When
 # all went well, it exports the pool and reboots; when not, it says what failed and returns to the
 # shell. Only rpool/hyprdebian is rolled back; /home and the other datasets are left alone.
@@ -41,8 +42,8 @@ mount_at() {
     mounted="$mount_dir $mounted"
 }
 
-# Unmounts everything and exports the pool. What fails is left as it is.
-release() {
+# Unmounts everything. What fails is left as it is.
+unmount_all() {
     result=0
     for dir in $mounted; do
         if ! umount "$dir"; then
@@ -51,6 +52,15 @@ release() {
         fi
     done
     mounted=
+    return $result
+}
+
+# Unmounts everything and exports the pool. What fails is left as it is.
+release() {
+    result=0
+    if ! unmount_all; then
+        result=1
+    fi
     if [ "$imported" = y ]; then
         # udev may still be looking at the devices of the pool.
         udevadm settle
@@ -75,10 +85,10 @@ stop() {
     exit 1
 }
 
-# Writes the ESPs from the rolled-back root. update-esps expects them to be mounted, which
-# systemd does on a running system; here the mount units of the root tell what to mount.
-write_esps() {
-    if ! mount_at "$ROOT_DIR" mount.zfs -o zfsutil "$DATASET" "$ROOT_DIR"; then
+# Mounts the root and what a chroot of it needs.
+mount_root() {
+    # mount_root <options>
+    if ! mount_at "$ROOT_DIR" mount.zfs -o "$1" "$DATASET" "$ROOT_DIR"; then
         say_error "cannot mount $DATASET"
         return 1
     fi
@@ -88,16 +98,62 @@ write_esps() {
             return 1
         fi
     done
-    for esp in efi efi2; do
-        unit=$ROOT_DIR/etc/systemd/system/boot-$esp.mount
-        if [ ! -f "$unit" ]; then
-            continue
-        fi
-        device=$(sed -n 's/^What=//p' "$unit")
-        # The mount of the root, as it finds an ESP by its UUID.
-        if ! mount_at "$ROOT_DIR/boot/$esp" \
-                chroot "$ROOT_DIR" mount -t vfat -o umask=0077 "$device" "/boot/$esp"; then
-            say_error "cannot mount the EFI system partition $device on /boot/$esp"
+}
+
+# Mounts an ESP in the mounted root. systemd does that on a running system; here the mount unit of
+# the root tells what to mount.
+mount_esp() {
+    # mount_esp <efi|efi2> <options>
+    unit=/etc/systemd/system/boot-$1.mount
+    device=
+    if [ -f "$ROOT_DIR$unit" ]; then
+        device=$(sed -n 's/^What=//p' "$ROOT_DIR$unit")
+    fi
+    if [ -z "$device" ]; then
+        say_error "no EFI system partition for /boot/$1: $unit does not name one"
+        return 1
+    fi
+    # The mount of the root, as it finds an ESP by its UUID.
+    if ! mount_at "$ROOT_DIR/boot/$1" \
+            chroot "$ROOT_DIR" mount -t vfat -o "$2" "$device" "/boot/$1"; then
+        say_error "cannot mount the EFI system partition $device on /boot/$1"
+        return 1
+    fi
+}
+
+# The ESPs of the mounted root: the second one is only there on mirrored drives.
+list_esps() {
+    echo efi
+    if [ -f "$ROOT_DIR/etc/systemd/system/boot-efi2.mount" ]; then
+        echo efi2
+    fi
+}
+
+# Mounts every ESP read-only and unmounts it all again. Names every ESP that cannot be mounted.
+check_esps() {
+    esps_ok=y
+    if mount_root zfsutil,ro; then
+        for esp in $(list_esps); do
+            if ! mount_esp "$esp" ro,umask=0077; then
+                esps_ok=n
+            fi
+        done
+    else
+        esps_ok=n
+    fi
+    if ! unmount_all; then
+        esps_ok=n
+    fi
+    [ "$esps_ok" = y ]
+}
+
+# Writes the ESPs from the rolled-back root. update-esps expects them to be mounted.
+write_esps() {
+    if ! mount_root zfsutil; then
+        return 1
+    fi
+    for esp in $(list_esps); do
+        if ! mount_esp "$esp" umask=0077; then
             return 1
         fi
     done
@@ -139,6 +195,15 @@ if [ "$encryption_root" != "-" ]; then
         stop "cannot load the key of $encryption_root"
     fi
 fi
+
+# --- Check the ESPs ---
+
+# Ctrl-C between a mount and noting it down for the unmount would leave it mounted.
+trap '' INT TERM HUP
+if ! check_esps; then
+    stop "not every EFI system partition can be mounted"
+fi
+trap 'echo; stop' INT TERM HUP
 
 # --- Choose a snapshot ---
 

@@ -174,13 +174,14 @@ hd-rollback
 ```
 
 1. It imports the pool without mounting anything and, when the pool is encrypted, asks for the passphrase.
-2. It lists the snapshots of `rpool/hyprdebian`, newest first, with the time in UTC, and `hd-up, manual` or `hd-up, unattended` for those of `hd-up`, and asks for the number of one.
-3. It names the newer snapshots, which the rollback destroys, and asks to confirm; anything but `y` stops it.
-4. It rolls back with `zfs rollback -r`.
-5. It mounts the rolled-back root and its ESPs, the `What=` of `boot-efi.mount` and `boot-efi2.mount`, and runs `/usr/lib/hd-bootloader/update-esps` in a chroot of it. The ESPs then have the kernels, the settings and the theme of that root.
-6. It unmounts everything, exports the pool and reboots, into the default row of the rolled-back system.
+2. It mounts the root read-only, and then each of its ESPs, the `What=` of `boot-efi.mount` and, when the root has it, `boot-efi2.mount`, also read-only, and unmounts them all again. An ESP that cannot be found or mounted stops it: it names that ESP, so the rollback never leaves one out of date.
+3. It lists the snapshots of `rpool/hyprdebian`, newest first, with the time in UTC, and `hd-up, manual` or `hd-up, unattended` for those of `hd-up`, and asks for the number of one.
+4. It names the newer snapshots, which the rollback destroys, and asks to confirm; anything but `y` stops it.
+5. It rolls back with `zfs rollback -r`.
+6. It mounts the rolled-back root and its ESPs, and runs `/usr/lib/hd-bootloader/update-esps` in a chroot of it. The ESPs then have the kernels, the settings and the theme of that root.
+7. It unmounts everything, exports the pool and reboots, into the default row of the rolled-back system.
 
-Nothing changes before the `y`: an empty or wrong answer and Ctrl-C export the pool and return to the shell. After it, Ctrl-C does nothing. When the ESPs cannot be written, it says why, unmounts everything, exports the pool and returns to the shell without rebooting; the root is rolled back then. Run `hd-rollback` again once the cause is fixed, with the same snapshot, to write the ESPs.
+Nothing changes before the `y`: an ESP that cannot be mounted, an empty or wrong answer and Ctrl-C export the pool and return to the shell. After it, Ctrl-C does nothing. When the ESPs cannot be written, it says why, unmounts everything, exports the pool and returns to the shell without rebooting; the root is rolled back then. Run `hd-rollback` again once the cause is fixed, with the same snapshot, to write the ESPs.
 
 Only `rpool/hyprdebian` is rolled back; `/home` and the other datasets are left alone. The ESPs can only be mounted by a kernel with the support for them built in, see [hd-kernel](hd-kernel.md).
 
@@ -331,7 +332,7 @@ The postinst of the package:
 - enables `hd-zfs-scrub.timer`, `hd-zfs-trim.timer` and `hd-up.timer` on their first installation, by their preset, with the steps debhelper adds for a timer, and keeps the state the admin gave them over upgrades. The prerm stops them on a removal, but leaves a running `hd-up.service` alone, as the removal may be part of its upgrade, and the postrm masks them, so a reinstall keeps their state; a purge forgets it;
 - empties `/etc/motd`, on the first installation like the masks, and diverts `/etc/update-motd.d/10-uname` of base-files to `10-uname.base-files`, which run-parts skips, as the banner already shows the kernel. A removal of the package puts it back. base-files only writes `/etc/motd` when it is missing.
 
-An upgrade from a version before 1.120 also rebuilds the initrds of all kernels, with the trigger `hd-base-initrds`, once dpkg is done, so [hd-rollback](#hd-rollback) is in each; the trigger `update-initramfs` only rebuilds that of the newest kernel.
+An upgrade from a version before 1.121 also rebuilds the initrds of all kernels, with the trigger `hd-base-initrds`, once dpkg is done, so [hd-rollback](#hd-rollback) of this version is in each; the trigger `update-initramfs` only rebuilds that of the newest kernel.
 
 ## Services
 Services are enabled on their installation as on Debian: a package that comes with a service enables it, unless a preset in `/usr/lib/systemd/system-preset` or `/etc/systemd/system-preset` says otherwise, see `man systemd.preset`. To keep a service from being enabled when its package is installed, add `disable <unit>` to a preset file below `/etc/systemd/system-preset`.

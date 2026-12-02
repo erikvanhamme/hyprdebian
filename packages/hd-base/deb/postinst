@@ -127,7 +127,7 @@ MODES_SINCE = "1.88"
 
 # The version of hd-base that last changed hd-rollback or its hook, and the trigger that puts them in
 # the initrds of all kernels.
-INITRDS_SINCE = "1.120"
+INITRDS_SINCE = "1.121"
 INITRDS_TRIGGER = "hd-base-initrds"
 
 # The timers of hd-base.
