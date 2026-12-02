@@ -61,7 +61,7 @@ jobs among them.
 .SH COMMANDS
 .TP
 .BI run\  sequence
-Run the stored job with that sequence number; its timer does that, see
+Run the stored job with that sequence number when its turn has come; its timer does that, see
 .BR JOBS .
 .SH SETTINGS
 The settings are the key
@@ -92,7 +92,7 @@ The default is
 .BR [] :
 without keys the agent sends its reports, but accepts no jobs.
 .B hd-agent run
-reads them again, so a job whose key is taken off the list no longer runs.
+reads them again when the turn of the job has come, so a job whose key is taken off the list no longer runs.
 .PP
 For example:
 .PP
@@ -179,13 +179,29 @@ A reboot loses the transient timers, so every run of
 makes them again, before it sends the report.
 A job whose
 .B not_before
-passed, as while the system was off, runs at once; one whose expiry passed is
+passed, as while the system was off, runs as soon as it is its turn; one whose expiry passed is
 .BR expired ;
 one that was running when the system went down
 .BR failed .
 .PP
+The jobs of a system run one at a time, those that are due in the order of
+their sequence numbers.
 .B hd-agent run
-checks the signature and the expiry again, runs the command and stores the
+waits while another job runs, or while a job with a lower sequence number is
+due.
+It looks every 2 seconds whether its turn has come, so a job starts when the
+one before it ends, whatever its result.
+A job that is not due yet holds up none, and a run that was broken off, also
+while it waited, does not block the next job.
+A job that waits for its turn is still
+.BR scheduled ;
+it is
+.B expired
+when its expiry passes while it waits.
+.PP
+When its turn has come,
+.B hd-agent run
+checks the signature again, runs the command and stores the
 result:
 .B ok
 when it ended with 0,
@@ -225,6 +241,9 @@ The token of the system.
 .TP
 .I /var/lib/hd-agent/jobs/<sequence>.json
 A stored job, with its state.
+.TP
+.I /var/lib/hd-agent/jobs/<sequence>.lock
+Locked while the job runs or waits for its turn.
 .TP
 .I /var/lib/hd-agent/sequence
 The highest sequence number accepted.

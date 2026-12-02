@@ -10,7 +10,8 @@ the key hd-agent of /etc/hyprdebian/config.json, with the token of this system f
 The reply has the jobs for this system. A job is accepted when it is signed by one of the
 manager_keys of the settings, is for this host and has a sequence number above that of the last
 job accepted; it is stored in /var/lib/hd-agent/jobs, and a transient timer of systemd-run runs it
-at its time. Every run makes the timers of the stored jobs again, as a reboot loses them.
+at its time. Every run makes the timers of the stored jobs again, as a reboot loses them. The jobs
+run one at a time, those that are due in the order of their sequence numbers.
 
     hd-agent             collect and send a report, and accept the jobs of the reply
     hd-agent --print     only print the report, without sending it
@@ -70,6 +71,8 @@ HD_AGENT = "/usr/sbin/hd-agent"
 COMMANDS = {"upgrade": ["/usr/bin/hd-up", "--unattended"]}
 # The transient units of a job: hd-agent-job-<sequence>.timer and hd-agent-job-<sequence>.service.
 JOB_UNIT = "hd-agent-job-{}"
+# How often a job that waits for its turn looks whether it has come, in seconds.
+TURN_INTERVAL = 2
 # The states of a stored job. A running job is reported as scheduled: it has not ended yet.
 SCHEDULED = "scheduled"
 RUNNING = "running"
@@ -571,9 +574,9 @@ class Store:
     sequence number it accepted, in <directory>/sequence. An ended job stays until the dashboard
     has its end.
 
-    Hold lock() while reading or changing them. A job that runs also holds its own lock,
-    job_lock(), from before it is running until its result is stored, so a running job whose
-    lock is free was broken off."""
+    Hold lock() while reading or changing them, and while taking a job_lock(). A job that runs or
+    waits for its turn also holds its own lock, job_lock(), until its result is stored, so a
+    running job whose lock is free was broken off."""
 
     def __init__(self, directory=STATE_DIR):
         self.directory = directory
@@ -798,45 +801,92 @@ def take_reply(store, units, reply, manager_keys, host, now):
     return True
 
 
-def run_job(store, sequence, manager_keys):
-    """Runs a stored job, for its timer: checks its signature and expiry again, runs its command
-    and stores the result, ok when the command ends with 0, failed otherwise. A job whose
-    signature no longer verifies failed, one whose expiry has passed is expired. Returns the exit
-    status."""
-    lock = store.job_lock(sequence)
+def ahead(store, units, sequence, now):
+    """The sequence number of the job that a due job waits for, or None when it is its turn, with
+    the lock of the store. That is a job that runs, or else a scheduled one with a lower sequence
+    number that is due and whose service or timer is there: one whose run was broken off has no
+    turn until schedule() starts it again."""
+    for other, entry in store.jobs().items():
+        if other == sequence or entry["state"] not in (SCHEDULED, RUNNING):
+            continue
+
+        lock = store.job_lock(other)
+        held = lock is None
+        if lock is not None:
+            lock.close()
+
+        if entry["state"] == RUNNING:
+            if held:
+                return other
+            continue
+
+        value = entry["signed"]["job"]
+        due = value["not_before"] <= now <= value["expires"]
+        if other < sequence and due and (held or units.active(other)):
+            return other
+
+    return None
+
+
+def run_job(store, units, sequence, read_manager_keys):
+    """Runs a stored job, for its timer: waits for its turn, as the jobs run one at a time, those
+    that are due in the order of their sequence numbers. Then it checks the signature again,
+    against the keys that read_manager_keys() gives at that moment, runs the command and stores
+    the result, ok when the command ends with 0, failed otherwise. A job whose signature no longer
+    verifies failed, one whose expiry has passed, also while it waited, is expired. While it
+    waits, it stays scheduled, so a newer job can cancel it. Returns the exit status."""
+    # With the lock of the store, as ahead() and schedule() take the lock of a job for a moment.
+    with store.lock():
+        lock = store.job_lock(sequence)
     if lock is None:
-        print(f"Error: Job {sequence} is running already.", file=sys.stderr)
+        print(f"Error: Job {sequence} is running or waiting for its turn already.", file=sys.stderr)
         return 1
 
     with lock:
-        with store.lock():
-            entry = store.jobs().get(sequence)
-            if entry is None or entry["state"] != SCHEDULED:
-                state = "not stored" if entry is None else entry["state"]
-                print(f"Error: Job {sequence} is not scheduled, but {state}.", file=sys.stderr)
-                return 1
+        waits_for = None
+        while True:
+            with store.lock():
+                entry = store.jobs().get(sequence)
+                if entry is None or entry["state"] != SCHEDULED:
+                    state = "not stored" if entry is None else entry["state"]
+                    print(f"Error: Job {sequence} is not scheduled, but {state}.", file=sys.stderr)
+                    return 1
 
-            now = int(time.time())
-            try:
-                value = job.verify(entry["signed"], manager_keys)
-            except job.JobError as error:
-                print(f"Error: Job {sequence} failed: {error}.", file=sys.stderr)
-                end(store, entry, "failed", now)
-                return 1
+                value = entry["signed"]["job"]
+                now = int(time.time())
+                if now > value["expires"]:
+                    print(f"Job {sequence} expired before it could run.")
+                    end(store, entry, "expired", now)
+                    return 1
 
-            if now > value["expires"]:
-                print(f"Job {sequence} expired before it could run.")
-                end(store, entry, "expired", now)
-                return 1
+                if now < value["not_before"]:
+                    print(f"Error: Job {sequence} may not run before {show_time(value['not_before'])}.",
+                          file=sys.stderr)
+                    return 1
 
-            if now < value["not_before"]:
-                print(f"Error: Job {sequence} may not run before {show_time(value['not_before'])}.",
-                      file=sys.stderr)
-                return 1
+                other = ahead(store, units, sequence, now)
+                if other is None:
+                    try:
+                        job.verify(entry["signed"], read_manager_keys())
+                    except job.JobError as error:
+                        print(f"Error: Job {sequence} failed: {error}.", file=sys.stderr)
+                        end(store, entry, "failed", now)
+                        return 1
 
-            entry["state"] = RUNNING
-            entry["started"] = now
-            store.save(entry)
+                    entry["state"] = RUNNING
+                    entry["started"] = now
+                    store.save(entry)
+                    break
+
+            if other != waits_for:
+                print(f"Job {sequence} waits for job {other}.", flush=True)
+                waits_for = other
+            time.sleep(TURN_INTERVAL)
+
+            # A removal of the package leaves this process alone. The job stays stored.
+            if not os.path.exists(__file__):
+                print(f"Job {sequence} does not run: hd-agent was removed.", file=sys.stderr)
+                return 1
 
         print(f"Running job {sequence}: {value['command']}.", flush=True)
         try:
@@ -903,7 +953,8 @@ def main():
     store = Store()
 
     if args.command == "run":
-        return run_job(store, args.sequence, settings.get("manager_keys"))
+        return run_job(store, Units(), args.sequence, lambda: read_settings(
+            read_json(CONFIG_FILE), read_json(DEFAULTS_FILE)).get("manager_keys"))
 
     if args.print:
         # Without the lock: as a normal user the jobs cannot be read, and are left out.

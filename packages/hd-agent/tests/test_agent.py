@@ -1,6 +1,6 @@
 # Tests for hd-agent, the agent of the package hd-agent: parsing what the system tools print for
 # the report, the settings, sending a report, and the jobs: accepting and refusing them,
-# cancelling, expiry, running them, and the jobs in the report, also against the hd-dashboard of
+# cancelling, expiry, running them one at a time, and the jobs in the report, also against the hd-dashboard of
 # this repository. The jobs are signed with test keys made in a temporary directory, and the
 # store of the jobs is a temporary directory too; the transient units are faked.
 
@@ -383,7 +383,7 @@ class Jobs(unittest.TestCase):
 
     def run_job(self, sequence, command=("true",), manager_keys=(MANAGER_KEY,)):
         with unittest.mock.patch.dict(agent.COMMANDS, {"upgrade": list(command)}):
-            return agent.run_job(self.store, sequence, list(manager_keys))
+            return agent.run_job(self.store, self.units, sequence, lambda: list(manager_keys))
 
 
 class TestAccepting(Jobs):
@@ -614,6 +614,241 @@ class TestRunning(Jobs):
             self.assertEqual(self.run_job(5), 1)
 
         self.assertEqual(self.states(), {5: "scheduled"})
+
+
+class TestOneAtATime(Jobs):
+    """Jobs of two commands, upgrade and other, as a newer job cancels one with the same command.
+    The runs are threads, each job with a command that logs its start and end."""
+
+    def setUp(self):
+        super().setUp()
+        self.record = os.path.join(self.store.directory, "record")
+        self.gate = os.path.join(self.store.directory, "gate")
+        self.enterContext(unittest.mock.patch.object(agent, "TURN_INTERVAL", 0.02))
+        self.enterContext(unittest.mock.patch.object(job, "COMMANDS", ["upgrade", "other"]))
+        self.commands(upgrade=self.command("upgrade"), other=self.command("other"))
+
+    def commands(self, **commands):
+        self.enterContext(unittest.mock.patch.dict(agent.COMMANDS, commands))
+
+    def command(self, name, gated=False, status=0):
+        """A command that records its start and its end, in between waits for the gate."""
+        wait = f"while [ ! -e {self.gate} ]; do sleep 0.02; done; " if gated else ""
+        return ["sh", "-c", f"echo {name} start >> {self.record}; {wait}"
+                            f"echo {name} end >> {self.record}; exit {status}"]
+
+    def open_gate(self):
+        with open(self.gate, "w"):
+            pass
+
+    def recorded(self):
+        return (agent.read_file(self.record) or "").splitlines()
+
+    def add(self, sequence, command, not_before=NOW - 60, expires=NOW + 3600):
+        """Accepts a job, whose timer is gone as it elapsed."""
+        signed = job.sign_all([{"sequence": sequence, "host": HOST, "command": command,
+                                "not_before": not_before, "expires": expires}], MANAGER)
+        self.take(signed)
+
+    def start(self, sequence, manager_keys=None):
+        """Starts a run in a thread, as its service."""
+        keys = [MANAGER_KEY] if manager_keys is None else manager_keys
+        self.units.running.add(sequence)
+
+        def target():
+            agent.run_job(self.store, self.units, sequence, lambda: list(keys))
+            self.units.running.discard(sequence)
+
+        thread = threading.Thread(target=target, daemon=True)
+        thread.start()
+        return thread
+
+    def wait(self, condition):
+        deadline = time.monotonic() + 20
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, self.log.getvalue())
+            time.sleep(0.01)
+
+    def join(self, *threads):
+        for thread in threads:
+            thread.join(20)
+            self.assertFalse(thread.is_alive(), self.log.getvalue())
+
+    def test_the_next_job_starts_when_the_one_before_it_ends(self):
+        for status, result in ((0, "ok"), (3, "failed")):
+            with self.subTest(result=result):
+                self.commands(upgrade=self.command("upgrade", gated=True, status=status))
+                base = self.store.highest()
+                self.add(base + 1, "upgrade")
+                self.add(base + 2, "other")
+                first = self.start(base + 1)
+                self.wait(lambda: self.recorded() == ["upgrade start"])
+                second = self.start(base + 2)
+                self.wait(lambda: f"Job {base + 2} waits for job {base + 1}." in self.log.getvalue())
+                time.sleep(0.1)
+                self.assertEqual(self.recorded(), ["upgrade start"])
+                self.assertEqual(self.states()[base + 2], "scheduled")
+
+                self.open_gate()
+                self.join(first, second)
+
+                self.assertEqual(self.recorded(), ["upgrade start", "upgrade end", "other start", "other end"])
+                self.assertEqual(self.states(), {base + 1: result, base + 2: "ok"})
+                os.remove(self.gate)
+                os.remove(self.record)
+                for sequence in (base + 1, base + 2):
+                    self.store.remove(sequence)
+
+    def test_the_lower_number_runs_first_also_when_it_starts_later(self):
+        self.add(5, "upgrade")
+        self.add(6, "other")
+        # The timer of job 5 is there, but has not started its service yet.
+        self.units.timers[5] = NOW - 60
+        second = self.start(6)
+        self.wait(lambda: "Job 6 waits for job 5." in self.log.getvalue())
+
+        first = self.start(5)
+        self.units.stop(5)
+        self.join(first, second)
+
+        self.assertEqual(self.recorded(), ["upgrade start", "upgrade end", "other start", "other end"])
+
+    def test_a_running_job_with_a_higher_number_is_waited_for(self):
+        self.commands(other=self.command("other", gated=True))
+        self.add(5, "upgrade")
+        self.add(6, "other")
+        second = self.start(6)
+        self.wait(lambda: self.recorded() == ["other start"])
+        first = self.start(5)
+        self.wait(lambda: "Job 5 waits for job 6." in self.log.getvalue())
+
+        self.open_gate()
+        self.join(first, second)
+
+        self.assertEqual(self.recorded(), ["other start", "other end", "upgrade start", "upgrade end"])
+
+    def test_a_job_that_is_not_due_holds_up_none(self):
+        soon = int(time.time()) + 3600
+        self.add(5, "upgrade", not_before=soon, expires=soon + 3600)
+        self.add(6, "other")
+
+        self.join(self.start(6))
+
+        self.assertEqual(self.states(), {5: "scheduled", 6: "ok"})
+
+    def test_a_job_that_expires_while_it_waits_is_expired(self):
+        self.commands(upgrade=self.command("upgrade", gated=True))
+        self.add(5, "upgrade")
+        self.add(6, "other", expires=NOW + 1800)
+        first = self.start(5)
+        self.wait(lambda: self.recorded() == ["upgrade start"])
+        second = self.start(6)
+        self.wait(lambda: "Job 6 waits for job 5." in self.log.getvalue())
+
+        with unittest.mock.patch.object(agent.time, "time", return_value=NOW + 1801):
+            self.join(second)
+
+        self.assertEqual(self.states(), {5: "running", 6: "expired"})
+        self.open_gate()
+        self.join(first)
+        self.assertEqual(self.recorded(), ["upgrade start", "upgrade end"])
+
+    def test_an_expired_job_holds_up_none(self):
+        # Its timer is still there, and no run has stored yet that it expired.
+        self.add(5, "upgrade", expires=NOW + 60)
+        self.add(6, "other")
+        self.units.timers[5] = NOW - 60
+
+        with unittest.mock.patch.object(agent.time, "time", return_value=NOW + 120):
+            self.join(self.start(6))
+
+        self.assertEqual(self.states()[6], "ok")
+
+    def test_a_run_that_was_broken_off_holds_up_none(self):
+        self.add(5, "upgrade")
+        self.add(6, "other")
+        for state in (agent.RUNNING, agent.SCHEDULED):
+            # A run, or a wait for its turn, whose process is gone.
+            entry = self.store.jobs()[5]
+            entry["state"] = state
+            self.store.save(entry)
+            entry = self.store.jobs()[6]
+            entry["state"] = agent.SCHEDULED
+            self.store.save(entry)
+
+            self.join(self.start(6))
+
+            self.assertEqual(self.states(), {5: state, 6: "ok"})
+
+    def test_a_run_that_is_killed_lets_the_next_job_start(self):
+        self.add(5, "upgrade")
+        self.add(6, "other")
+        # The lock of a real process, which the kernel frees when it is killed.
+        entry = self.store.jobs()[5]
+        entry["state"] = agent.RUNNING
+        self.store.save(entry)
+        script = ("import fcntl, sys, time; f = open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX); "
+                  "print('locked', flush=True); time.sleep(60)")
+        process = subprocess.Popen(
+            [sys.executable, "-c", script, os.path.join(self.store.jobs_dir, "5.lock")], stdout=subprocess.PIPE)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        process.stdout.readline()
+        second = self.start(6)
+        self.wait(lambda: "Job 6 waits for job 5." in self.log.getvalue())
+
+        process.kill()
+        self.join(second)
+
+        self.assertEqual(self.states(), {5: "running", 6: "ok"})
+
+    def test_a_waiting_job_can_be_cancelled(self):
+        self.commands(upgrade=self.command("upgrade", gated=True))
+        self.add(5, "upgrade")
+        self.add(6, "other")
+        first = self.start(5)
+        self.wait(lambda: self.recorded() == ["upgrade start"])
+        second = self.start(6)
+        self.wait(lambda: "Job 6 waits for job 5." in self.log.getvalue())
+
+        self.add(7, "other")
+        self.join(second)
+
+        self.assertEqual(self.states(), {5: "running", 6: "cancelled", 7: "scheduled"})
+        self.open_gate()
+        self.join(first)
+
+    def test_a_key_taken_off_the_list_while_the_job_waits_fails_it(self):
+        keys = [MANAGER_KEY]
+        self.commands(upgrade=self.command("upgrade", gated=True))
+        self.add(5, "upgrade")
+        self.add(6, "other")
+        first = self.start(5)
+        self.wait(lambda: self.recorded() == ["upgrade start"])
+        second = self.start(6, manager_keys=keys)
+        self.wait(lambda: "Job 6 waits for job 5." in self.log.getvalue())
+
+        keys[0] = OTHER_KEY
+        self.open_gate()
+        self.join(first, second)
+
+        self.assertEqual(self.states(), {5: "ok", 6: "failed"})
+        self.assertEqual(self.recorded(), ["upgrade start", "upgrade end"])
+
+    def test_a_waiting_job_does_not_run_once_the_package_is_removed(self):
+        self.commands(upgrade=self.command("upgrade", gated=True))
+        self.add(5, "upgrade")
+        self.add(6, "other")
+        first = self.start(5)
+        self.wait(lambda: self.recorded() == ["upgrade start"])
+
+        with unittest.mock.patch.object(agent, "__file__", os.path.join(self.store.directory, "removed")):
+            self.join(self.start(6))
+
+        self.assertEqual(self.states(), {5: "running", 6: "scheduled"})
+        self.open_gate()
+        self.join(first)
 
 
 class TestReportedJobs(Jobs):

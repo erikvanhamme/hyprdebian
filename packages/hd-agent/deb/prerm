@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # prerm of hd-agent: stops hd-agent.timer, a report that is being sent and the timers of the jobs
-# when the package is removed. A job that is running is left alone.
+# when the package is removed. A job that is running is left alone; one that
+# waits for its turn ends by itself.
 set -euo pipefail
 
 if [[ "${1:-}" != "remove" ]]; then
