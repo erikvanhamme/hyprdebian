@@ -46,6 +46,13 @@
 #                 /usr/sbin/hd-harden         hardens the SSH server, the
 #                                             kernel, the home directories
 #                                             and the firewall
+#                 /usr/lib/hd-base/hd-rollback
+#                                             rolls the root back to a
+#                                             snapshot and writes the ESPs,
+#                                             in the shell of the initrd
+#                 /usr/share/initramfs-tools/hooks/hd-rollback
+#                                             initramfs/hd-rollback, which
+#                                             puts it in every initrd
 #                 /usr/share/hd-base/templates/*
 #                                             the jinja2 templates in
 #                                             templates/, rendered by
@@ -103,7 +110,9 @@
 #               which undoes the diversions and masks the timers on a
 #               removal and unmasks the units on a purge, and deb/triggers,
 #               which has initramfs-tools rebuild the initramfs, so the .link
-#               files name the interfaces from the start of the boot. Add a
+#               files name the interfaces from the start of the boot, and
+#               has the trigger hd-base-initrds, with which the postinst
+#               rebuilds the initrds of all kernels. Add a
 #               package to deb/control, to the man page and to
 #               docs/packages/hd-base.md when every system must have it.
 #               Raise the version in ../../version.json for every change to a
@@ -132,6 +141,9 @@ COMMANDS := hd-up hd-reboot-check hd-reboot hd-poweroff hd-sync-skel hd-config-u
 # The commands for root, installed in /usr/sbin.
 SBIN_COMMANDS := hd-issue hd-link-repo hd-network-render \
 	hd-network-iface hd-network-bridge hd-secboot hd-firmware hd-harden
+# The command of the initrd, and the initramfs-tools hook that puts it there.
+LIB_DIR := /usr/lib/$(DEB_NAME)
+INITRAMFS_HOOK_DIR := /usr/share/initramfs-tools/hooks
 # The jinja2 templates of hd-link-repo and hd-harden.
 TEMPLATE_DIR := /usr/share/$(DEB_NAME)/templates
 TEMPLATES := $(wildcard templates/*.j2)
@@ -144,7 +156,7 @@ PYTHON_LIB_DIR := /usr/lib/python3/dist-packages/hyprdebian
 PYTHON_LIB := $(wildcard lib/hyprdebian/*.py)
 # The man pages, named <page>.<section>. hd-poweroff.1 includes hd-reboot.1.
 MANPAGES := man/hd-base.7 man/hd-up.1 man/hd-reboot-check.1 man/hd-reboot.1 man/hd-poweroff.1 man/hd-sync-skel.1 \
-	man/hd-issue.8 man/hd-link-repo.8 man/hd-firmware.8 man/hd-harden.8 \
+	man/hd-issue.8 man/hd-link-repo.8 man/hd-firmware.8 man/hd-harden.8 man/hd-rollback.8 \
 	man/hd-config.7 man/hd-config-update.1 man/hd-config-remove.1 \
 	man/hd-network.7 man/hd-network-render.8 man/hd-network-iface.8 man/hd-network-bridge.8 \
 	man/hd-secboot.7 man/hd-secboot.8
@@ -161,14 +173,17 @@ $(BUILD):
 
 # The package is built from a staged root in build/deb. dpkg-deb makes all
 # files owned by root.
-$(DEB): $(VERSION_FILE) $(COMMANDS) $(SBIN_COMMANDS) $(TEMPLATES) $(NETWORK_TEMPLATES) \
+$(DEB): $(VERSION_FILE) $(COMMANDS) $(SBIN_COMMANDS) hd-rollback initramfs/hd-rollback $(TEMPLATES) $(NETWORK_TEMPLATES) \
 		lib/hd_network.py $(PYTHON_LIB) $(ETC) $(USR) deb/control deb/postinst deb/prerm deb/postrm deb/triggers \
 		$(MANPAGES) | $(BUILD)
 	rm -rf $(STAGE)
 	install -d $(STAGE)/DEBIAN $(STAGE)/usr/bin $(STAGE)/usr/sbin $(STAGE)$(TEMPLATE_DIR) \
-		$(STAGE)$(NETWORK_TEMPLATE_DIR) $(STAGE)$(NETWORK_LIB_DIR) $(STAGE)$(PYTHON_LIB_DIR)
+		$(STAGE)$(NETWORK_TEMPLATE_DIR) $(STAGE)$(NETWORK_LIB_DIR) $(STAGE)$(PYTHON_LIB_DIR) \
+		$(STAGE)$(LIB_DIR) $(STAGE)$(INITRAMFS_HOOK_DIR)
 	install -m 0755 $(COMMANDS) $(STAGE)/usr/bin/
 	install -m 0755 $(SBIN_COMMANDS) $(STAGE)/usr/sbin/
+	install -m 0755 hd-rollback $(STAGE)$(LIB_DIR)/
+	install -m 0755 initramfs/hd-rollback $(STAGE)$(INITRAMFS_HOOK_DIR)/
 	install -m 0644 $(TEMPLATES) $(STAGE)$(TEMPLATE_DIR)/
 	install -m 0644 $(NETWORK_TEMPLATES) $(STAGE)$(NETWORK_TEMPLATE_DIR)/
 	install -m 0644 lib/hd_network.py $(STAGE)$(NETWORK_LIB_DIR)/

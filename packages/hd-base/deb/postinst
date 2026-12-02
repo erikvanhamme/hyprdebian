@@ -61,6 +61,12 @@ change as it is on an upgrade, mode and all, so a system upgraded to 1.85 or lat
 keeps those modes. An upgrade from a version before MODES_SINCE, the first whose postinst fixes
 them, takes the write permission of the group and of others off the conffiles of hd-base.
 
+The trigger update-initramfs of initramfs-tools rebuilds only the initrd of the newest kernel, but
+hd-rollback has to be in the initrd of every kernel, for the recovery row of each. An upgrade from
+a version before INITRDS_SINCE activates the trigger hd-base-initrds of hd-base itself, which
+rebuilds the initrds of all kernels once dpkg is done with the packages. A first installation does
+not need it: the kernels come after it or get their initrd from the other trigger.
+
 The Secure Boot keys in /etc/hyprdebian/secboot are generated with hd-secboot --generate when
 they are not there yet. Existing keys are never replaced, so an upgrade or a reinstall keeps keys
 that may already be enrolled in the firmware.
@@ -118,6 +124,11 @@ DPKG_INFO = "/var/lib/dpkg/info"
 
 # The first version of hd-base whose postinst takes the group write permission off its conffiles.
 MODES_SINCE = "1.88"
+
+# The version of hd-base that last changed hd-rollback or its hook, and the trigger that puts them in
+# the initrds of all kernels.
+INITRDS_SINCE = "1.120"
+INITRDS_TRIGGER = "hd-base-initrds"
 
 # The timers of hd-base.
 TIMERS = ["hd-zfs-scrub.timer", "hd-zfs-trim.timer", "hd-up.timer"]
@@ -272,6 +283,12 @@ def enable_timers():
 
 
 def main():
+    # The triggers of hd-base that were activated are in the second argument, separated by spaces.
+    if len(sys.argv) > 2 and sys.argv[1] == "triggered":
+        if INITRDS_TRIGGER in sys.argv[2].split():
+            subprocess.run(["update-initramfs", "-u", "-k", "all"], check=True)
+        return
+
     # configure is the only action that installs the package; the abort-* actions undo a
     # failed upgrade or removal.
     if len(sys.argv) < 2 or sys.argv[1] != "configure":
@@ -303,6 +320,9 @@ def main():
     subprocess.run(["/usr/sbin/hd-issue"], check=True)
     subprocess.run(["/usr/sbin/hd-secboot", "--generate"], check=True)
     enable_timers()
+    if previous != "" and older_than(previous, INITRDS_SINCE):
+        subprocess.run(["dpkg-trigger", "--no-await", INITRDS_TRIGGER], check=True)
+        print("The initrds of all kernels are rebuilt once dpkg is done.")
 
 
 if __name__ == "__main__":

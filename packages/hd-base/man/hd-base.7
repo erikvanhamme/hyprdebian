@@ -50,6 +50,8 @@ It installs
 .BR hd-up (1),
 which upgrades the system after a ZFS snapshot, by hand and every week with
 .BR hd-up.timer ,
+.BR hd-rollback (8),
+which undoes an upgrade from the recovery rows of the boot menu,
 .BR hd-reboot-check (1),
 which tells whether a reboot is needed, as after a new kernel,
 .BR hd-reboot (1)
@@ -535,6 +537,12 @@ The monthly scrub and trim of the ZFS pools, with their services.
 .I /usr/lib/systemd/system/hd\-up.service
 The weekly unattended upgrade.
 .TP
+.I /usr/lib/hd\-base/hd\-rollback
+.TQ
+.I /usr/share/initramfs\-tools/hooks/hd\-rollback
+The command that undoes an upgrade, and the hook that puts it in every
+initrd.
+.TP
 .I /etc/update\-motd.d/00\-hyprdebian
 The banner after a login, a conffile.
 .TP
@@ -573,6 +581,7 @@ keys, which hd\-agent, hd\-dashboard and hd\-manager import as
 .BR hd-link-repo (8),
 .BR hd-firmware (8),
 .BR hd-harden (8),
+.BR hd-rollback (8),
 .BR hd-config (7),
 .BR hd-network (7),
 .BR hd-secboot (7),

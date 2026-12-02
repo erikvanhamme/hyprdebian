@@ -36,6 +36,7 @@ Description: HyprDebian base system
  .
  It also installs hd-firmware, which finds and installs the firmware packages
  that the hardware needs, hd-up, which upgrades the system after a ZFS snapshot,
+ hd-rollback, which undoes an upgrade from the recovery rows of the boot menu,
  hd-reboot and hd-poweroff, which work on a desktop and without one,
  and the files that new users get in their home directory: aliases for eza,
  fzf, yazi and ffmpeg, and a nano config, with hd-sync-skel,

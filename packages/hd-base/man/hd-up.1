@@ -10,7 +10,7 @@ upgrades the system with
 .BR apt (8),
 after a snapshot of the root dataset, so an upgrade that went wrong can be
 undone with
-.BR "zfs rollback" .
+.BR hd-rollback (8).
 .IP 1. 4
 It updates the package lists.
 .IP 2. 4
@@ -137,15 +137,18 @@ cancelled, 1 when an unattended upgrade was not started or another
 .B hd-up
 is running, otherwise the exit status of the command that failed.
 .SH EXAMPLES
-Undo the last upgrade, after a reboot into a system that still works, or
-from a live system:
+Undo the last upgrade: reboot, choose a
+.B (recovery)
+row in the boot menu, and in the shell that it starts run
 .PP
 .RS
 .nf
-zfs list \-t snapshot rpool/hyprdebian
-zfs rollback rpool/hyprdebian@hd\-up\-2026\-10\-17_143000
+hd\-rollback
 .fi
 .RE
+.PP
+and choose the snapshot of the upgrade, see
+.BR hd-rollback (8).
 .SH FILES
 .TP
 .I /usr/lib/systemd/system/hd\-up.timer
@@ -161,7 +164,7 @@ from running.
 .BR hd-base (7),
 .BR hd-config-update (1),
 .BR hd-reboot-check (1),
-.BR apt (8),
-.BR zfs-rollback (8)
+.BR hd-rollback (8),
+.BR apt (8)
 .SH AUTHOR
 Erik Van Hamme <erik.vanhamme@gmail.com>

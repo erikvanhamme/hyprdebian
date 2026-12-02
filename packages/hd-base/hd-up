@@ -11,10 +11,10 @@ every Tuesday at 04:30.
                         that removes packages to a run by hand
 
 Run it as the user, who must be allowed to use sudo, or as root; as the user it runs itself again
-with sudo. The snapshot lets an upgrade that went wrong be undone with zfs rollback. After an
-upgrade that succeeded, hd-reboot-check writes /run/reboot-required when the new kernel or ZFS
-module needs a reboot, and hd-up says why; it never reboots. Only the newest hd-up snapshots are
-kept: as many as the value of keep
+with sudo. The snapshot lets an upgrade that went wrong be undone with hd-rollback in the shell of a
+recovery row of the boot menu. After an upgrade that succeeded, hd-reboot-check writes
+/run/reboot-required when the new kernel or ZFS module needs a reboot, and hd-up says why; it never
+reboots. Only the newest hd-up snapshots are kept: as many as the value of keep
 under the key hd-up in /etc/hyprdebian/config.json, KEEP_DEFAULT without it. The snapshot has the
 property org.hyprdebian:hd-up, manual or unattended, after the way hd-up ran.
 """
@@ -230,7 +230,8 @@ def upgrade(unattended):
     print("\n--- 5. Executing Upgrade ---")
     status = run(apt, *options, "full-upgrade", "-y", check=False).returncode
     if status != 0:
-        print(f"Error: The upgrade failed. Undo it with: zfs rollback {snapshot}",
+        print("Error: The upgrade failed. Undo it with hd-rollback, in the shell of a recovery row "
+              f"of the boot menu, to the snapshot {snapshot.partition('@')[2]}; see man hd-rollback.",
               file=sys.stderr)
         return status
 

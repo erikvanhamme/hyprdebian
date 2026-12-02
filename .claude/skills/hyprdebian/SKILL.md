@@ -53,6 +53,7 @@ R is read-only, U user-level, O owner-only. The man page of each command has its
 | Command | What it does | Tier |
 | --- | --- | --- |
 | `hd-up` | Upgrades the system after a ZFS snapshot. | O |
+| `hd-rollback` | Rolls the root back to a snapshot and writes the ESPs; only in the shell of a recovery row of the boot menu. | O |
 | `hd-reboot-check` | Prints why a reboot is needed. | R; `--write` O |
 | `hd-reboot`, `hd-poweroff` | Reboot or power off. | O |
 | `hd-config-update`, `hd-config-remove` | Set or remove a key of the configuration (`man hd-config`). | U for the user; O with sudo |

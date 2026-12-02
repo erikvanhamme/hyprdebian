@@ -1,7 +1,7 @@
 ## Introduction
 The package `hd-base` depends on the packages that every hyprdebian system has, so that they are installed with it and stay installed. Besides the settings below, a package it pulls in is set up the way that package does it.
 
-It installs `hd-up`, which upgrades the system after a ZFS snapshot, by hand and every week, `hd-reboot-check`, which tells whether a reboot is needed, as after a new kernel, `hd-reboot` and `hd-poweroff`, which reboot and power off the system on a desktop and without one, `hd-issue`, which writes the login banner, `hd-link-repo`, which switches the HyprDebian repository and suite of apt, `hd-firmware`, which finds and installs the firmware packages that the hardware needs, `hd-harden`, which hardens the SSH server, the kernel, the home directories and the firewall, the files that new users get in their home directory, from `/etc/skel`, with `hd-sync-skel`, which brings them into an existing home directory, and a few settings of the system. The files of the package are in `etc/` and `usr/` in this repository, at the path they are installed to; those in `etc/` are conffiles.
+It installs `hd-up`, which upgrades the system after a ZFS snapshot, by hand and every week, `hd-rollback`, which undoes an upgrade from the recovery rows of the boot menu, `hd-reboot-check`, which tells whether a reboot is needed, as after a new kernel, `hd-reboot` and `hd-poweroff`, which reboot and power off the system on a desktop and without one, `hd-issue`, which writes the login banner, `hd-link-repo`, which switches the HyprDebian repository and suite of apt, `hd-firmware`, which finds and installs the firmware packages that the hardware needs, `hd-harden`, which hardens the SSH server, the kernel, the home directories and the firewall, the files that new users get in their home directory, from `/etc/skel`, with `hd-sync-skel`, which brings them into an existing home directory, and a few settings of the system. The files of the package are in `etc/` and `usr/` in this repository, at the path they are installed to; those in `etc/` are conffiles.
 
 It also holds the parts that every hyprdebian system shares, each with a page of its own:
 - [hd-config](hd-config.md): the hyprdebian configuration in `/etc/hyprdebian/config.json`, where hyprdebian packages keep their settings, and that of each user in `~/.config/hyprdebian/config.json`, with `hd-config-update` and `hd-config-remove`;
@@ -12,7 +12,7 @@ These were the packages `hd-config`, `hd-network` and `hd-secboot` before. `hd-b
 
 When a package becomes part of every hyprdebian system, it is added to the `Depends` of `hd-base`, to its man page and to this page.
 
-The package comes with man pages: `man hd-base` describes the package, `man hd-up`, `man hd-reboot-check`, `man hd-reboot` (also `man hd-poweroff`), `man hd-sync-skel`, `man hd-issue`, `man hd-link-repo`, `man hd-firmware` and `man hd-harden` the commands. The man pages of the shared parts are listed on their pages.
+The package comes with man pages: `man hd-base` describes the package, `man hd-up`, `man hd-reboot-check`, `man hd-reboot` (also `man hd-poweroff`), `man hd-sync-skel`, `man hd-issue`, `man hd-link-repo`, `man hd-firmware`, `man hd-harden` and `man hd-rollback` the commands. The man pages of the shared parts are listed on their pages.
 
 ## Building the package
 The package is built from `packages/hd-base` in this repository:
@@ -39,6 +39,8 @@ packages/hd-base/hd-issue
 packages/hd-base/hd-link-repo
 packages/hd-base/hd-firmware
 packages/hd-base/hd-harden
+packages/hd-base/hd-rollback
+packages/hd-base/initramfs/hd-rollback
 packages/hd-base/templates/hyprdebian.sources.j2
 packages/hd-base/templates/hd-harden-sshd.conf.j2
 packages/hd-base/templates/hd-harden-sysctl.conf.j2
@@ -71,6 +73,7 @@ packages/hd-base/deb/triggers
 packages/hd-base/deb/control
 packages/hd-base/man/hd-base.7
 packages/hd-base/man/hd-up.1
+packages/hd-base/man/hd-rollback.8
 packages/hd-base/man/hd-reboot-check.1
 packages/hd-base/man/hd-reboot.1
 packages/hd-base/man/hd-poweroff.1
@@ -82,12 +85,13 @@ packages/hd-base/tests/test_firmware.py
 packages/hd-base/tests/test_issue.py
 packages/hd-base/tests/test_reboot_check.py
 packages/hd-base/tests/test_up.py
+packages/hd-base/tests/test_rollback.py
 packages/hd-base/tests/test_job.py
 ```
 
 The files of the shared parts are listed on their pages: [hd-config](hd-config.md#building-the-package), [hd-network](hd-network.md#building-the-package) and [hd-secboot](hd-secboot.md#building-the-package).
 
-`make test` runs the tests in `packages/hd-base/tests`, see [Firmware](#firmware), [hd-up](#hd-up), [hd-reboot-check](#hd-reboot-check), [hd-issue](#hd-issue), [hd-harden](#hd-harden), [Jobs](#jobs) and [hd-secboot](hd-secboot.md#tests).
+`make test` runs the tests in `packages/hd-base/tests`, see [Firmware](#firmware), [hd-up](#hd-up), [hd-rollback](#hd-rollback), [hd-reboot-check](#hd-reboot-check), [hd-issue](#hd-issue), [hd-harden](#hd-harden), [Jobs](#jobs) and [hd-secboot](hd-secboot.md#tests).
 
 ## Packages
 The installer starts from the minimal base of Debian, the `minbase` variant of debootstrap, so these are all the packages besides the required ones of Debian.
@@ -135,7 +139,7 @@ The tests in `packages/hd-base/tests/test_firmware.py` cover the parts that read
 hd-up [--unattended]
 ```
 
-`hd-up` upgrades the system with apt, after a snapshot of the root dataset, so an upgrade that went wrong can be undone with `zfs rollback`:
+`hd-up` upgrades the system with apt, after a snapshot of the root dataset, so an upgrade that went wrong can be undone with [hd-rollback](#hd-rollback):
 1. It updates the package lists.
 2. It shows the packages that can be upgraded and those that the upgrade removes, and stops when there are none.
 3. It asks whether to go on; anything but `y` stops it.
@@ -145,11 +149,7 @@ hd-up [--unattended]
 7. After an upgrade that succeeded, it destroys the oldest `hd-up-` snapshots, so only the newest 8 are kept. Other snapshots, such as `@install`, are left alone.
 8. It runs `hd-reboot-check --write`, which writes `/run/reboot-required` when the new kernel or ZFS module needs a reboot, and says why; also when everything was current.
 
-Run it as a user who may use sudo, or as root; as a user it runs itself again with sudo. Only one `hd-up` runs at a time. To undo an upgrade:
-```
-zfs list -t snapshot rpool/hyprdebian
-sudo zfs rollback rpool/hyprdebian@hd-up-2026-10-17_143000
-```
+Run it as a user who may use sudo, or as root; as a user it runs itself again with sudo. Only one `hd-up` runs at a time. To undo an upgrade, reboot into a recovery row of the boot menu and run `hd-rollback`, see [below](#hd-rollback).
 
 To keep another number of snapshots, set `keep` under the key `hd-up` of `/etc/hyprdebian/config.json`:
 ```
@@ -166,6 +166,29 @@ sudo systemctl edit hd-up.timer
 ```
 
 The tests in `packages/hd-base/tests/test_up.py` cover the parts that read the simulation of `apt-get`, the setting `keep` and the list of snapshots.
+
+## hd-rollback
+`hd-rollback` undoes an upgrade: it rolls the root, `rpool/hyprdebian`, back to a snapshot and writes the EFI system partitions (ESPs) to match it. It is a command of the initrd, not of the running system. Reboot, choose a `(recovery)` row of the boot menu, and in the BusyBox shell that it starts run:
+```
+hd-rollback
+```
+
+1. It imports the pool without mounting anything and, when the pool is encrypted, asks for the passphrase.
+2. It lists the snapshots of `rpool/hyprdebian`, newest first, with the time in UTC, and `hd-up, manual` or `hd-up, unattended` for those of `hd-up`, and asks for the number of one.
+3. It names the newer snapshots, which the rollback destroys, and asks to confirm; anything but `y` stops it.
+4. It rolls back with `zfs rollback -r`.
+5. It mounts the rolled-back root and its ESPs, the `What=` of `boot-efi.mount` and `boot-efi2.mount`, and runs `/usr/lib/hd-bootloader/update-esps` in a chroot of it. The ESPs then have the kernels, the settings and the theme of that root.
+6. It unmounts everything, exports the pool and reboots, into the default row of the rolled-back system.
+
+Nothing changes before the `y`: an empty or wrong answer and Ctrl-C export the pool and return to the shell. After it, Ctrl-C does nothing. When the ESPs cannot be written, it says why, unmounts everything, exports the pool and returns to the shell without rebooting; the root is rolled back then. Run `hd-rollback` again once the cause is fixed, with the same snapshot, to write the ESPs.
+
+Only `rpool/hyprdebian` is rolled back; `/home` and the other datasets are left alone. The ESPs can only be mounted by a kernel with the support for them built in, see [hd-kernel](hd-kernel.md).
+
+A plain `zfs rollback` leaves the ESPs as they are: their default row can then boot a kernel whose modules the rollback removed.
+
+The initramfs-tools hook of the package puts `hd-rollback` in every initrd. An upgrade of hd-base that changes it rebuilds the initrds of all kernels, which also writes the ESPs.
+
+The tests in `packages/hd-base/tests/test_rollback.py` run it with stubs of the commands that it calls, and check which of them it runs, in which order, and what it shows.
 
 ## hd-reboot-check
 ```
@@ -308,6 +331,8 @@ The postinst of the package:
 - enables `hd-zfs-scrub.timer`, `hd-zfs-trim.timer` and `hd-up.timer` on their first installation, by their preset, with the steps debhelper adds for a timer, and keeps the state the admin gave them over upgrades. The prerm stops them on a removal, but leaves a running `hd-up.service` alone, as the removal may be part of its upgrade, and the postrm masks them, so a reinstall keeps their state; a purge forgets it;
 - empties `/etc/motd`, on the first installation like the masks, and diverts `/etc/update-motd.d/10-uname` of base-files to `10-uname.base-files`, which run-parts skips, as the banner already shows the kernel. A removal of the package puts it back. base-files only writes `/etc/motd` when it is missing.
 
+An upgrade from a version before 1.120 also rebuilds the initrds of all kernels, with the trigger `hd-base-initrds`, once dpkg is done, so [hd-rollback](#hd-rollback) is in each; the trigger `update-initramfs` only rebuilds that of the newest kernel.
+
 ## Services
 Services are enabled on their installation as on Debian: a package that comes with a service enables it, unless a preset in `/usr/lib/systemd/system-preset` or `/etc/systemd/system-preset` says otherwise, see `man systemd.preset`. To keep a service from being enabled when its package is installed, add `disable <unit>` to a preset file below `/etc/systemd/system-preset`.
 
@@ -322,6 +347,7 @@ Services are enabled on their installation as on Debian: a package that comes wi
 | `/usr/sbin/hd-link-repo` | Switches the HyprDebian repository and suite of apt. |
 | `/usr/sbin/hd-firmware` | Finds and installs the firmware packages that the hardware needs. |
 | `/usr/sbin/hd-harden` | Hardens the SSH server, the kernel, the home directories and the firewall. |
+| `/usr/lib/hd-base/hd-rollback`, `/usr/share/initramfs-tools/hooks/hd-rollback` | Undoes an upgrade, see [hd-rollback](#hd-rollback), and the hook that puts it in every initrd. |
 | `/usr/share/hd-base/templates/hyprdebian.sources.j2` | The template of the apt source of `hd-link-repo`. |
 | `/usr/share/hd-base/templates/hd-harden-sshd.conf.j2`, `hd-harden-sysctl.conf.j2`, `hd-harden-modprobe.conf.j2` | The templates of `/etc/ssh/sshd_config.d/10-hd-harden.conf`, `/etc/sysctl.d/90-hd-harden.conf` and `/etc/modprobe.d/hd-harden.conf`, which `hd-harden` writes. |
 | `/etc/hyprdebian/version.json` | The version of HyprDebian, `version.json` of the root of this repository, which is also the version of hd-base. The banners show it. A conffile. |
@@ -343,7 +369,7 @@ Services are enabled on their installation as on Debian: a package that comes wi
 | `/usr/bin/hd-config-*`, `/etc/hyprdebian/config.json` | The hyprdebian configuration, see [hd-config](hd-config.md#files). |
 | `/usr/sbin/hd-network-*`, `/usr/lib/hd-network`, `/usr/share/hd-network`, `/usr/lib/systemd/network/*.link` | The network configuration, see [hd-network](hd-network.md#files). |
 | `/usr/sbin/hd-secboot`, `/etc/hyprdebian/secboot` | The Secure Boot keys, see [hd-secboot](hd-secboot.md#files). |
-| `/usr/share/man/man7/hd-base.7.gz`, `/usr/share/man/man1/hd-up.1.gz`, `/usr/share/man/man1/hd-reboot-check.1.gz`, `/usr/share/man/man1/hd-reboot.1.gz`, `/usr/share/man/man1/hd-poweroff.1.gz`, `/usr/share/man/man1/hd-sync-skel.1.gz`, `/usr/share/man/man8/hd-issue.8.gz`, `/usr/share/man/man8/hd-link-repo.8.gz`, `/usr/share/man/man8/hd-firmware.8.gz`, `/usr/share/man/man8/hd-harden.8.gz` | The man pages. |
+| `/usr/share/man/man7/hd-base.7.gz`, `/usr/share/man/man1/hd-up.1.gz`, `/usr/share/man/man1/hd-reboot-check.1.gz`, `/usr/share/man/man1/hd-reboot.1.gz`, `/usr/share/man/man1/hd-poweroff.1.gz`, `/usr/share/man/man1/hd-sync-skel.1.gz`, `/usr/share/man/man8/hd-issue.8.gz`, `/usr/share/man/man8/hd-link-repo.8.gz`, `/usr/share/man/man8/hd-firmware.8.gz`, `/usr/share/man/man8/hd-harden.8.gz`, `/usr/share/man/man8/hd-rollback.8.gz` | The man pages. |
 
 ## Jobs
 `hd-base` installs the Python package `hyprdebian` in `/usr/lib/python3/dist-packages/hyprdebian`, with the code that other hd-* packages share. Its module `hyprdebian.job` holds the format of the jobs of the estate and their signatures, see [ADR 0001](../adr/0001-jobs-signed-by-manager.md); `hd-agent`, `hd-dashboard` and `hd-manager` import it and depend on `hd-base` 1.91 or later, `hd-manager` on 1.93, which brings `sign_all`. A job is one command for one host, to run once, not before `not_before` and not after `expires`:

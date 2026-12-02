@@ -1,0 +1,217 @@
+#!/bin/sh
+# Rolls the root back to a snapshot and writes the EFI system partitions (ESPs) to match it.
+#
+# The package hd-base installs this as /usr/lib/hd-base/hd-rollback, and its initramfs-tools hook
+# puts it in every initrd as /usr/sbin/hd-rollback. It runs there only, in the BusyBox shell of the
+# "recovery" rows of the boot menu, before the root is mounted. It is written for the sh of BusyBox,
+# as the initrd has no Python.
+#
+# It imports the pool without mounting it, which asks for the passphrase, lists the snapshots of
+# rpool/hyprdebian and asks which one, names the newer snapshots that the rollback destroys and
+# asks to confirm. Nothing changes until then: any other answer and Ctrl-C export the pool and
+# return to the shell. It then rolls back, and runs update-esps of the hd-bootloader of the
+# rolled-back root in a chroot of it, so that the ESPs have its kernels, settings and theme. When
+# all went well, it exports the pool and reboots; when not, it says what failed and returns to the
+# shell. Only rpool/hyprdebian is rolled back; /home and the other datasets are left alone.
+
+DATASET=rpool/hyprdebian
+POOL=${DATASET%%/*}
+PROPERTY=org.hyprdebian:hd-up
+UPDATE_ESPS=/usr/lib/hd-bootloader/update-esps
+# Where the initrd mounts the root; init exports it.
+ROOT_DIR=${rootmnt:-/root}
+TAB=$(printf '\t')
+
+# What is mounted below ROOT_DIR, the last one first.
+mounted=
+imported=n
+
+say_error() {
+    echo "hd-rollback: $*" >&2
+}
+
+mount_at() {
+    # mount_at <directory> <command>...: runs the command, which mounts something on the directory,
+    # and remembers the directory for release.
+    mount_dir=$1
+    shift
+    if ! "$@"; then
+        return 1
+    fi
+    mounted="$mount_dir $mounted"
+}
+
+# Unmounts everything and exports the pool. What fails is left as it is.
+release() {
+    result=0
+    for dir in $mounted; do
+        if ! umount "$dir"; then
+            say_error "cannot unmount $dir"
+            result=1
+        fi
+    done
+    mounted=
+    if [ "$imported" = y ]; then
+        # udev may still be looking at the devices of the pool.
+        udevadm settle
+        if zpool export "$POOL"; then
+            imported=n
+        else
+            say_error "cannot export the pool $POOL"
+            result=1
+        fi
+    fi
+    return $result
+}
+
+# Stops before the rollback.
+stop() {
+    trap '' INT TERM HUP
+    if [ $# -gt 0 ]; then
+        say_error "$*"
+    fi
+    release
+    echo "Nothing was rolled back."
+    exit 1
+}
+
+# Writes the ESPs from the rolled-back root. update-esps expects them to be mounted, which
+# systemd does on a running system; here the mount units of the root tell what to mount.
+write_esps() {
+    if ! mount_at "$ROOT_DIR" mount.zfs -o zfsutil "$DATASET" "$ROOT_DIR"; then
+        say_error "cannot mount $DATASET"
+        return 1
+    fi
+    for dir in dev proc sys run; do
+        if ! mount_at "$ROOT_DIR/$dir" mount -o bind "/$dir" "$ROOT_DIR/$dir"; then
+            say_error "cannot mount /$dir in the root"
+            return 1
+        fi
+    done
+    for esp in efi efi2; do
+        unit=$ROOT_DIR/etc/systemd/system/boot-$esp.mount
+        if [ ! -f "$unit" ]; then
+            continue
+        fi
+        device=$(sed -n 's/^What=//p' "$unit")
+        # The mount of the root, as it finds an ESP by its UUID.
+        if ! mount_at "$ROOT_DIR/boot/$esp" \
+                chroot "$ROOT_DIR" mount -t vfat -o umask=0077 "$device" "/boot/$esp"; then
+            say_error "cannot mount the EFI system partition $device on /boot/$esp"
+            return 1
+        fi
+    done
+    if ! chroot "$ROOT_DIR" "$UPDATE_ESPS"; then
+        say_error "$UPDATE_ESPS failed"
+        return 1
+    fi
+}
+
+if [ $# -gt 0 ]; then
+    echo "Usage: hd-rollback"
+    echo "Roll $DATASET back to a snapshot and write the EFI system partitions to match it."
+    case $1 in
+        -h | --help) exit 0 ;;
+    esac
+    exit 2
+fi
+
+# --- Import the pool ---
+
+trap 'echo; stop' INT TERM HUP
+
+# The drives may still be coming up.
+udevadm settle
+modprobe zfs
+# Set before the import: Ctrl-C can come right after it. A pool that was imported already is not
+# ours to export.
+if zpool list -H -o name "$POOL" > /dev/null 2>&1; then
+    stop "the pool $POOL is already imported; export it first: zpool export $POOL"
+fi
+imported=y
+if ! zpool import -N "$POOL"; then
+    imported=n
+    stop "cannot import the pool $POOL"
+fi
+encryption_root=$(zfs get -H -o value encryptionroot "$DATASET") || stop "cannot read $DATASET"
+if [ "$encryption_root" != "-" ]; then
+    if ! zfs load-key "$encryption_root"; then
+        stop "cannot load the key of $encryption_root"
+    fi
+fi
+
+# --- Choose a snapshot ---
+
+# By the transaction that made them, the order that zfs rollback goes by.
+snapshots=$(zfs list -H -p -t snapshot -d 1 -o "name,creation,$PROPERTY" -S createtxg "$DATASET") ||
+    stop "cannot list the snapshots of $DATASET"
+if [ -z "$snapshots" ]; then
+    stop "$DATASET has no snapshots"
+fi
+
+echo
+echo "The snapshots of $DATASET, newest first, with the time in UTC:"
+count=0
+while IFS=$TAB read -r name creation made_by; do
+    count=$((count + 1))
+    case $made_by in
+        manual | unattended) made_by="hd-up, $made_by" ;;
+        *) made_by= ;;
+    esac
+    printf '%4d  %s  %s%s\n' "$count" "$(date -u -d "@$creation" '+%Y-%m-%d %H:%M')" \
+        "${name#*@}" "${made_by:+  ($made_by)}"
+done <<END
+$snapshots
+END
+
+echo
+printf 'Roll back to which number (Enter to quit)? '
+choice=
+read -r choice
+case $choice in
+    '') stop ;;
+    *[!0-9]* | 0* | ?????*) stop "no snapshot $choice" ;;
+esac
+if [ "$choice" -gt "$count" ]; then
+    stop "no snapshot $choice"
+fi
+snapshot=$(printf '%s\n' "$snapshots" | sed -n "${choice}p" | cut -f 1)
+
+echo
+echo "$DATASET goes back to $snapshot."
+echo "Everything written to it after that snapshot is lost; /home is left alone."
+if [ "$choice" -gt 1 ]; then
+    echo "These newer snapshots are destroyed:"
+    printf '%s\n' "$snapshots" | sed "$choice,\$d" | cut -f 1 | sed 's/^/  /'
+fi
+printf 'Roll back (y/N)? '
+answer=
+read -r answer
+if [ "$answer" != y ]; then
+    stop
+fi
+
+# --- Roll back and write the ESPs ---
+
+# From here on, stopping halfway would leave the ESPs out of step with the root.
+trap '' INT TERM HUP
+
+if ! zfs rollback -r "$snapshot"; then
+    say_error "the rollback to $snapshot failed"
+    release
+    exit 1
+fi
+echo "Rolled back to $snapshot. Writing the EFI system partitions."
+
+if ! write_esps; then
+    release
+    say_error "the root is rolled back, but the EFI system partitions were not all written"
+    exit 1
+fi
+if ! release; then
+    say_error "the root is rolled back and the EFI system partitions are written, but it was not" \
+        "all unmounted; not rebooting"
+    exit 1
+fi
+echo "Done. Rebooting."
+reboot -f
