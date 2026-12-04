@@ -1,4 +1,4 @@
-.TH HD-AGENT 8 "November 2026" "hd-agent" "HyprDebian"
+.TH HD-AGENT 8 "December 2026" "hd-agent" "HyprDebian"
 .SH NAME
 hd-agent \- send the state of the system to the hyprdebian dashboard and run its jobs
 .SH SYNOPSIS
@@ -115,7 +115,11 @@ and the next report registers the new token.
 The host name, the FQDN, the version of HyprDebian from
 .IR /etc/hyprdebian/version.json ,
 the suite of the HyprDebian packages, the Debian
-version, the running and the newest installed kernel, the boot time, the
+version, the running kernel and the newest installed one, whose
+.I /boot/vmlinuz
+has the latest change time, as
+.BR hd-reboot-check (1)
+picks it, the boot time, the
 state of Secure Boot as
 .BR hd-secboot (8)
 finds it, the load, the CPUs, the memory, the ZFS pools with their last

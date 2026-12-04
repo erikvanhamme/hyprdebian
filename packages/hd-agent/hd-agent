@@ -340,13 +340,15 @@ def lists_time(path=APT_LISTS):
 
 def newest_kernel(boot="/boot"):
     """Returns the newest installed kernel, so the dashboard can tell a reboot is due: the one whose
-    vmlinuz was modified last, as hd-bootloader and hd-reboot-check of hd-base pick it."""
+    vmlinuz has the latest change time, the one installed last, as hd-bootloader and hd-reboot-check
+    of hd-base pick it. The modification time is that of the build, which says nothing of the order
+    in which the kernels were installed."""
     names = glob.glob(os.path.join(boot, "vmlinuz-*"))
 
     if not names:
         return None
 
-    newest = max(names, key=lambda name: (os.path.getmtime(name), name))
+    newest = max(names, key=lambda name: (os.path.getctime(name), name))
 
     return os.path.basename(newest)[len("vmlinuz-"):]
 

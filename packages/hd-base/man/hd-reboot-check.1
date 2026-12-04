@@ -1,4 +1,4 @@
-.TH HD-REBOOT-CHECK 1 "October 2026" "hd-base" "HyprDebian"
+.TH HD-REBOOT-CHECK 1 "December 2026" "hd-base" "HyprDebian"
 .SH NAME
 hd-reboot-check \- tell whether the system needs a reboot
 .SH SYNOPSIS
@@ -13,9 +13,10 @@ the newest kernel in
 .I /boot
 is not the one running: the one whose
 .I vmlinuz
-was modified last, as
+has the latest change time, the one installed last, as
 .B hd-bootloader
-picks it, since dpkg keeps the time of the build and the releases of
+picks it, since its modification time is that of the build, which dpkg
+keeps, an older kernel can be built after a newer one, and the releases of
 hd-kernel end in a hash;
 .IP \(bu 4
 the ZFS module for the running kernel is not the one loaded, as after an

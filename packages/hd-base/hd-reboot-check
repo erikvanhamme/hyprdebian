@@ -10,8 +10,9 @@ message after a login, hd-agent and the notification of hd-desktop to show why.
 
 A reboot is needed when the newest kernel in /boot is not the one running, or the ZFS module for
 the running kernel is not the one loaded, as after an upgrade of zfs-dkms. The newest kernel is
-the one whose vmlinuz was modified last, as hd-bootloader picks it: dpkg keeps the time of the
-build, and the releases of hd-kernel end in a hash, by which their order cannot be told.
+the one installed last, whose vmlinuz has the latest change time, as hd-bootloader picks it: the
+modification time is that of the build, as dpkg keeps it, and an older kernel can be built after
+a newer one; the releases of hd-kernel end in a hash, by which their order cannot be told.
 
 /run/reboot-required is where Debian packages ask for a reboot; /run/reboot-required.pkgs names
 the packages, one per line. Both are in /run, so they are gone after the reboot. When a package
@@ -33,11 +34,12 @@ MARKER_PKGS = MARKER + ".pkgs"
 
 
 def newest_kernel(boot=BOOT):
-    """Returns the kernel in /boot whose vmlinuz was modified last, or None when there is none."""
+    """Returns the kernel in /boot whose vmlinuz has the latest change time, the one installed last,
+    or None when there is none."""
     names = glob.glob(os.path.join(boot, "vmlinuz-*"))
     if not names:
         return None
-    newest = max(names, key=lambda name: (os.path.getmtime(name), name))
+    newest = max(names, key=lambda name: (os.path.getctime(name), name))
     return os.path.basename(newest)[len("vmlinuz-"):]
 
 

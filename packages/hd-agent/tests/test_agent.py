@@ -122,16 +122,32 @@ class TestParsing(unittest.TestCase):
         self.assertEqual(agent.last_upgrade(logs),
                          int(time.mktime((2026, 9, 20, 9, 0, 0, 0, 0, -1))))
 
-    def test_newest_kernel_is_modified_last(self):
+    def install_kernels(self, boot, kernels):
+        # Makes a vmlinuz for each (build time, version), in the order given, as dpkg installs them:
+        # the build time is the modification time, and utime sets the change time to now.
+        for built, version in kernels:
+            path = os.path.join(boot, "vmlinuz-" + version)
+            open(path, "w").close()
+            os.utime(path, (built, built))
+            time.sleep(0.02)
+
+        ctimes = [os.stat(os.path.join(boot, "vmlinuz-" + version)).st_ctime_ns for _, version in kernels]
+        self.assertEqual(ctimes, sorted(set(ctimes)))
+
+    def test_newest_kernel_is_installed_last(self):
         # Two builds of hd-kernel of the same linux: the hash of the newer one sorts first.
         with tempfile.TemporaryDirectory() as tmp:
-            for when, version in [(1000, "7.2.13+deb14-amd64"), (2000, "7.2.12+deb14-hdf00000-amd64"),
-                                  (3000, "7.2.12+deb14-hd000000-amd64")]:
-                path = os.path.join(tmp, "vmlinuz-" + version)
-                open(path, "w").close()
-                os.utime(path, (when, when))
+            self.install_kernels(tmp, [(1000, "7.2.13+deb14-amd64"), (2000, "7.2.12+deb14-hdf00000-amd64"),
+                                       (3000, "7.2.12+deb14-hd000000-amd64")])
 
             self.assertEqual(agent.newest_kernel(tmp), "7.2.12+deb14-hd000000-amd64")
+
+        # The kernel installed last is the newest, also when it was built before the other one.
+        with tempfile.TemporaryDirectory() as tmp:
+            self.install_kernels(tmp, [(3000, "6.12.118+deb13-hdvm8f1b98-amd64"),
+                                       (2000, "6.12.118+deb13-hdvm1cd327-amd64")])
+
+            self.assertEqual(agent.newest_kernel(tmp), "6.12.118+deb13-hdvm1cd327-amd64")
 
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIsNone(agent.newest_kernel(tmp))
