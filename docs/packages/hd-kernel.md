@@ -14,7 +14,7 @@ The installer installs the one that is asked, from the live ISO; an existing sys
 
 | Package | |
 | --- | --- |
-| `linux-image-<release>` | The kernel and its modules. |
+| `linux-image-<release>` | The kernel and its modules, without the module index that `depmod` writes, as in the kernels of Debian: its postinst writes the index from the modules on the disk, before the hooks build the initrd, and its postrm removes it. So a reinstall of the package, with `apt-get install --reinstall`, keeps the ZFS module of `zfs-modules-<release>` in the index and in the initrd. |
 | `zfs-modules-<release>` | `zfs.ko` and `spl.ko` in `/lib/modules/<release>/extra/zfs`. It provides `zfs-modules`, which `zfs-initramfs` takes in place of `zfs-dkms`, and adds the module to the initrd of its kernel. |
 | `linux-headers-<release>` | The headers of the kernel, for DKMS, which no package depends on: `sudo apt install linux-headers-$(uname -r)` installs those of the kernel that runs. |
 | `hd-kernel` | Depends on the exact versions of the kernel and its ZFS module, so that the newest build is installed and upgraded with it. It conflicts with `hd-kernel-vm`, `hd-kernel-server`, `hd-kernel-desktop`, `linux-image-amd64`, `linux-headers-amd64`, `linux-base-amd64` and `zfs-dkms`, writes `/etc/zfs/zpool.cache` again when it is missing, see [Switching](#switching), and installs the man page `man hd-kernel`. |
@@ -125,6 +125,8 @@ buildenv/Dockerfile
 buildenv/buildenv.mk
 packages/hd-kernel/deb/hd-kernel/control
 packages/hd-kernel/deb/meta/postinst
+packages/hd-kernel/deb/linux-image/postinst
+packages/hd-kernel/deb/linux-image/postrm
 packages/hd-kernel/deb/zfs-modules/control
 packages/hd-kernel/deb/zfs-modules/postinst
 packages/hd-kernel/deb/zfs-modules/postrm

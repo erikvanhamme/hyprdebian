@@ -1,4 +1,4 @@
-.TH HD-KERNEL 7 "November 2026" "hd-kernel" "HyprDebian"
+.TH HD-KERNEL 7 "December 2026" "hd-kernel" "HyprDebian"
 .SH NAME
 hd-kernel \- the HyprDebian kernel with a prebuilt ZFS module
 .SH DESCRIPTION
@@ -10,6 +10,12 @@ so that they are installed and upgraded with it:
 .BI linux-image- release
 The kernel of Debian, with the patches and the config of Debian, built by the
 build server of HyprDebian.
+Its postinst writes the module index with
+.BR depmod (8),
+from the modules on the disk, before the initrd is built, and its postrm
+removes it; the package has none.
+So a reinstall of the package keeps the ZFS module in the index and in the
+initrd.
 .TP
 .BI zfs-modules- release
 The ZFS module of the

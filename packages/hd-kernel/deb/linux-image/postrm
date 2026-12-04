@@ -1,0 +1,11 @@
+# Removes the module index of the kernel, which depmod wrote and no package has, so that the
+# directory of the kernel goes with it. build-kernel.sh puts this in the postrm of
+# make bindeb-pkg, after its set -e.
+if [ "$1" = "remove" ]; then
+    for index in @INDEX@; do
+        rm -f "@MODDIR@${index}"
+    done
+    if [ -d @MODDIR@ ]; then
+        rmdir --ignore-fail-on-non-empty @MODDIR@
+    fi
+fi

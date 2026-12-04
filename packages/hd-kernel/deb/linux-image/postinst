@@ -1,0 +1,7 @@
+# Writes the module index of the kernel, which the package does not have, from the modules on the
+# disk, those of zfs-modules among them, before the hooks build the initrd. A reinstall of the
+# package then keeps ZFS in the index and in the initrd. build-kernel.sh puts this in the postinst
+# of make bindeb-pkg, after its set -e.
+if [ "$1" = "configure" ]; then
+    depmod -a @RELEASE@
+fi

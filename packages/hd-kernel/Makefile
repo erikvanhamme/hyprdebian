@@ -11,7 +11,9 @@
 #
 #   make deb    build the packages of every suite, into build/<suite>:
 #                 linux-image-<release>_<version>_amd64.deb
-#                               the kernel and its modules
+#                               the kernel and its modules, without
+#                               the module index, which its postinst
+#                               writes
 #                 zfs-modules-<release>_<version>_amd64.deb
 #                               zfs.ko and spl.ko, in
 #                               /lib/modules/<release>/extra/zfs

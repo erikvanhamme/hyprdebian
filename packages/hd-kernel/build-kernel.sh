@@ -14,7 +14,8 @@
 # same source, and builds the kernel with the patches of Debian, then the ZFS module against that
 # kernel tree as DKMS would, and makes four packages in /out:
 #
-#   linux-image-<release>_<version>_amd64.deb     the kernel and its modules
+#   linux-image-<release>_<version>_amd64.deb     the kernel and its modules, without the
+#                                                 module index; its postinst writes it, see INDEX
 #   zfs-modules-<release>_<version>_amd64.deb     zfs.ko and spl.ko, in extra/zfs
 #   <PACKAGE>_<version>_amd64.deb                 depends on both, see deb/<PACKAGE>/control
 #   linux-headers-<release>_<version>_amd64.deb   the headers of the kernel, for DKMS, which
@@ -26,7 +27,7 @@
 # hd-kernel-desktop, and <id> six hex digits of a sha256 of
 # everything the packages are made of: the versions of linux, zfs-linux and PACKAGE, this script,
 # the shared layer of the Dockerfile of the build image, in /Dockerfile, the templates of
-# zfs-modules and the postinst of PACKAGE, the control file, the man page and the keep list of
+# zfs-modules, of the parts of the maintainer scripts of linux-image and of the postinst of PACKAGE, the control file, the man page and the keep list of
 # PACKAGE, and in the mode test the modules in /lsmod. Every build signs the modules with a key of its own, so a build of
 # anything else also gets another release: it installs next to the kernel that runs, whose
 # modules stay signed with the key it trusts.
@@ -88,7 +89,8 @@
 #
 # The container gets:
 #   /src    the directory of this script, read-only: the templates of zfs-modules in
-#           deb/zfs-modules, and the postinst of PACKAGE in deb/meta, the same for every kernel
+#           deb/zfs-modules, the parts that go into the postinst and the postrm of linux-image in
+#           deb/linux-image, and the postinst of PACKAGE in deb/meta, the same for every kernel
 #   /package
 #           the package directory of PACKAGE, read-only: its control file in deb/<PACKAGE>,
 #           its man page in man/<PACKAGE>.7 and its keep list; that of hd-kernel is /src
@@ -437,7 +439,7 @@ DEBNN="$(grep -oE '\+deb[0-9]+(\.[0-9]+)?' <<< "${DEBIAN_RELEASE}")"
 # shared layer of the Dockerfile without its comments and empty lines: everything before the
 # layers of the suites, which have the packages of the other builds, so that a change to those
 # does not make a new kernel.
-inputs="$(cd /src && find build-kernel.sh deb/zfs-modules deb/meta -type f | LC_ALL=C sort | xargs sha256sum)"
+inputs="$(cd /src && find build-kernel.sh deb/linux-image deb/zfs-modules deb/meta -type f | LC_ALL=C sort | xargs sha256sum)"
 inputs="${inputs}"$'\n'"$(sed -e '/^FROM shared /,$d' -e '/^#/d' -e '/^$/d' /Dockerfile | sha256sum \
   | sed 's|-$|Dockerfile|')"
 package_files=("deb/${PACKAGE}" "man/${PACKAGE}.7")
@@ -677,9 +679,55 @@ fill() {
     -e "s|@SUITE@|${SUITE}|g" \
     -e "s|@PACKAGE@|${PACKAGE}|g" \
     -e "s|@MODDIR@|${moddir}|g" \
+    -e "s|@INDEX@|${INDEX[*]}|g" \
     -e "s|@INSTALLED_SIZE@|$(du -sk --apparent-size --exclude=DEBIAN "$3" | cut -f1)|g" \
     "$1" > "$2"
 }
+
+# The module index that depmod writes, in the directory of the modules of a kernel. make
+# modules_install, and so make bindeb-pkg, writes it into the kernel package, without the ZFS module
+# of zfs-modules, which only the postinst of zfs-modules adds. A reinstall of the kernel package
+# would put that index back and build an initrd without ZFS, as the postinst of zfs-modules does not
+# run again. So the package leaves out the index, and its postinst writes it, before the hooks build
+# the initrd, and its postrm removes it; modules.order, modules.builtin and
+# modules.builtin.modinfo come from make modules_install and stay in the package.
+INDEX=(modules.alias modules.alias.bin modules.builtin.alias.bin modules.builtin.bin modules.dep
+  modules.dep.bin modules.devname modules.softdep modules.symbols modules.symbols.bin
+  modules.weakdep)
+
+# Inserts the template $1 of deb/linux-image into the maintainer script $2 of make bindeb-pkg, after
+# its set -e.
+insert_script() {
+  local part
+  if ! grep -qx 'set -e' "$2"; then
+    echo "$2 of make bindeb-pkg has no line set -e" >&2
+    exit 1
+  fi
+  part="$(mktemp)"
+  fill "$1" "${part}" "${stage}"
+  sed -i -e "/^set -e\$/r ${part}" "$2"
+  rm -f "${part}"
+}
+
+echo "--> Taking the module index out of the kernel package..."
+stage="${BUILD_DIR}/image-deb"
+rm -rf "${stage}"
+dpkg-deb -R "${image_deb}" "${stage}"
+for index in "${INDEX[@]}"; do
+  rm -f "${stage}${moddir}${index}"
+done
+# The lines of md5sums are "<md5>  <path>", the path without its leading /.
+awk -v dir="${moddir#/}" -v index_files="${INDEX[*]}" '
+  BEGIN { n = split(index_files, names, " "); for (i = 1; i <= n; i++) drop[dir names[i]] = 1 }
+  !($2 in drop)' "${stage}/DEBIAN/md5sums" > "${stage}/md5sums"
+mv "${stage}/md5sums" "${stage}/DEBIAN/md5sums"
+chmod 0644 "${stage}/DEBIAN/md5sums"
+insert_script /src/deb/linux-image/postinst "${stage}/DEBIAN/postinst"
+insert_script /src/deb/linux-image/postrm "${stage}/DEBIAN/postrm"
+sed -i -e "s|^Installed-Size: .*|Installed-Size: $(du -sk --apparent-size --exclude=DEBIAN "${stage}" | cut -f1)|" \
+  "${stage}/DEBIAN/control"
+dpkg-deb --root-owner-group -Zxz --build "${stage}" "${image_deb}"
+rm -rf "${stage}"
 
 echo "--> Signing the ZFS module..."
 stage="${BUILD_DIR}/zfs-deb"
