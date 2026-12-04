@@ -3,8 +3,9 @@
 HyprDebian in its place with hd-desktop-render, diverts /etc/plymouth/plymouthd.conf of plymouth
 and puts the config of the boot splash in its place, compiles the dconf database of the dark theme,
 renders the cards of the themes and selects the theme default when no theme is selected yet,
-renders the boot splash in the theme of the system with hd-plymouth-render, copies /etc/skel to the home directory of the user, and writes the menu of the application launcher
-with hd-launcher-cache. It enables the user unit hd-reboot-notify.path, which shows a notification
+renders the boot splash in the theme of the system with hd-plymouth-render, copies /etc/skel to the
+home directory of the user and writes its theme files, and writes the menu of the application
+launcher with hd-launcher-cache. It enables the user unit hd-reboot-notify.path, which shows a notification
 in the desktop session when a reboot is needed. It also finishes the removal of the conffiles that
 hd-desktop no longer has.
 
@@ -23,8 +24,9 @@ renders the splash again for that; the postinst renders it too, so the splash of
 plymouthd shows from the root file system, has it at once. hd-theme --select runs without
 rebuilding the initramfs here, as the trigger does that.
 
-The theme files in the home directories are not written here: each user runs hd-theme --apply
-for that.
+The theme files in the home directories are written for the user who gets /etc/skel below, with
+hd-theme --apply as that user, after the theme of the system is selected; other users run
+hd-theme --apply themselves.
 
 greetd enables greetd.service on its own installation. When the installer runs, the user does not
 exist yet; hd-desktop-render then writes a config that logs nobody in, and writes it again with
@@ -34,8 +36,10 @@ The user who is logged in to Hyprland, as hd-desktop-render --print-user finds t
 files of /etc/skel that are missing from their home directory, among them the configs of the
 desktop. Files that the user has are kept. This is done on the first installation only, or on an
 upgrade from a version before SKEL_SINCE, which did not do it, so a file that the user removed
-does not come back on later upgrades. It runs as the user, so the files belong to them. When the
-installer runs, the user does not exist yet, and the installer copies /etc/skel itself.
+does not come back on later upgrades. It runs as the user, so the files belong to them. Then
+hd-theme --apply writes the theme files that the configs of /etc/skel include, so mako and
+hyprpaper start at the first login. When the installer runs, the user does not exist yet, and the
+installer copies /etc/skel itself.
 
 Versions before TOOLKITS_SINCE had no settings for the Qt applications and the dialogs of
 Hyprland. An upgrade from such a version gives that user the settings of qt5ct, qt6ct and
@@ -113,6 +117,8 @@ DROPPED_SINCE = "1.27~"
 
 # The first version of hd-desktop that copies /etc/skel to the home directory of the user.
 SKEL_SINCE = "0.3"
+# The PATH of hd-theme --apply as the user.
+THEME_PATH = "/usr/local/bin:/usr/bin:/bin"
 
 # The first version of hd-desktop with the settings of the Qt applications and of hyprtoolkit, and
 # their paths in /etc/skel.
@@ -167,6 +173,7 @@ def copy_skel(paths=None):
         subprocess.run(["runuser", "-u", user, "--", "cp", "-a", "--update=none",
                         SKEL_DIR + "/.", home + "/"], check=True)
         print(f"Copied the files of {SKEL_DIR} that {user} did not have to {home}.")
+        apply_theme(user, home)
         return home
     for path in paths:
         target = os.path.dirname(os.path.join(home, path))
@@ -176,6 +183,21 @@ def copy_skel(paths=None):
     print(f"Copied the files of {', '.join(paths)} in {SKEL_DIR} that {user} did not have to "
           f"{home}.")
     return home
+
+
+def apply_theme(user, home):
+    """Writes the theme files of the desktop programs in the home directory of the user, with
+    hd-theme --apply as that user, as the configs of /etc/skel include them and mako and hyprpaper
+    do not start without them. It runs in a clean environment, so it finds no session of root; it
+    reloads nothing. A failure does not fail the installation: the user can run it again."""
+    result = subprocess.run(["runuser", "-u", user, "--", "env", "-i", f"HOME={home}",
+                             f"PATH={THEME_PATH}", "/usr/bin/hd-theme", "--apply", "--no-reload"],
+                            cwd=home)
+    if result.returncode != 0:
+        print(f"Could not write the theme files of {user}; they are written when {user} runs "
+              "hd-theme --apply.")
+        return
+    print(f"Wrote the theme files of {user} with hd-theme --apply.")
 
 
 def theme_selected():

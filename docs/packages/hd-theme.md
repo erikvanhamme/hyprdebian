@@ -14,7 +14,7 @@ It has two commands:
 ## Building the package
 The theme engine is part of the package `hd-desktop`, built from `packages/hd-desktop`; see [hd-desktop](hd-desktop.md). It needs the wallpapers and the font of `hd-desktop`, `python3-jinja2` for the templates, `python3-cairo`, `python3-gi` and `gir1.2-pango-1.0` for the cards, and `imv`, whose `imv-wayland` shows them.
 
-`hd-desktop` comes with the themes `default`, on the wallpaper `emerald`, `sand`, in browns on `lines-sand`, and `mulberry`, in reds and purples on `softwaves-mulberry` and in `SauceCodePro NFM Medium`. The installation renders the cards of all themes, and selects the theme `default` when no theme is selected yet. It does not write the theme files in the home directories; after an upgrade with changed templates, each user runs `hd-theme --apply` again.
+`hd-desktop` comes with the themes `default`, on the wallpaper `emerald`, `sand`, in browns on `lines-sand`, and `mulberry`, in reds and purples on `softwaves-mulberry` and in `SauceCodePro NFM Medium`. The installation renders the cards of all themes, and selects the theme `default` when no theme is selected yet. It writes the theme files of the user who is logged in to Hyprland when it gives that user the files of `/etc/skel`, on the first installation (see [hd-desktop](hd-desktop.md#files-for-new-users)); other users run `hd-theme --apply` themselves. After an upgrade with changed templates, each user runs `hd-theme --apply` again.
 
 The files involved are:
 ```
@@ -133,7 +133,7 @@ The colour theme of VSCodium sets the colours of all its parts: `dark` behind ev
 
 `--apply` also sets the font of the GTK applications, of the interface and of the documents, to `font` in `font-size-small`, with `dconf write` in the dconf database of the user: the keys `font-name`, `document-font-name` and `monospace-font-name` of `/org/gnome/desktop/interface`. The GTK applications that run follow it at once. The Qt applications keep the font of `qt5ct.conf` and `qt6ct.conf`. dconf needs the session bus; without one, as over ssh, the font is left as it is.
 
-A new user has no theme files until they run `hd-theme --apply`. Until then, Hyprland and kitty use their own defaults for what the theme sets, VSCodium its default colour theme, the Qt applications the default colours of Fusion, the GTK applications and the dialogs of Hyprland the colours of Adwaita-dark, and hyprlock and hyprpaper miss the variables of the theme.
+A new user has no theme files until they run `hd-theme --apply`, except the user to whom the installation of hd-desktop gives the files of `/etc/skel`. Until then, Hyprland and kitty use their own defaults for what the theme sets, VSCodium its default colour theme, the Qt applications the default colours of Fusion, the GTK applications and the dialogs of Hyprland the colours of Adwaita-dark, and hyprlock and hyprpaper miss the variables of the theme.
 
 ## hd-theme-card
 ```
