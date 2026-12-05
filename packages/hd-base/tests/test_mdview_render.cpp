@@ -2,9 +2,10 @@
 // settings): each fixture tests/mdview/<name>.md is rendered with fixed
 // settings and compared byte for byte with tests/mdview/<name>.<variant>.out.
 // Next to them, checks of properties that matter on their own: no line is
-// wider than the width, a justified line fills the width exactly, the output
-// has no blank line at its start or end, and text mode and NO_COLOR write no
-// escape at all.
+// wider than the width, also with the scaled headings of kitty mode, a
+// justified line fills the width exactly, the output has no blank line at its
+// start or end, text mode writes no escape at all and NO_COLOR no style, and
+// every chunk of a scaled H2 and H3 carries the width that holds it.
 //
 // make test in the package directory compiles and runs it, in that
 // directory; it prints a line for every check that fails and exits with 1
@@ -65,6 +66,16 @@ mdview::Settings text_mode(int width, bool justify = true)
     return settings(mdview::Mode::text, width, justify, false);
 }
 
+/** @brief A text a number of times over. */
+std::string repeat(const std::string& text, int times)
+{
+    std::string out;
+    for (int i = 0; i < times; i++) {
+        out += text;
+    }
+    return out;
+}
+
 /** @brief The lines of the output, without their line ends. */
 std::vector<std::string> lines_of(const std::string& out)
 {
@@ -81,12 +92,81 @@ std::vector<std::string> lines_of(const std::string& out)
     return lines;
 }
 
-/** @brief The cells a line takes, without its escape sequences. */
+/** @brief An OSC 66 sequence of the text sizing protocol: its metadata and its text. */
+struct Scaled {
+    int scale = 1;
+    int numerator = 0;
+    int denominator = 0;
+    int width = 0;
+    std::string metadata;
+    std::string text;
+};
+
+/** @brief Reads the value of a key of OSC 66 metadata, 0 when it is not there. */
+int metadata_value(const std::string& metadata, const std::string& key)
+{
+    std::size_t pos = 0;
+    while (pos <= metadata.size()) {
+        std::size_t end = metadata.find(':', pos);
+        if (end == std::string::npos) {
+            end = metadata.size();
+        }
+        const std::string item = metadata.substr(pos, end - pos);
+        if (item.starts_with(key + "=")) {
+            return std::atoi(item.c_str() + key.size() + 1);
+        }
+        pos = end + 1;
+    }
+    return 0;
+}
+
+/** @brief The OSC 66 sequences of an output, in order. */
+std::vector<Scaled> scaled_of(const std::string& out)
+{
+    std::vector<Scaled> list;
+    const std::string start = "\x1b]66;";
+    std::size_t pos = 0;
+    while ((pos = out.find(start, pos)) != std::string::npos) {
+        const std::size_t meta = pos + start.size();
+        const std::size_t semicolon = out.find(';', meta);
+        const std::size_t end = out.find("\x1b\\", meta);
+        if (semicolon == std::string::npos || end == std::string::npos || semicolon > end) {
+            check(false, "a malformed OSC 66 sequence");
+            break;
+        }
+        Scaled scaled;
+        scaled.metadata = out.substr(meta, semicolon - meta);
+        scaled.text = out.substr(semicolon + 1, end - semicolon - 1);
+        scaled.scale = metadata_value(scaled.metadata, "s");
+        scaled.numerator = metadata_value(scaled.metadata, "n");
+        scaled.denominator = metadata_value(scaled.metadata, "d");
+        scaled.width = metadata_value(scaled.metadata, "w");
+        list.push_back(scaled);
+        pos = end + 2;
+    }
+    return list;
+}
+
+/**
+ * @brief The cells a line takes, without its escape sequences; the text of
+ *        an OSC 66 sequence takes its width times its scale, or the cells of
+ *        its characters times its scale without a width.
+ */
 int visible_width(const std::string& line)
 {
+    const mdview::WidthLocale locale;
     std::string text;
+    int cells = 0;
     for (std::size_t i = 0; i < line.size(); i++) {
-        if (line[i] == '\x1b' && i + 1 < line.size() && line[i + 1] == '[') {
+        if (line.compare(i, 5, "\x1b]66;") == 0) {
+            const std::size_t end = line.find("\x1b\\", i);
+            const auto scaled = scaled_of(line.substr(i, end + 2 - i));
+            if (!scaled.empty()) {
+                const Scaled& s = scaled.front();
+                cells += s.width > 0 ? s.scale * s.width : s.scale * mdview::text_width(s.text);
+            }
+            i = end + 1;
+        } else if (line[i] == '\x1b' && i + 1 < line.size() && line[i + 1] == '[') {
             i += 2;
             while (i < line.size() && !(line[i] >= '@' && line[i] <= '~')) {
                 i++;
@@ -95,8 +175,7 @@ int visible_width(const std::string& line)
             text.push_back(line[i]);
         }
     }
-    const mdview::WidthLocale locale;
-    return mdview::text_width(text);
+    return cells + mdview::text_width(text);
 }
 
 struct Fixture {
@@ -119,6 +198,10 @@ void test_fixtures()
         {"front-matter", "text", text_mode(40)},
         {"front-matter-unclosed", "text", text_mode(40)},
         {"blocks", "text", text_mode(40)},
+        {"headings", "kitty", settings(mdview::Mode::kitty, 40, true, true)},
+        {"headings", "kitty-nocolor", settings(mdview::Mode::kitty, 40, true, false)},
+        {"headings", "plain", settings(mdview::Mode::plain, 40, true, true)},
+        {"headings", "text", text_mode(40)},
     };
     for (const Fixture& fixture : list) {
         const std::string out = mdview::render(read_file(fixtures + fixture.name + ".md"), fixture.settings);
@@ -136,18 +219,101 @@ void test_fixtures()
 void test_width()
 {
     const std::vector<std::string> names = {"paragraphs", "long-words", "wide", "front-matter",
-                                            "front-matter-unclosed", "blocks"};
+                                            "front-matter-unclosed", "blocks", "headings"};
     for (const std::string& name : names) {
         const std::string markdown = read_file(fixtures + name + ".md");
         for (int width = 2; width <= 80; width++) {
-            for (const bool justify : {true, false}) {
-                const auto s = settings(mdview::Mode::plain, width, justify, true);
-                for (const std::string& line : lines_of(mdview::render(markdown, s))) {
-                    if (visible_width(line) > width) {
-                        check(false, name + ": a line wider than " + std::to_string(width) + ": " + line);
+            for (const auto mode : {mdview::Mode::plain, mdview::Mode::kitty}) {
+                for (const bool justify : {true, false}) {
+                    const auto s = settings(mode, width, justify, true);
+                    for (const std::string& line : lines_of(mdview::render(markdown, s))) {
+                        if (visible_width(line) > width) {
+                            check(false, name + ": a line wider than " + std::to_string(width) + ": " + line);
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+/** @brief The headings of kitty mode: their OSC 66 metadata, the width of every chunk and the rows they take. */
+void test_scaled_headings()
+{
+    const mdview::WidthLocale locale;
+    const std::string markdown = read_file(fixtures + "headings.md");
+    for (int width = 1; width <= 80; width++) {
+        const std::string out = mdview::render(markdown, settings(mdview::Mode::kitty, width, true, true));
+        const std::string at = " at " + std::to_string(width);
+        for (const Scaled& s : scaled_of(out)) {
+            const bool h1 = s.metadata == "s=2";
+            const bool h2 = s.metadata.starts_with("s=2:n=5:d=6:w=");
+            const bool h3 = s.metadata.starts_with("s=2:n=2:d=3:w=");
+            check(h1 || h2 || h3, "OSC 66 metadata" + at + ": " + s.metadata);
+            if (h2 || h3) {
+                const int columns = mdview::text_width(s.text);
+                const int fits = (columns * s.numerator + s.denominator - 1) / s.denominator;
+                check(columns <= s.denominator, "a chunk of at most d columns" + at + ": " + s.text);
+                check(s.width == fits, "a chunk with the w that fits it" + at + ": " + s.metadata + ";" + s.text);
+            }
+        }
+        // A row with a scaled heading is followed by the empty row that it takes as well.
+        const auto lines = lines_of(out);
+        for (std::size_t i = 0; i < lines.size(); i++) {
+            if (lines[i].find("\x1b]66;") != std::string::npos) {
+                check(i + 1 < lines.size() && lines[i + 1] == "\x1b[0m", "an empty row under a scaled heading" + at);
+            }
+        }
+    }
+    // A full chunk of H2 holds 6 columns in 5 cells of scale 2, of H3 3 columns in 2.
+    const auto h2 = scaled_of(mdview::render("## abcdefghijklm", settings(mdview::Mode::kitty, 80, true, true)));
+    check(h2.size() == 3 && h2[0].text == "abcdef" && h2[0].width == 5 && h2[1].text == "ghijkl" &&
+              h2[1].width == 5 && h2[2].text == "m" && h2[2].width == 1,
+          "H2 in chunks of 6 with w=5, the last with w=1");
+    const auto h3 = scaled_of(mdview::render("### abcdefgh", settings(mdview::Mode::kitty, 80, true, true)));
+    check(h3.size() == 3 && h3[0].text == "abc" && h3[0].width == 2 && h3[1].text == "def" && h3[1].width == 2 &&
+              h3[2].text == "gh" && h3[2].width == 2,
+          "H3 in chunks of 3 with w=2, the last of 2 with w=2");
+    check(mdview::render("# Title", settings(mdview::Mode::kitty, 80, true, true)) ==
+              "\x1b[0;1;95m\x1b]66;s=2;Title\x1b\\\x1b[0m\n\x1b[0m\n",
+          "H1 as one OSC 66 sequence with s=2, in its style, and an empty row under it");
+    // H1 at 2 takes 2 cells a character: 10 characters at a width of 20, 11 do not fit.
+    check(mdview::render("# abcdefghij klmno", settings(mdview::Mode::kitty, 20, true, false)) ==
+              "\x1b]66;s=2;abcdefghij\x1b\\\n\n\x1b]66;s=2;klmno\x1b\\\n\n",
+          "a long H1 wraps at half the width");
+    // Too narrow for a wide character at scale 2: the normal size.
+    check(mdview::render("# 中", settings(mdview::Mode::kitty, 3, true, false)) == "中\n",
+          "a heading that does not fit at its scale has the normal size");
+}
+
+/** @brief ATX and setext headings render the same, and every heading has a blank row before and after it. */
+void test_headings()
+{
+    for (const auto mode : {mdview::Mode::kitty, mdview::Mode::plain, mdview::Mode::text}) {
+        const auto s = settings(mode, 40, true, mode != mdview::Mode::text);
+        check(mdview::render("Title\n=====\n", s) == mdview::render("# Title\n", s), "setext H1 as ATX");
+        check(mdview::render("Section\n-------\n", s) == mdview::render("## Section\n", s), "setext H2 as ATX");
+    }
+    for (int level = 1; level <= 6; level++) {
+        const std::string hashes(static_cast<std::size_t>(level), '#');
+        const std::string out = mdview::render("Before.\n" + hashes + " Heading\nAfter.\n", text_mode(40));
+        std::string expected = "Before.\n\nHeading\n";
+        if (level == 1) {
+            expected += repeat("═", 40) + "\n";
+        } else if (level == 2) {
+            expected += repeat("─", 40) + "\n";
+        }
+        expected += "\nAfter.\n";
+        check(out == expected, "H" + std::to_string(level) + " in text mode, a blank row around it: " + out);
+    }
+    // Each level in a colour of its own, bold, in kitty and plain mode alike.
+    const std::vector<std::string> colours = {"95", "94", "96", "92", "33", "35"};
+    for (const auto mode : {mdview::Mode::kitty, mdview::Mode::plain}) {
+        for (int level = 1; level <= 6; level++) {
+            const std::string hashes(static_cast<std::size_t>(level), '#');
+            const std::string out = mdview::render(hashes + " Heading\n", settings(mode, 40, true, true));
+            check(out.starts_with("\x1b[0;1;" + colours[static_cast<std::size_t>(level - 1)] + "m"),
+                  "H" + std::to_string(level) + " bold in its colour: " + out);
         }
     }
 }
@@ -180,7 +346,8 @@ void test_justified()
 /** @brief Blank lines only between blocks, one at a time. */
 void test_blank_lines()
 {
-    const std::vector<std::string> names = {"paragraphs", "long-words", "wide", "front-matter", "blocks"};
+    const std::vector<std::string> names = {"paragraphs", "long-words", "wide", "front-matter", "blocks",
+                                            "headings"};
     for (const std::string& name : names) {
         const std::string out = mdview::render(read_file(fixtures + name + ".md"), text_mode(40));
         check(!out.empty() && out.front() != '\n', name + ": no blank line at the start");
@@ -191,14 +358,21 @@ void test_blank_lines()
     check(mdview::render("\n\n   \n", text_mode(40)).empty(), "a blank document renders to nothing");
 }
 
-/** @brief No escape in text mode, nor without styles; a reset at the end of every row with styles. */
+/**
+ * @brief No escape in text mode, nor in plain mode without styles; only the
+ *        OSC 66 of the headings in kitty mode without styles; a reset at the
+ *        end of every row with styles.
+ */
 void test_escapes()
 {
     const std::string markdown = read_file(fixtures + "blocks.md");
     check(mdview::render(markdown, text_mode(40)).find('\x1b') == std::string::npos, "text mode: no escapes");
+    check(mdview::render(markdown, settings(mdview::Mode::plain, 40, true, false)).find('\x1b') == std::string::npos,
+          "NO_COLOR in plain mode: no escapes");
+    const std::string kitty = mdview::render(markdown, settings(mdview::Mode::kitty, 40, true, false));
+    check(kitty.find("\x1b[") == std::string::npos, "NO_COLOR in kitty mode: no SGR");
+    check(kitty.find("\x1b]66;") != std::string::npos, "NO_COLOR in kitty mode: the headings keep their size");
     for (const auto mode : {mdview::Mode::plain, mdview::Mode::kitty}) {
-        check(mdview::render(markdown, settings(mode, 40, true, false)).find('\x1b') == std::string::npos,
-              "NO_COLOR: no escapes");
         for (const std::string& line : lines_of(mdview::render(markdown, settings(mode, 40, true, true)))) {
             check(line.ends_with("\x1b[0m"), "styled: every row ends in a reset");
         }
@@ -212,8 +386,8 @@ void test_front_matter()
 {
     check(mdview::render("---\na: b\n...\nText\n", text_mode(40)) == "Text\n", "front matter ends with ...");
     check(mdview::render("---\r\na: b\r\n---\r\nText\r\n", text_mode(40)) == "Text\n", "front matter with CRLF");
-    check(mdview::render("Text\n\n---\na: b\n---\n", text_mode(40)) == "Text\n\na: b\n",
-          "--- later in the file is no front matter");
+    check(mdview::render("Text\n\n---\na: b\n---\n", text_mode(40)) == "Text\n\na: b\n" + repeat("─", 40) + "\n",
+          "--- later in the file is no front matter: a rule, and a setext heading");
 }
 
 void test_inline_text()
@@ -235,6 +409,8 @@ int main()
 {
     test_fixtures();
     test_width();
+    test_scaled_headings();
+    test_headings();
     test_justified();
     test_blank_lines();
     test_escapes();

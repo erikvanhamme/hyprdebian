@@ -6,6 +6,7 @@
 
 #include "text.hpp"
 
+#include <algorithm>
 #include <utility>
 
 namespace mdview {
@@ -50,10 +51,10 @@ struct Line {
     bool justify = false;
 };
 
-/** @brief The style of an inline run. The flags get their styles in a later layout. */
-Style style_of(const Inline&)
+/** @brief The style of an inline run in a block of the given style. The flags get their styles in a later layout. */
+Style style_of(const Inline&, const Style& base)
 {
-    return Style{};
+    return base;
 }
 
 /**
@@ -61,7 +62,7 @@ Style style_of(const Inline&)
  *        is one space; soft breaks are spaces; the spaces of inline code
  *        belong to its word, so that it is not broken at them.
  */
-std::vector<Token> tokenize(const Inlines& inlines)
+std::vector<Token> tokenize(const Inlines& inlines, const Style& base = Style{})
 {
     std::vector<Token> tokens;
     Word word;
@@ -91,7 +92,7 @@ std::vector<Token> tokenize(const Inlines& inlines)
             break;
         case Inline::Kind::text:
         case Inline::Kind::image: {
-            const Style style = style_of(run);
+            const Style style = style_of(run, base);
             const bool code_run = (run.flags & code) != 0;
             for (const char32_t c : decode_utf8(run.text)) {
                 if (c == U' ' && !code_run) {
@@ -171,8 +172,11 @@ std::vector<Line> break_lines(const std::vector<Token>& tokens, int width)
     return lines;
 }
 
-/** @brief The row of a line; justified, the extra spaces go evenly over its gaps, from the left. */
-Row row_of(const Line& line, int width, bool justify)
+/**
+ * @brief The row of a line, its spaces in the style given; justified, the
+ *        extra spaces go evenly over its gaps, from the left.
+ */
+Row row_of(const Line& line, int width, bool justify, const Style& space_style)
 {
     const std::size_t gaps = line.words.empty() ? 0 : line.words.size() - 1;
     std::size_t extra = 0;
@@ -184,23 +188,131 @@ Row row_of(const Line& line, int width, bool justify)
         if (i > 0) {
             const std::size_t gap = i - 1;
             const std::size_t spaces = 1 + extra / gaps + (gap < extra % gaps ? 1 : 0);
-            row.spans.push_back(Span{std::string(spaces, ' '), Style{}});
+            row.spans.push_back(Span{std::string(spaces, ' '), space_style, Size{}});
         }
         for (const Piece& piece : line.words[i].pieces) {
-            row.spans.push_back(Span{piece.text, piece.style});
+            row.spans.push_back(Span{piece.text, piece.style, Size{}});
         }
     }
     return row;
 }
 
+/** @brief Lays out tokens as a paragraph, its spaces in the style given. */
+Rows paragraph(const std::vector<Token>& tokens, int width, bool justify, const Style& space_style = Style{})
+{
+    Rows rows;
+    for (const Line& line : break_lines(tokens, width)) {
+        rows.push_back(row_of(line, width, justify, space_style));
+    }
+    return rows;
+}
+
 /** @brief Lays out inline runs as a paragraph. */
 Rows paragraph(const Inlines& inlines, int width, bool justify)
 {
-    Rows rows;
-    for (const Line& line : break_lines(tokenize(inlines), width)) {
-        rows.push_back(row_of(line, width, justify));
+    return paragraph(tokenize(inlines), width, justify);
+}
+
+/** @brief The colours of the headings H1 to H6, from the 16-colour palette. */
+constexpr int heading_colours[] = {13, 12, 14, 10, 3, 5};
+
+/** @brief The style of a heading of a level: bold, in the colour of the level. */
+Style heading_style(int level)
+{
+    Style style;
+    style.bold = true;
+    style.colour = heading_colours[std::clamp(level, 1, 6) - 1];
+    return style;
+}
+
+/** @brief The size of the headings H1 to H3 in kitty mode; the others have the normal size. */
+constexpr Size heading_sizes[] = {
+    {2, 0, 0, 0},
+    {2, 5, 6, 0},
+    {2, 2, 3, 0},
+};
+
+/** @brief The most bytes of text in one OSC 66 sequence; kitty takes 4096. */
+constexpr std::size_t max_scaled_bytes = 4000;
+
+/**
+ * @brief The spans of a line of a scaled heading, and the cells they take.
+ *
+ * The words are one space apart, in the style of the heading. A span holds
+ * text of one style; with a fraction, at most denominator columns of it, and
+ * its width is the number of cells, at the scale, that holds the text at
+ * scale x numerator / denominator.
+ */
+std::vector<Span> scaled_spans(const Line& line, const Style& space_style, const Size& size, int& cells)
+{
+    std::vector<Span> spans;
+    int columns = 0;
+    cells = 0;
+    const auto close = [&] {
+        if (spans.empty()) {
+            return;
+        }
+        Size& last = spans.back().size;
+        if (last.denominator > 0) {
+            last.width = (columns * last.numerator + last.denominator - 1) / last.denominator;
+            cells += last.scale * last.width;
+        } else {
+            cells += last.scale * columns;
+        }
+    };
+    const auto add = [&](char32_t c, const Style& style) {
+        const int w = cell_width(c);
+        const bool fits = size.denominator == 0 || columns + w <= size.denominator;
+        if (spans.empty() || !(spans.back().style == style) || !fits ||
+            spans.back().text.size() >= max_scaled_bytes) {
+            close();
+            spans.push_back(Span{"", style, size});
+            columns = 0;
+        }
+        append_utf8(spans.back().text, c);
+        columns += w;
+    };
+    for (std::size_t i = 0; i < line.words.size(); i++) {
+        if (i > 0) {
+            add(U' ', space_style);
+        }
+        for (const Piece& piece : line.words[i].pieces) {
+            for (const char32_t c : decode_utf8(piece.text)) {
+                add(c, piece.style);
+            }
+        }
     }
-    return rows;
+    close();
+    return spans;
+}
+
+/**
+ * @brief Lays out the tokens of a heading at a scale: lines of the most
+ *        columns whose cells fit the width, each followed by the empty rows
+ *        that the scale takes. Empty when it does not fit at all.
+ */
+Rows scaled_heading(const std::vector<Token>& tokens, const Style& style, const Size& size, int width)
+{
+    for (int columns = width; columns >= 1; columns--) {
+        Rows rows;
+        bool fits = true;
+        for (const Line& line : break_lines(tokens, columns)) {
+            int cells = 0;
+            std::vector<Span> spans = scaled_spans(line, style, size, cells);
+            if (cells > width) {
+                fits = false;
+                break;
+            }
+            rows.push_back(Row{std::move(spans)});
+            for (int i = 1; i < size.scale; i++) {
+                rows.push_back(Row{});
+            }
+        }
+        if (fits) {
+            return rows;
+        }
+    }
+    return {};
 }
 
 /** @brief The runs of a code block for its fallback: its lines as plain text, one line end a space. */
@@ -261,12 +373,43 @@ private:
 
     void text(const Inlines& inlines) { add(paragraph(inlines, settings_.width, settings_.justify)); }
 
+    /**
+     * @brief A heading: scaled in kitty mode for H1 to H3, at the normal size
+     *        otherwise, with a line under H1 and H2 outside kitty mode.
+     */
+    void heading(const Block& block)
+    {
+        const Style style = heading_style(block.level);
+        const std::vector<Token> tokens = tokenize(block.inlines, style);
+        const int width = settings_.width;
+        if (settings_.mode == Mode::kitty && block.level >= 1 && block.level <= 3) {
+            Rows rows = scaled_heading(tokens, style, heading_sizes[block.level - 1], width);
+            if (!rows.empty()) {
+                add(std::move(rows));
+                return;
+            }
+        }
+        Rows rows = paragraph(tokens, width, false, style);
+        if (settings_.mode != Mode::kitty && !rows.empty() && (block.level == 1 || block.level == 2)) {
+            std::string line;
+            for (int i = 0; i < width; i++) {
+                line += block.level == 1 ? "═" : "─";
+            }
+            Style line_style;
+            line_style.colour = style.colour;
+            rows.push_back(Row{{Span{std::move(line), line_style, Size{}}}});
+        }
+        add(std::move(rows));
+    }
+
     void block(const Block& block)
     {
         switch (block.kind) {
         case Block::Kind::paragraph:
-        case Block::Kind::heading:
             text(block.inlines);
+            break;
+        case Block::Kind::heading:
+            heading(block);
             break;
         case Block::Kind::list:
         case Block::Kind::item:

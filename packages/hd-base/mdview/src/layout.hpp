@@ -10,10 +10,21 @@
  * width. Blocks are one blank row apart, with none before the first or after
  * the last.
  *
- * Paragraphs have their layout here. The other blocks fall back to their
- * text, laid out as a paragraph: headings, the paragraphs of lists and
+ * Paragraphs and headings have their layout here. The other blocks fall
+ * back to their text, laid out as a paragraph: the paragraphs of lists and
  * quotes, the lines of code, each row of a table. A thematic break has no
  * text, and no rows.
+ *
+ * Headings are bold, in a colour per level, and never justified. In kitty
+ * mode H1, H2 and H3 are scaled with the text sizing protocol: H1 at 2, H2
+ * at 2 x 5/6 and H3 at 2 x 2/3. A line of a scaled heading is broken at the
+ * most characters whose cells still fit the width, and is followed by an
+ * empty row, as the scaled text takes two rows. H2 and H3 go out in chunks
+ * of at most 6 and 3 columns, each with the width in cells that holds it at
+ * its scale, so their letter spacing is normal. A heading that does not fit
+ * the width at its scale at all is laid out at the normal size. Outside
+ * kitty mode H1 gets a line of "═" under it and H2 one of "─", as wide as
+ * the width.
  */
 #pragma once
 
@@ -37,13 +48,31 @@ struct Style {
     bool operator==(const Style&) const = default;
 };
 
-/** @brief Text in one style. */
+/**
+ * @brief The size of a span with the text sizing protocol of kitty (OSC 66).
+ *
+ * A scale of 1 is the normal size. A scale above it makes the text that many
+ * rows high, at scale x numerator / denominator when there is a fraction,
+ * in width x scale cells, or in the cells of its characters times the scale
+ * when width is 0.
+ */
+struct Size {
+    int scale = 1;
+    int numerator = 0;
+    int denominator = 0;
+    int width = 0;
+
+    bool operator==(const Size&) const = default;
+};
+
+/** @brief Text in one style and size. */
 struct Span {
     std::string text;
     Style style;
+    Size size;
 };
 
-/** @brief A row of the output, without its line end. */
+/** @brief A row of the output, without its line end; the row under a scaled heading is empty. */
 struct Row {
     std::vector<Span> spans;
 };

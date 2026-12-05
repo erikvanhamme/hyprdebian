@@ -33,6 +33,20 @@ std::string sgr(const Style& style)
     return out;
 }
 
+/** @brief The OSC 66 sequence of the text sizing protocol for a scaled span. */
+std::string scaled(const Span& span)
+{
+    std::string out = "\x1b]66;s=" + std::to_string(span.size.scale);
+    if (span.size.denominator > 0) {
+        out += ":n=" + std::to_string(span.size.numerator) + ":d=" + std::to_string(span.size.denominator);
+    }
+    if (span.size.width > 0) {
+        out += ":w=" + std::to_string(span.size.width);
+    }
+    out += ";" + span.text + "\x1b\\";
+    return out;
+}
+
 } // namespace
 
 std::string write(const Rows& rows, const Settings& settings)
@@ -45,7 +59,11 @@ std::string write(const Rows& rows, const Settings& settings)
                 out += sgr(span.style);
                 current = span.style;
             }
-            out += span.text;
+            if (settings.mode == Mode::kitty && span.size.scale > 1) {
+                out += scaled(span);
+            } else {
+                out += span.text;
+            }
         }
         if (settings.styled) {
             out += "\x1b[0m";

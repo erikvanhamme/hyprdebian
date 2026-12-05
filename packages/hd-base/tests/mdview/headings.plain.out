@@ -1,0 +1,35 @@
+[0;1;95mThe title of the document[0m
+[0;95m════════════════════════════════════════[0m
+[0m
+Text under the title.[0m
+[0m
+[0;1;94mA section[0m
+[0;94m────────────────────────────────────────[0m
+[0m
+[0;1;96mA part of a section[0m
+[0m
+[0;1;92mLevel four[0m
+[0m
+[0;1;33mLevel five[0m
+[0m
+[0;1;35mLevel six[0m
+[0m
+[0;1;95mSetext title[0m
+[0;95m════════════════════════════════════════[0m
+[0m
+[0;1;94mSetext section[0m
+[0;94m────────────────────────────────────────[0m
+[0m
+[0;1;95mA long title that wraps over more than[0m
+[0;1;95mone line of the window[0m
+[0;95m════════════════════════════════════════[0m
+[0m
+[0;1;94mA long section heading that wraps over[0m
+[0;1;94mmore than one line too[0m
+[0;94m────────────────────────────────────────[0m
+[0m
+[0;1;96mA long heading of the third level that[0m
+[0;1;96malso wraps around the edge[0m
+[0m
+[0;1;94m中文的标题 and wide characters[0m
+[0;94m────────────────────────────────────────[0m

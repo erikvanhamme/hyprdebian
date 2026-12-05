@@ -40,7 +40,7 @@ buildenv/Dockerfile
 | `text.cpp` | UTF-8 and the widths of characters, from `wcwidth` of glibc in the locale `C.UTF-8`. |
 
 `make test` in `packages/hd-base` runs the Python tests, then compiles the C++ tests in a container of `hd-build:unstable` and runs them on the computer itself, which needs `libmd4c0`, see [Build requirements](../HyprDebian/Build%20requirements.md). They test through the two seams only, `render` and the settings resolution, so the modules behind them can change without changing a test:
-- `test_mdview_render.cpp` renders each fixture `tests/mdview/<name>.md` with fixed settings and compares it byte for byte with `tests/mdview/<name>.<variant>.out`. Next to that it checks that no line is wider than the width at every width from 2 to 80, that a justified line fills the width exactly, that there is no blank line at the start or the end, and that text mode and `NO_COLOR` write no escape.
+- `test_mdview_render.cpp` renders each fixture `tests/mdview/<name>.md` with fixed settings and compares it byte for byte with `tests/mdview/<name>.<variant>.out`. Next to that it checks that no line is wider than the width at every width from 2 to 80, in plain and in kitty mode, counting the cells of the scaled headings; that a justified line fills the width exactly; that there is no blank line at the start or the end; that text mode writes no escape and `NO_COLOR` no style; that every chunk of a scaled H2 and H3 carries the `w` that holds it, with an empty row under every scaled line; and that ATX and setext headings render the same.
 - `test_mdview_settings.cpp` checks every rule of the mode, the width, `NO_COLOR`, the input and the errors with exit status 2.
 
 After a change to the layout, `MDVIEW_WRITE_FIXTURES=1 build/tests/test_mdview_render` writes the `.out` files anew; read them through before they are committed.
@@ -55,18 +55,38 @@ Paragraphs are reflowed: the line ends and the runs of spaces of the source do n
 
 Lines break only at spaces, without hyphenation. A word that is longer than the line starts on a new line and is broken at the width. Wide characters, those of Chinese and Japanese and most emoji, count as two columns and combining marks as none, from `wcwidth` of glibc, so lines line up with them too.
 
-Blocks are one blank line apart; the output does not start or end with a blank line.
+Blocks are one blank line apart, so every heading has a blank line before and after it; the output does not start or end with a blank line.
 
-Headings, lists, block quotes, code blocks and tables do not have a layout of their own yet: their text is laid out as a paragraph, each row of a table as one, so a document renders without loss. A thematic break shows nothing yet, and an image its alt text.
+Lists, block quotes, code blocks and tables do not have a layout of their own yet: their text is laid out as a paragraph, each row of a table as one, so a document renders without loss. A thematic break shows nothing yet, and an image its alt text.
+
+## Headings
+Headings are bold, each level in a colour of its own from the 16-colour palette of the terminal, the same in kitty and in plain mode. They are not justified. ATX headings (`# Title`) and setext headings (a line of `=` or `-` under the text) render the same.
+
+| Level | Colour | kitty mode | plain and text mode |
+| --- | --- | --- | --- |
+| H1 | 13, bright magenta | 200%, 2 rows | normal size, a line of `═` under it |
+| H2 | 12, bright blue | 166%, 2 rows | normal size, a line of `─` under it |
+| H3 | 14, bright cyan | 133%, 2 rows | normal size |
+| H4 | 10, bright green | normal size | normal size |
+| H5 | 3, yellow | normal size | normal size |
+| H6 | 5, magenta | normal size | normal size |
+
+In kitty mode H1, H2 and H3 are drawn bigger with the text sizing protocol of kitty, OSC 66, written as `ESC ] 66 ; metadata ; text ESC \`, with the bold and the colour set by SGR around it:
+- H1 is sent as `s=2`: every character takes twice its cells, two rows high.
+- H2 is sent as `s=2:n=5:d=6` and H3 as `s=2:n=2:d=3`: scale 2 times 5/6 and 2/3. So that their letter spacing stays normal, the text goes out in chunks of `d` columns, 6 and 3, each with `w=n`, 5 and 2, so a chunk takes `2·n` cells; a shorter last chunk, or one that ends before a wide character that does not fit in it, gets the `w` that holds it.
+
+A line of a scaled heading takes two rows, and the layout leaves the second row empty for it. A long heading wraps at the most characters whose cells still fit the width at its size, about half the width for H1, 60% for H2 and 75% for H3; it never runs past the width. A heading that does not fit the width at its size at all, a wide character at a width of 3, is drawn at the normal size. The size is part of the layout, so it stays with `NO_COLOR`; only the bold and the colours go.
+
+Outside kitty mode the headings are all of the normal size. The line under H1 and H2 is as wide as the width, in the colour of the heading, and stays in text mode, without its colour.
 
 ## Modes
 | Mode | When | Output |
 | --- | --- | --- |
-| kitty | `TERM` is `xterm-kitty` or `KITTY_WINDOW_ID` is set, and standard output is a terminal | For now the same as plain. |
+| kitty | `TERM` is `xterm-kitty` or `KITTY_WINDOW_ID` is set, and standard output is a terminal | The layout with the styles of SGR, and H1 to H3 bigger with OSC 66; see [Headings](#headings). |
 | plain | Another terminal, or `--plain` | The layout with the styles of the terminal (SGR); every row ends in a reset of the styles. |
 | text | Standard output is not a terminal | The same layout, without any escape sequence. |
 
-`--plain` wins over the rest, also into a pipe, for `less -R`. `NO_COLOR`, set and not empty, drops all styles in every mode; the layout stays the same. Only the foreground colours of the 16-colour palette are used, never a background colour.
+`--plain` wins over the rest, also into a pipe, for `less -R`. `NO_COLOR`, set and not empty, drops all styles in every mode; the layout stays the same, the bigger headings of kitty mode included. Only the foreground colours of the 16-colour palette are used, never a background colour.
 
 ## Exit status
 0 when the document was rendered; 1 with a message on standard error when the input cannot be read or the output cannot be written; 2 with the usage line on standard error for an unknown or malformed option, or more than one file.
