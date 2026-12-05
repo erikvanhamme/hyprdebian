@@ -10,6 +10,15 @@
  * width. Blocks are one blank row apart, with none before the first or after
  * the last.
  *
+ * Inline runs get the styles of their flags: bold, italic and
+ * strikethrough, inline code in bright yellow (colour 11), and link text
+ * underlined in blue (colour 4), also when it is code. The spaces between
+ * two words in the same style have that style, so that an underline or a
+ * strikethrough goes on over them. The spaces of inline code are part of
+ * its word, so it is broken only when it is longer than the line. Widths
+ * count the cells of the text only, so styled lines are justified as
+ * unstyled ones are.
+ *
  * Paragraphs and headings have their layout here. The other blocks fall
  * back to their text, laid out as a paragraph: the paragraphs of lists and
  * quotes, the lines of code, each row of a table. A thematic break has no

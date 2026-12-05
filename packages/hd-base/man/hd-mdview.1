@@ -64,6 +64,17 @@ In plain and text mode all headings are of the normal size; H1 has a line of
 .B \[u2550]
 under it as wide as the text, and H2 one of
 .BR \[u2500] .
+.SS Styles
+Bold, italic and strikethrough are shown with the bold, italic and
+strikethrough of the terminal, combined when they are nested. Inline code is
+bright yellow, without a background, and is never broken across lines unless
+it is longer than the line. The text of a link is underlined in blue,
+without its URL; links are not clickable. An autolink, written as
+.I <https://...>
+or as a bare URL, shows its URL in the same style. Styles do not change the
+layout: justified lines fill the width as they do without them. With
+.B NO_COLOR
+or in text mode no styles are written.
 .SS Modes
 .TP
 .B kitty

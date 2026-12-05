@@ -51,10 +51,55 @@ struct Line {
     bool justify = false;
 };
 
-/** @brief The style of an inline run in a block of the given style. The flags get their styles in a later layout. */
-Style style_of(const Inline&, const Style& base)
+/** @brief The colour of inline code: bright yellow. */
+constexpr int code_colour = 11;
+
+/** @brief The colour of the text of a link: blue. */
+constexpr int link_colour = 4;
+
+/**
+ * @brief The style of an inline run in a block of the given style: bold,
+ *        italic and strikethrough add to it, inline code is bright yellow,
+ *        and link text is underlined in blue, also when it is code. The alt
+ *        text of an image keeps the style of the block.
+ */
+Style style_of(const Inline& run, const Style& base)
 {
-    return base;
+    Style style = base;
+    if (run.kind != Inline::Kind::text) {
+        return style;
+    }
+    if ((run.flags & bold) != 0) {
+        style.bold = true;
+    }
+    if ((run.flags & italic) != 0) {
+        style.italic = true;
+    }
+    if ((run.flags & strikethrough) != 0) {
+        style.strikethrough = true;
+    }
+    if ((run.flags & code) != 0) {
+        style.colour = code_colour;
+    }
+    if ((run.flags & link) != 0) {
+        style.underline = true;
+        style.colour = link_colour;
+    }
+    return style;
+}
+
+/**
+ * @brief The style of the spaces between two words: that of the end of the
+ *        one and the start of the other when it is the same, so that the
+ *        underline of a link and a strikethrough go on over them, else the
+ *        style given.
+ */
+Style gap_style(const Word& before, const Word& after, const Style& fallback)
+{
+    if (!before.empty() && !after.empty() && before.pieces.back().style == after.pieces.front().style) {
+        return before.pieces.back().style;
+    }
+    return fallback;
 }
 
 /**
@@ -188,7 +233,8 @@ Row row_of(const Line& line, int width, bool justify, const Style& space_style)
         if (i > 0) {
             const std::size_t gap = i - 1;
             const std::size_t spaces = 1 + extra / gaps + (gap < extra % gaps ? 1 : 0);
-            row.spans.push_back(Span{std::string(spaces, ' '), space_style, Size{}});
+            row.spans.push_back(
+                Span{std::string(spaces, ' '), gap_style(line.words[i - 1], line.words[i], space_style), Size{}});
         }
         for (const Piece& piece : line.words[i].pieces) {
             row.spans.push_back(Span{piece.text, piece.style, Size{}});
@@ -274,7 +320,7 @@ std::vector<Span> scaled_spans(const Line& line, const Style& space_style, const
     };
     for (std::size_t i = 0; i < line.words.size(); i++) {
         if (i > 0) {
-            add(U' ', space_style);
+            add(U' ', gap_style(line.words[i - 1], line.words[i], space_style));
         }
         for (const Piece& piece : line.words[i].pieces) {
             for (const char32_t c : decode_utf8(piece.text)) {

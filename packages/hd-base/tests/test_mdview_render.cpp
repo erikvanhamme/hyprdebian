@@ -5,7 +5,9 @@
 // wider than the width, also with the scaled headings of kitty mode, a
 // justified line fills the width exactly, the output has no blank line at its
 // start or end, text mode writes no escape at all and NO_COLOR no style, and
-// every chunk of a scaled H2 and H3 carries the width that holds it.
+// every chunk of a scaled H2 and H3 carries the width that holds it, the
+// inline styles have their SGR, use no background colour and do not change
+// the layout.
 //
 // make test in the package directory compiles and runs it, in that
 // directory; it prints a line for every check that fails and exits with 1
@@ -202,6 +204,9 @@ void test_fixtures()
         {"headings", "kitty-nocolor", settings(mdview::Mode::kitty, 40, true, false)},
         {"headings", "plain", settings(mdview::Mode::plain, 40, true, true)},
         {"headings", "text", text_mode(40)},
+        {"inline", "plain", settings(mdview::Mode::plain, 40, true, true)},
+        {"inline", "nocolor", settings(mdview::Mode::plain, 40, true, false)},
+        {"inline", "text", text_mode(40)},
     };
     for (const Fixture& fixture : list) {
         const std::string out = mdview::render(read_file(fixtures + fixture.name + ".md"), fixture.settings);
@@ -219,7 +224,7 @@ void test_fixtures()
 void test_width()
 {
     const std::vector<std::string> names = {"paragraphs", "long-words", "wide", "front-matter",
-                                            "front-matter-unclosed", "blocks", "headings"};
+                                            "front-matter-unclosed", "blocks", "headings", "inline"};
     for (const std::string& name : names) {
         const std::string markdown = read_file(fixtures + name + ".md");
         for (int width = 2; width <= 80; width++) {
@@ -347,7 +352,7 @@ void test_justified()
 void test_blank_lines()
 {
     const std::vector<std::string> names = {"paragraphs", "long-words", "wide", "front-matter", "blocks",
-                                            "headings"};
+                                            "headings", "inline"};
     for (const std::string& name : names) {
         const std::string out = mdview::render(read_file(fixtures + name + ".md"), text_mode(40));
         check(!out.empty() && out.front() != '\n', name + ": no blank line at the start");
@@ -403,6 +408,108 @@ void test_inline_text()
     check(mdview::render("Tabs\tare\tspaces", text_mode(40)) == "Tabs are spaces\n", "tabs are spaces");
 }
 
+/** @brief The text of an output without its SGR sequences. */
+std::string without_sgr(const std::string& out)
+{
+    std::string text;
+    for (std::size_t i = 0; i < out.size(); i++) {
+        if (out[i] == '\x1b' && i + 1 < out.size() && out[i + 1] == '[') {
+            i += 2;
+            while (i < out.size() && !(out[i] >= '@' && out[i] <= '~')) {
+                i++;
+            }
+        } else {
+            text.push_back(out[i]);
+        }
+    }
+    return text;
+}
+
+/** @brief The parameters of the SGR sequences of an output. */
+std::vector<int> sgr_parameters(const std::string& out)
+{
+    std::vector<int> list;
+    std::size_t pos = 0;
+    while ((pos = out.find("\x1b[", pos)) != std::string::npos) {
+        pos += 2;
+        const std::size_t end = out.find('m', pos);
+        if (end == std::string::npos) {
+            check(false, "an SGR sequence without its end");
+            break;
+        }
+        std::size_t start = pos;
+        while (start <= end) {
+            std::size_t next = out.find_first_of(";m", start);
+            list.push_back(std::atoi(out.substr(start, next - start).c_str()));
+            start = next + 1;
+        }
+        pos = end + 1;
+    }
+    return list;
+}
+
+/** @brief Bold, italic, strikethrough, inline code and links, each in its SGR. */
+void test_inline_styles()
+{
+    const auto plain = settings(mdview::Mode::plain, 40, true, true);
+    const auto styled = [&](const std::string& markdown) { return mdview::render(markdown, plain); };
+    check(styled("**a**") == "\x1b[0;1ma\x1b[0m\n", "bold is SGR 1");
+    check(styled("*a*") == "\x1b[0;3ma\x1b[0m\n", "italic is SGR 3");
+    check(styled("~~a~~") == "\x1b[0;9ma\x1b[0m\n", "strikethrough is SGR 9");
+    check(styled("***a***") == "\x1b[0;1;3ma\x1b[0m\n", "bold italic combines 1 and 3");
+    check(styled("~~**a**~~") == "\x1b[0;1;9ma\x1b[0m\n", "struck bold combines 1 and 9");
+    check(styled("x `a b` y") == "x \x1b[0;93ma b\x1b[0m y\x1b[0m\n", "inline code in bright yellow");
+    check(styled("[a b](https://example.org/u)") == "\x1b[0;4;34ma b\x1b[0m\n",
+          "link text underlined in blue, over its spaces, without the URL");
+    check(styled("[`a`](u)") == "\x1b[0;4;34ma\x1b[0m\n", "code in a link has the style of the link");
+    check(styled("<https://example.org/a>") == "\x1b[0;4;34mhttps://example.org/a\x1b[0m\n",
+          "an autolink shows its URL as a link");
+    check(styled("see https://example.org/b") == "see \x1b[0;4;34mhttps://example.org/b\x1b[0m\n",
+          "a bare URL is an autolink");
+    check(styled("**a** b") == "\x1b[0;1ma\x1b[0m b\x1b[0m\n", "the space after a style is plain");
+
+    // Inline code is broken only when it is longer than the line, and then at the width.
+    check(mdview::render("aaaa `b c d` e", text_mode(8)) == "aaaa\nb c d e\n", "inline code is not broken");
+    check(mdview::render("`abc def ghi`", text_mode(5)) == "abc d\nef gh\ni\n",
+          "inline code longer than the line is broken at the width");
+    check(mdview::render("one two `three four`", text_mode(16, false)) == "one two\nthree four\n",
+          "inline code at the end of a line goes to the next one whole");
+
+    // HTML: inline HTML literally, HTML blocks and comments not at all.
+    check(mdview::render("<div>\nhidden\n</div>\n\nshown", text_mode(40)) == "shown\n", "an HTML block is left out");
+    check(mdview::render("<!-- a\nnote -->\n\nshown", text_mode(40)) == "shown\n",
+          "an HTML comment on its own is left out");
+    check(mdview::render("a <b>raw</b> c", text_mode(40)) == "a <b>raw</b> c\n", "inline HTML is printed literally");
+
+    // No URL, no OSC 8, no background colour; with NO_COLOR and in text mode the same layout without escapes.
+    const std::string markdown = read_file(fixtures + "inline.md");
+    for (const int width : {12, 25, 40, 61}) {
+        const std::string at = " at " + std::to_string(width);
+        const std::string out = mdview::render(markdown, settings(mdview::Mode::plain, width, true, true));
+        const std::string text = mdview::render(markdown, text_mode(width));
+        check(out.find("\x1b]8;") == std::string::npos, "no OSC 8" + at);
+        check(text.find("example.org/docs") == std::string::npos, "no URL of a link" + at);
+        check(without_sgr(out) == text, "styles do not change the layout" + at);
+        check(mdview::render(markdown, settings(mdview::Mode::plain, width, true, false)) == text,
+              "NO_COLOR: the layout of text mode" + at);
+        for (const int p : sgr_parameters(out)) {
+            const bool allowed = p == 0 || p == 1 || p == 3 || p == 4 || p == 9 || (p >= 30 && p <= 37) ||
+                                 (p >= 90 && p <= 97);
+            check(allowed, "only foreground colours of the palette" + at + ": SGR " + std::to_string(p));
+        }
+        const auto lines = lines_of(out);
+        for (std::size_t i = 0; i + 1 < lines.size(); i++) {
+            const std::string plain_line = without_sgr(lines[i]);
+            const std::string plain_next = without_sgr(lines[i + 1]);
+            const mdview::WidthLocale locale;
+            if (!plain_line.empty() && !plain_next.empty() && plain_line.find(' ') != std::string::npos &&
+                mdview::text_width(plain_line) < width) {
+                check(false, "a styled justified line that does not fill the width" + at + ": " + plain_line);
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main()
@@ -416,6 +523,7 @@ int main()
     test_escapes();
     test_front_matter();
     test_inline_text();
+    test_inline_styles();
     if (failures > 0) {
         std::printf("test_mdview_render: %d checks failed\n", failures);
         return 1;

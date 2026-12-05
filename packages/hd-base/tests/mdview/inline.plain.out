@@ -1,0 +1,22 @@
+Text    in    [0;1mbold[0m,    in   [0;3mitalic[0m,   in[0m
+[0;9mstrikethrough[0m  and  in [0;1;3mbold italic[0m, with[0m
+[0;1mbold  and[0m [0;1;3mnested italic[0m [0;1min it[0m and [0;1;9mstruck[0m
+[0;1;9mbold[0m.[0m
+[0m
+Run  [0;93mmake test[0m in the package directory,[0m
+or [0;93mhd-mdview --width 40 README.md[0m to try[0m
+a    width.    A   line   can   end   in[0m
+[0;93minline code that is long[0m
+[0m
+See  [0;4;34mthe documentation of HyprDebian[0m for[0m
+more, or [0;1;4;34ma bold link[0m, or [0;4;34mcode in a link[0m.[0m
+An autolink: [0;4;34mhttps://example.org/a/b[0m and[0m
+a bare one, [0;4;34mhttps://example.org/c[0m.[0m
+[0m
+The  command  exits with [0;93mexit <code>[0m, or[0m
+prints  <name> and <b>raw</b> HTML as it[0m
+is written.[0m
+[0m
+Before a comment and after it.[0m
+[0m
+The end.[0m

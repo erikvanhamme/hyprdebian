@@ -40,7 +40,7 @@ buildenv/Dockerfile
 | `text.cpp` | UTF-8 and the widths of characters, from `wcwidth` of glibc in the locale `C.UTF-8`. |
 
 `make test` in `packages/hd-base` runs the Python tests, then compiles the C++ tests in a container of `hd-build:unstable` and runs them on the computer itself, which needs `libmd4c0`, see [Build requirements](../HyprDebian/Build%20requirements.md). They test through the two seams only, `render` and the settings resolution, so the modules behind them can change without changing a test:
-- `test_mdview_render.cpp` renders each fixture `tests/mdview/<name>.md` with fixed settings and compares it byte for byte with `tests/mdview/<name>.<variant>.out`. Next to that it checks that no line is wider than the width at every width from 2 to 80, in plain and in kitty mode, counting the cells of the scaled headings; that a justified line fills the width exactly; that there is no blank line at the start or the end; that text mode writes no escape and `NO_COLOR` no style; that every chunk of a scaled H2 and H3 carries the `w` that holds it, with an empty row under every scaled line; and that ATX and setext headings render the same.
+- `test_mdview_render.cpp` renders each fixture `tests/mdview/<name>.md` with fixed settings and compares it byte for byte with `tests/mdview/<name>.<variant>.out`. Next to that it checks that no line is wider than the width at every width from 2 to 80, in plain and in kitty mode, counting the cells of the scaled headings; that a justified line fills the width exactly; that there is no blank line at the start or the end; that text mode writes no escape and `NO_COLOR` no style; that every chunk of a scaled H2 and H3 carries the `w` that holds it, with an empty row under every scaled line; that ATX and setext headings render the same; that bold, italic, strikethrough, inline code and links have their SGR, without a URL, an OSC 8 or a background colour; that inline code is broken only when it is longer than the line; that HTML blocks and comments are left out and inline HTML is not; and that the styles do not change the layout, so the styled output without its SGR is that of text mode, and justified styled lines fill the width.
 - `test_mdview_settings.cpp` checks every rule of the mode, the width, `NO_COLOR`, the input and the errors with exit status 2.
 
 After a change to the layout, `MDVIEW_WRITE_FIXTURES=1 build/tests/test_mdview_render` writes the `.out` files anew; read them through before they are committed.
@@ -78,6 +78,23 @@ In kitty mode H1, H2 and H3 are drawn bigger with the text sizing protocol of ki
 A line of a scaled heading takes two rows, and the layout leaves the second row empty for it. A long heading wraps at the most characters whose cells still fit the width at its size, about half the width for H1, 60% for H2 and 75% for H3; it never runs past the width. A heading that does not fit the width at its size at all, a wide character at a width of 3, is drawn at the normal size. The size is part of the layout, so it stays with `NO_COLOR`; only the bold and the colours go.
 
 Outside kitty mode the headings are all of the normal size. The line under H1 and H2 is as wide as the width, in the colour of the heading, and stays in text mode, without its colour.
+
+## Styles
+| Markdown | Style |
+| --- | --- |
+| `**bold**` | bold, SGR 1 |
+| `*italic*` | italic, SGR 3 |
+| `~~strikethrough~~` | strikethrough, SGR 9 |
+| `***bold italic***` | bold and italic; nested styles combine in the same way |
+| `` `inline code` `` | bright yellow, colour 11, without a background |
+| `[text](url)` | the text underlined in blue, colour 4, without the URL |
+| `<https://…>` and a bare URL | the URL, underlined in blue |
+
+Links are never clickable: there is no OSC 8, and the URL of a link with a text of its own is left out. Code in the text of a link is in the style of the link. The spaces between two words in the same style have that style too, so the underline of a link and a strikethrough go on over them, also when justification widens them.
+
+The spaces of inline code belong to it, so it is never broken across lines; it moves to the next line whole, unless it is longer than the line, and then it is broken at the width as a long word is. Its spaces are not widened by justification.
+
+The widths count only the cells of the text, not the escapes, so styled lines are justified exactly as unstyled ones are. With `NO_COLOR` and in text mode no SGR is written, and the layout is the same.
 
 ## Modes
 | Mode | When | Output |
