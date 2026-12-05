@@ -67,7 +67,9 @@ which switches the HyprDebian repository and suite of apt,
 .BR hd-firmware (8),
 which finds and installs the firmware packages that the hardware needs,
 .BR hd-harden (8),
-which hardens the SSH server, the kernel, the home directories and the firewall, and
+which hardens the SSH server, the kernel, the home directories and the firewall,
+.BR hd-mdview (1),
+which shows a markdown file readably in the terminal, and
 the files
 that new users
 get in their home directory, from
@@ -452,6 +454,9 @@ Brings the files of
 .I /etc/skel
 into the home directory.
 .TP
+.I /usr/bin/hd-mdview
+Shows a markdown file readably in the terminal.
+.TP
 .I /usr/bin/hd-config-update
 .TQ
 .I /usr/bin/hd-config-remove
@@ -598,6 +603,7 @@ at boot; the installation of the package makes it too.
 .BR hd-reboot-check (1),
 .BR hd-reboot (1),
 .BR hd-sync-skel (1),
+.BR hd-mdview (1),
 .BR hd-issue (8),
 .BR hd-link-repo (8),
 .BR hd-firmware (8),

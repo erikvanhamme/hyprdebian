@@ -1,0 +1,120 @@
+.TH HD-MDVIEW 1 "December 2026" "hd-base" "HyprDebian"
+.SH NAME
+hd-mdview \- show a markdown file readably in the terminal
+.SH SYNOPSIS
+.B hd-mdview
+.RB [ \-\-width
+.IR N ]
+.RB [ \-\-ragged ]
+.RB [ \-\-plain ]
+.RI [ FILE ]
+.SH DESCRIPTION
+.B hd-mdview
+reads the markdown file
+.IR FILE ,
+or standard input when there is none or it is
+.BR \- ,
+renders it once for the width of the window, writes it to standard output
+and exits, as
+.BR cat (1)
+does. There is no pager: a long document scrolls, and stays in the
+scrollback of the terminal. To page through it, pipe it into
+.BR "less \-R" .
+.PP
+The markdown is CommonMark, with the tables, strikethrough and task lists of
+GitHub, parsed by md4c. YAML front matter at the very start of the file, a
+first line
+.B \-\-\-
+up to the next line
+.B \-\-\-
+or
+.BR ... ,
+is left out. Inline HTML, such as a placeholder
+.I <name>
+in the text, is shown as it is written; HTML blocks and HTML comments are
+left out. Control characters in the file are never written to the terminal.
+.SS Layout
+The text is as wide as the window minus 2 columns, left-aligned, or 80
+columns when standard output is not a terminal. Paragraphs are reflowed and
+justified: spaces are added between the words so that both edges are
+straight, spread evenly from the left, but not in the last line of a
+paragraph, nor in a line that ends in a hard break. Lines break only at
+spaces, without hyphenation; a word that is longer than the line starts on a
+new line and is broken at the width. Wide characters, as those of Chinese
+and Japanese and most emoji, take two columns, and combining marks none.
+Blocks are one blank line apart, and the output does not end in a blank
+line.
+.PP
+Headings, lists, block quotes, code blocks and tables do not have a layout of
+their own yet: their text is laid out as a paragraph, each table row as one.
+A thematic break shows nothing yet, and an image shows its alt text.
+.SS Modes
+.TP
+.B kitty
+When
+.B TERM
+is
+.B xterm\-kitty
+or
+.B KITTY_WINDOW_ID
+is set, and standard output is a terminal. For now it writes the same as
+plain mode.
+.TP
+.B plain
+In another terminal, or with
+.BR \-\-plain :
+the same layout, with the styles of the terminal (SGR) only. Every line ends
+in a reset of the styles.
+.TP
+.B text
+When standard output is not a terminal, as a pipe or a file: the same layout,
+without any escape sequence.
+.PP
+With
+.B NO_COLOR
+set and not empty, no styles are written in any mode; the layout stays the
+same.
+.SH OPTIONS
+.TP
+.BI \-\-width " N\fR, " \-\-width= N
+Lay the text out
+.I N
+columns wide, from 1 to 10000, in place of the width of the window.
+.TP
+.B \-\-ragged
+Do not justify paragraphs: one space between words, and a ragged right edge.
+.TP
+.B \-\-plain
+Plain mode, also when standard output is not a terminal, for
+.BR "less \-R" .
+.TP
+.BR \-h ", " \-\-help
+Show the usage line and exit.
+.TP
+.B \-\-
+Take the next argument as the file, also when it starts with
+.BR \- .
+.SH EXIT STATUS
+0 when the document was rendered; 1 when the input cannot be read or the
+output cannot be written; 2 for an unknown or malformed option, or more than
+one file, with the usage line on standard error.
+.SH ENVIRONMENT
+.TP
+.B TERM\fR, \fBKITTY_WINDOW_ID
+Tell kitty mode from plain mode.
+.TP
+.B NO_COLOR
+When set and not empty, no styles.
+.SH EXAMPLES
+.TP
+.B hd-mdview notes.md
+Show a file.
+.TP
+.B hd-mdview \-\-plain FILE | less \-R
+Page through a file, with its styles.
+.TP
+.B hd-mdview FILE > out.txt
+Write the layout as plain text.
+.SH SEE ALSO
+.BR hd-base (7),
+.BR less (1)

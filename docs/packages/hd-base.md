@@ -6,13 +6,14 @@ It installs `hd-up`, which upgrades the system after a ZFS snapshot, by hand and
 It also holds the parts that every hyprdebian system shares, each with a page of its own:
 - [hd-config](hd-config.md): the hyprdebian configuration in `/etc/hyprdebian/config.json`, where hyprdebian packages keep their settings, and that of each user in `~/.config/hyprdebian/config.json`, with `hd-config-update` and `hd-config-remove`;
 - [hd-network](hd-network.md): the network configuration, rendered into the systemd-networkd files by `hd-network-render` and changed with `hd-network-iface` and `hd-network-bridge`, and the `.link` files that name the network interfaces by their path;
-- [hd-secboot](hd-secboot.md): the Secure Boot keys of the owner, which the postinst generates in `/etc/hyprdebian/secboot` with `hd-secboot` when they are not there yet; `hd-secboot` also writes them in the firmware and turns Secure Boot on and off.
+- [hd-secboot](hd-secboot.md): the Secure Boot keys of the owner, which the postinst generates in `/etc/hyprdebian/secboot` with `hd-secboot` when they are not there yet; `hd-secboot` also writes them in the firmware and turns Secure Boot on and off;
+- [hd-mdview](hd-mdview.md): `hd-mdview`, which shows a markdown file readably in the terminal, compiled with md4c.
 
 These were the packages `hd-config`, `hd-network` and `hd-secboot` before. `hd-base` conflicts with them, replaces and provides them, so an upgrade removes them; the configuration and the keys stay.
 
 When a package becomes part of every hyprdebian system, it is added to the `Depends` of `hd-base`, to its man page and to this page.
 
-The package comes with man pages: `man hd-base` describes the package, `man hd-up`, `man hd-reboot-check`, `man hd-reboot` (also `man hd-poweroff`), `man hd-sync-skel`, `man hd-issue`, `man hd-link-repo`, `man hd-firmware`, `man hd-harden` and `man hd-rollback` the commands. The man pages of the shared parts are listed on their pages.
+The package comes with man pages: `man hd-base` describes the package, `man hd-up`, `man hd-reboot-check`, `man hd-reboot` (also `man hd-poweroff`), `man hd-sync-skel`, `man hd-mdview`, `man hd-issue`, `man hd-link-repo`, `man hd-firmware`, `man hd-harden` and `man hd-rollback` the commands. The man pages of the shared parts are listed on their pages.
 
 ## Building the package
 The package is built from `packages/hd-base` in this repository:
@@ -21,9 +22,9 @@ cd packages/hd-base
 make deb
 ```
 
-This builds `build/hd-base_<version>_all.deb`. Its version is the version of HyprDebian, from `version.json` in the root of this repository, which is raised for every change to a package or the installer; hd-base has no version of its own. Install it with:
+This builds `build/trixie/hd-base_<version>_amd64.deb` and `build/unstable/hd-base_<version>_amd64.deb`. As [hd-mdview](hd-mdview.md) is compiled, the package is built for each suite, in a container of the build image of that suite, so it needs docker; the binary of each links to the libraries of its suite, and the Depends get them from `dpkg-shlibdeps`. `make` in the root puts each package in the folder of its suite only. Its version is the version of HyprDebian, from `version.json` in the root of this repository, which is raised for every change to a package or the installer; hd-base has no version of its own. Install the package of the suite of the system with:
 ```
-sudo apt install ./build/hd-base_<version>_all.deb
+sudo apt install ./build/<suite>/hd-base_<version>_amd64.deb
 ```
 
 The files involved are:
@@ -92,16 +93,16 @@ packages/hd-base/tests/test_job.py
 packages/hd-base/tests/test_work.py
 ```
 
-The files of the shared parts are listed on their pages: [hd-config](hd-config.md#building-the-package), [hd-network](hd-network.md#building-the-package) and [hd-secboot](hd-secboot.md#building-the-package).
+The files of the shared parts are listed on their pages: [hd-config](hd-config.md#building-the-package), [hd-network](hd-network.md#building-the-package), [hd-secboot](hd-secboot.md#building-the-package) and [hd-mdview](hd-mdview.md#building-the-package).
 
-`make test` runs the tests in `packages/hd-base/tests`, see [Firmware](#firmware), [hd-up](#hd-up), [hd-rollback](#hd-rollback), [hd-reboot-check](#hd-reboot-check), [hd-issue](#hd-issue), [hd-harden](#hd-harden), [Jobs](#jobs), [Work lock](#work-lock) and [hd-secboot](hd-secboot.md#tests).
+`make test` runs the tests in `packages/hd-base/tests`, see [Firmware](#firmware), [hd-up](#hd-up), [hd-rollback](#hd-rollback), [hd-reboot-check](#hd-reboot-check), [hd-issue](#hd-issue), [hd-harden](#hd-harden), [Jobs](#jobs), [Work lock](#work-lock) and [hd-secboot](hd-secboot.md#tests): first the Python tests, then the C++ tests of [hd-mdview](hd-mdview.md#building-the-package), which it compiles in a container of `hd-build:unstable`.
 
 ## Packages
 The installer starts from the minimal base of Debian, the `minbase` variant of debootstrap, so these are all the packages besides the required ones of Debian.
 
 | Group | Packages |
 | --- | --- |
-| hyprdebian | `python3` and `sudo`, for `hd-up`; `python3-jinja2`, for `hd-link-repo`, `hd-harden` and `hd-network-render`; `kbd`, for Num Lock on the console; `kmod`, for `hd-firmware`. |
+| hyprdebian | `python3` and `sudo`, for `hd-up`; `python3-jinja2`, for `hd-link-repo`, `hd-harden` and `hd-network-render`; `kbd`, for Num Lock on the console; `kmod`, for `hd-firmware`; `libmd4c0`, `libstdc++6`, `libgcc-s1` and `libc6`, for `hd-mdview`, which `dpkg-shlibdeps` finds. |
 | Init | `systemd`, also for the network, `systemd-sysv` and `udev`. |
 | Secure Boot | `openssl`, `efitools` and `sbsigntool`, which make the keys, enroll them and sign EFI files with them; see [hd-secboot](hd-secboot.md). |
 | Remote access and firewall | `openssh-server` and `openssh-client`, the ssh server and client, which `openssh-server` no longer pulls in; `kitty-terminfo` so that the kitty terminal works over ssh; `ufw`, the firewall. |

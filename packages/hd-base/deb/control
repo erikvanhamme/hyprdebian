@@ -1,6 +1,6 @@
 Package: hd-base
 Version: @VERSION@
-Architecture: all
+Architecture: @ARCH@
 Maintainer: Erik Van Hamme <erik.vanhamme@gmail.com>
 Installed-Size: @INSTALLED_SIZE@
 Depends: python3, python3-jinja2, sudo, kbd, systemd, systemd-sysv, udev, kmod,
@@ -14,7 +14,7 @@ Depends: python3, python3-jinja2, sudo, kbd, systemd, systemd-sysv, udev, kmod,
  systemd-resolved, libpam-systemd, libnss-systemd,
  nano, less, procps,
  eza, fzf, psmisc, bash-completion, command-not-found, man-db, apt-file,
- systemd-zram-generator
+ systemd-zram-generator, @PROGRAM_DEPENDS@
 Conflicts: zram-tools, hd-config, hd-network, hd-secboot
 Replaces: hd-config, hd-network, hd-secboot
 Provides: hd-config, hd-network, hd-secboot
@@ -38,6 +38,7 @@ Description: HyprDebian base system
  that the hardware needs, hd-up, which upgrades the system after a ZFS snapshot,
  hd-rollback, which undoes an upgrade from the recovery rows of the boot menu,
  hd-reboot and hd-poweroff, which work on a desktop and without one,
+ hd-mdview, which renders a markdown file readably in the terminal,
  and the files that new users get in their home directory: aliases for eza,
  fzf, yazi and ffmpeg, and a nano config, with hd-sync-skel,
  which brings them into an existing home directory. It adds ~/.local/bin to

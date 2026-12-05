@@ -2,8 +2,11 @@
 # hyprdebian system has, and holds the configuration database, the network
 # configuration and the Secure Boot keys of every system.
 #
-#   make deb    build build/hd-base_$(DEB_VERSION)_all.deb, with the version
-#               from ../../version.json, the version of HyprDebian. It
+#   make deb    build build/<suite>/hd-base_$(DEB_VERSION)_$(ARCH).deb for
+#               each suite in SUITES, trixie and unstable, with the version
+#               from ../../version.json, the version of HyprDebian. It is
+#               compiled, so it is built for each suite, in the build image
+#               of that suite, and for the architecture of this machine. It
 #               installs:
 #                 /etc/hyprdebian/version.json
 #                                             ../../version.json, which the
@@ -27,6 +30,19 @@
 #                                             of the user for other users
 #                 /usr/bin/hd-config-remove   removes keys from that
 #                                             configuration
+#                 /usr/bin/hd-mdview          renders a markdown file for
+#                                             the terminal, compiled from
+#                                             mdview/src/ with md4c by
+#                                             mdview/build.sh, in a
+#                                             container of the build image
+#                                             of the suite,
+#                                             hd-build:<suite> of
+#                                             buildenv/Dockerfile, which
+#                                             make deb builds first, into
+#                                             build/<suite>/programs; later
+#                                             builds reuse it until a source
+#                                             changes or make clean removes
+#                                             it
 #                 /usr/sbin/hd-issue          writes the login banner in
 #                                             /etc/issue
 #                 /usr/sbin/hd-link-repo      switches the HyprDebian
@@ -99,7 +115,9 @@
 #                                             makes the work lock
 #                 /usr/share/man/man*/*.gz    the man pages in man/
 #               with the control file deb/control, whose Depends are the
-#               packages of the base system, the maintainer scripts
+#               packages of the base system and the libraries of hd-mdview
+#               that dpkg-shlibdeps finds in the container, the maintainer
+#               scripts
 #               deb/postinst, which masks the units HyprDebian does not use,
 #               points /etc/resolv.conf at the name servers, empties
 #               /etc/motd, diverts 10-uname and /etc/issue of base-files,
@@ -121,10 +139,20 @@
 #               Raise the version in ../../version.json for every change to a
 #               package or the installer.
 #   make deb-path
-#               print the path of the package that make deb builds,
-#               relative to this directory, for the Makefile in the root
+#               print the packages that make deb builds, as
+#               <suite>:build/<suite>/<package>.deb, relative to this
+#               directory, for the Makefile in the root, which puts each
+#               only in the repository of its suite
 #   make test   run the unittest tests in tests/, which need Python and
-#               ssh-keygen only
+#               ssh-keygen only, then compile each tests/test_*.cpp with
+#               TEST_SOURCES into build/tests/, with make test-binaries in a
+#               container of hd-build:unstable, which it builds first, and
+#               run them on this computer, which needs libmd4c0 and the
+#               libstdc++ of unstable; the C++ tests render the fixtures in
+#               tests/mdview/
+#   make test-binaries
+#               compile the C++ tests without running them, without a
+#               container; make test runs it in the container
 #   make clean  remove build/
 
 BUILD := build
@@ -134,13 +162,25 @@ DEB_NAME := hd-base
 # The version of HyprDebian, in the root of the repository, is the version of hd-base.
 VERSION_FILE := ../../version.json
 DEB_VERSION := $(shell $(PYTHON) -c 'import json; v = json.load(open("$(VERSION_FILE)")); print("%d.%d" % (v["major"], v["minor"]))')
-DEB := $(BUILD)/$(DEB_NAME)_$(DEB_VERSION)_all.deb
-STAGE := $(BUILD)/deb
+# hd-mdview is compiled, so the package is for the architecture of this machine, on which the
+# container runs, and for each suite, in the build image of that suite, as the binary needs the
+# libraries of the release it is compiled on.
+ARCH := $(shell dpkg --print-architecture)
+SUITES := trixie unstable
+DEBS := $(foreach suite,$(SUITES),$(BUILD)/$(suite)/$(DEB_NAME)_$(DEB_VERSION)_$(ARCH).deb)
+# The staged root of the package of a suite, next to it, in the recipe of the package.
+STAGE = $(@D)/deb
+# hd-mdview, compiled by mdview/build.sh into build/<suite>/programs, with the file depends, its
+# Depends from dpkg-shlibdeps.
+PROGRAMS := $(foreach suite,$(SUITES),$(BUILD)/$(suite)/programs)
+MDVIEW_SOURCES := mdview/build.sh $(wildcard mdview/src/*.cpp) $(wildcard mdview/src/*.hpp)
 # The files of the system, by their path below etc/ and usr/.
 ETC := $(shell find etc -type f)
 USR := $(shell find usr -type f)
 # The commands, installed in /usr/bin.
 COMMANDS := hd-up hd-reboot-check hd-reboot hd-poweroff hd-sync-skel hd-config-update hd-config-remove
+# The compiled commands, installed in /usr/bin from build/<suite>/programs.
+BINARIES := hd-mdview
 # The commands for root, installed in /usr/sbin.
 SBIN_COMMANDS := hd-issue hd-link-repo hd-network-render \
 	hd-network-iface hd-network-bridge hd-secboot hd-firmware hd-harden
@@ -159,31 +199,59 @@ PYTHON_LIB_DIR := /usr/lib/python3/dist-packages/hyprdebian
 PYTHON_LIB := $(wildcard lib/hyprdebian/*.py)
 # The man pages, named <page>.<section>. hd-poweroff.1 includes hd-reboot.1.
 MANPAGES := man/hd-base.7 man/hd-up.1 man/hd-reboot-check.1 man/hd-reboot.1 man/hd-poweroff.1 man/hd-sync-skel.1 \
+	man/hd-mdview.1 \
 	man/hd-issue.8 man/hd-link-repo.8 man/hd-firmware.8 man/hd-harden.8 man/hd-rollback.8 \
 	man/hd-config.7 man/hd-config-update.1 man/hd-config-remove.1 \
 	man/hd-network.7 man/hd-network-render.8 man/hd-network-iface.8 man/hd-network-bridge.8 \
 	man/hd-secboot.7 man/hd-secboot.8
 
-.PHONY: deb deb-path test clean
+# The C++ tests: each tests/test_<name>.cpp is a binary of its own, linked with TEST_SOURCES, the
+# sources of hd-mdview but main.cpp. They are compiled in the build image of unstable.
+TEST_SUITE := unstable
+TESTS := $(wildcard tests/test_*.cpp)
+TEST_SOURCES := $(filter-out mdview/src/main.cpp,$(wildcard mdview/src/*.cpp))
+TEST_BINARIES := $(TESTS:tests/%.cpp=$(BUILD)/tests/%)
+TEST_CXXFLAGS := -std=c++23 -O2 -g -Wall -Wextra -Wno-missing-field-initializers -Imdview/src
 
-deb: $(DEB)
+include ../../buildenv/buildenv.mk
+
+.PHONY: deb deb-path test test-binaries clean
+
+deb: $(DEBS)
 
 deb-path:
-	@echo $(DEB)
+	@for suite in $(SUITES); do \
+		echo "$$suite:$(BUILD)/$$suite/$(DEB_NAME)_$(DEB_VERSION)_$(ARCH).deb"; \
+	done
 
-$(BUILD):
+$(BUILD) $(BUILD)/tests:
 	mkdir -p $@
 
-# The package is built from a staged root in build/deb. dpkg-deb makes all
+# hd-mdview of each suite, compiled by mdview/build.sh in a container of the build image of the
+# suite, as the user who runs make, into a temporary directory, so a build that fails leaves no
+# programs directory behind.
+$(PROGRAMS): $(BUILD)/%/programs: $(MDVIEW_SOURCES)
+	rm -rf $@ $@.tmp
+	mkdir -p $@.tmp
+	$(call build-image,$*)
+	$(call in-build,$*, \
+		--user $$(id -u):$$(id -g) \
+		-v $(CURDIR):$(CURDIR) \
+		-w $(CURDIR), \
+		bash mdview/build.sh $@.tmp)
+	mv $@.tmp $@
+
+# The package of each suite is built from a staged root in build/<suite>/deb. dpkg-deb makes all
 # files owned by root.
-$(DEB): $(VERSION_FILE) $(COMMANDS) $(SBIN_COMMANDS) hd-rollback initramfs/hd-rollback $(TEMPLATES) $(NETWORK_TEMPLATES) \
+$(DEBS): $(BUILD)/%/$(DEB_NAME)_$(DEB_VERSION)_$(ARCH).deb: $(BUILD)/%/programs $(VERSION_FILE) $(COMMANDS) $(SBIN_COMMANDS) hd-rollback initramfs/hd-rollback $(TEMPLATES) $(NETWORK_TEMPLATES) \
 		lib/hd_network.py $(PYTHON_LIB) $(ETC) $(USR) deb/control deb/postinst deb/prerm deb/postrm deb/triggers \
-		$(MANPAGES) | $(BUILD)
+		$(MANPAGES)
 	rm -rf $(STAGE)
 	install -d $(STAGE)/DEBIAN $(STAGE)/usr/bin $(STAGE)/usr/sbin $(STAGE)$(TEMPLATE_DIR) \
 		$(STAGE)$(NETWORK_TEMPLATE_DIR) $(STAGE)$(NETWORK_LIB_DIR) $(STAGE)$(PYTHON_LIB_DIR) \
 		$(STAGE)$(LIB_DIR) $(STAGE)$(INITRAMFS_HOOK_DIR)
 	install -m 0755 $(COMMANDS) $(STAGE)/usr/bin/
+	install -m 0755 $(addprefix $(BUILD)/$*/programs/,$(BINARIES)) $(STAGE)/usr/bin/
 	install -m 0755 $(SBIN_COMMANDS) $(STAGE)/usr/sbin/
 	install -m 0755 hd-rollback $(STAGE)$(LIB_DIR)/
 	install -m 0755 initramfs/hd-rollback $(STAGE)$(INITRAMFS_HOOK_DIR)/
@@ -208,15 +276,36 @@ $(DEB): $(VERSION_FILE) $(COMMANDS) $(SBIN_COMMANDS) hd-rollback initramfs/hd-ro
 		chmod 0644 $$dir/$$(basename $$page).gz; \
 	done
 	sed -e 's/@VERSION@/$(DEB_VERSION)/' \
+		-e 's/@ARCH@/$(ARCH)/' \
+		-e "s/@PROGRAM_DEPENDS@/$$(cat $(BUILD)/$*/programs/depends)/" \
 		-e "s/@INSTALLED_SIZE@/$$(du -sk --apparent-size --exclude=DEBIAN $(STAGE) | cut -f1)/" \
 		deb/control > $(STAGE)/DEBIAN/control
 	install -m 0755 deb/postinst deb/prerm deb/postrm $(STAGE)/DEBIAN/
 	install -m 0644 deb/triggers $(STAGE)/DEBIAN/
 	dpkg-deb --root-owner-group --build $(STAGE) $@
 
-# The tests write no bytecode, so they leave nothing behind in tests/.
+$(BUILD)/tests/%: tests/%.cpp $(TEST_SOURCES) $(wildcard mdview/src/*.hpp) | $(BUILD)/tests
+	$(CXX) $(TEST_CXXFLAGS) -o $@ $< $(TEST_SOURCES) -lmd4c
+
+test-binaries: $(TEST_BINARIES)
+
+# The Python tests write no bytecode, so they leave nothing behind in tests/. The container of the
+# C++ tests has this directory at the same path, buildenv/ for the include above and the version
+# file, and compiles as the user who runs make, so the binaries in build/tests/ are theirs. They
+# run in this directory, where they find their fixtures.
 test:
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s tests -p 'test_*.py'
+	$(call build-image,$(TEST_SUITE))
+	$(call in-build,$(TEST_SUITE), \
+		--user $$(id -u):$$(id -g) \
+		-v $(CURDIR):$(CURDIR) \
+		-v $(BUILDENV_SRC):$(BUILDENV_SRC):ro \
+		-v $(abspath $(VERSION_FILE)):$(abspath $(VERSION_FILE)):ro \
+		-w $(CURDIR), \
+		make -j$$(nproc) test-binaries)
+	for test in $(TEST_BINARIES); do \
+		$$test || exit 1; \
+	done
 
 clean:
 	rm -rf $(BUILD)

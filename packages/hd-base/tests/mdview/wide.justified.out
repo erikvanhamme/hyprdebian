@@ -1,0 +1,15 @@
+Wide   characters   take   two
+columns:
+日本語のテキストは二つの列を使
+います  and  the  line  breaks
+count them.
+
+Combining   marks  take  none:
+café  is  café,  and the é é é
+line up the same as é é é.
+
+Emoji  are  wide too: 🙂 🙂 🙂
+between  words,  and  a run of
+them
+🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂
+🙂🙂🙂 breaks at the width.

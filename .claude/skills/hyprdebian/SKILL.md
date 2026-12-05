@@ -65,6 +65,7 @@ R is read-only, U user-level, O owner-only. The man page of each command has its
 | `hd-secboot` | The Secure Boot keys of the owner (`man 7 hd-secboot`). | `--status` R; the rest O |
 | `hd-issue` | Writes the login banner. | O |
 | `hd-sync-skel` | Brings the files of `/etc/skel` into the home directory. | O |
+| `hd-mdview` | Shows a markdown file readably in the terminal, for any user. | R |
 
 Also read-only, and part of every check: `systemctl --failed`, `zpool status`, `zfs list`,
 `systemctl list-timers`, `journalctl -u <unit>`.

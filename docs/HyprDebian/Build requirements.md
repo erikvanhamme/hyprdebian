@@ -36,12 +36,13 @@ The downloads and the compiled releases are kept in `build/` of their package di
 ## The packages: make all
 `make all` in the root of the repository runs `make deb` in every package directory in `packages/` and collects the packages in `build/`, in a folder by the repos of the `deploy.json` of their package directory: `build/both` for trixie and unstable, `build/trixie` and `build/unstable` for one suite. It builds the packages one after the other, each with as many jobs at the same time as the computer has cores; `make all JOBS=1` builds one target at a time.
 
-Each package Makefile that compiles builds the image of its suite first, so `make deb` in a package directory works on its own. A package is compiled on the suite it is for: on unstable when it goes to unstable only, on trixie when it goes to both repos, as a binary built on unstable can need a newer glibc than trixie has.
+Each package Makefile that compiles builds the image of its suite first, so `make deb` in a package directory works on its own. A package is compiled on the suite it is for: on unstable when it goes to unstable only, on trixie when it goes to both repos, as a binary built on unstable can need a newer glibc than trixie has. `hd-base` and the kernels are compiled once per suite instead, and each of their packages goes to its own suite only.
 
 | Package | Built in | What happens in the container |
 | --- | --- | --- |
-| `hd-agent`, `hd-base`, `hd-buildserver`, `hd-cups`, `hd-dashboard`, `hd-docker`, `hd-installer`, `hd-laptop`, `hd-manager`, `hd-qemu-kvm`, `hd-repo` | No container | They only stage scripts, configs and man pages. |
+| `hd-agent`, `hd-buildserver`, `hd-cups`, `hd-dashboard`, `hd-docker`, `hd-installer`, `hd-laptop`, `hd-manager`, `hd-qemu-kvm`, `hd-repo` | No container | They only stage scripts, configs and man pages. |
 | `orcaslicer` | No container | Unpacks the AppImage by running it with `--appimage-extract`, which needs no FUSE, on an amd64 computer. |
+| `hd-base` | `hd-build:trixie` and `hd-build:unstable` | Compiles `hd-mdview` against md4c with the hardening flags of Debian, once per suite, and strips it; the rest are scripts, configs and man pages. |
 | `hd-backup` | `hd-build:trixie` | Compiles `blockwrite` from `blockwrite.c` with the hardening flags of Debian and strips it; its `libc6` in the Depends comes from `dpkg-shlibdeps`. |
 | `hd-bootloader` | `hd-build:trixie` | Compiles the EFI bootloader for the target `x86_64-unknown-windows` with `clang++` and links it as a PE32+ image with `lld-link`; of gnu-efi only the headers are used. |
 | `hd-desktop` | `hd-build:unstable` | Compiles hd-menu and hd-message against wayland, xkbcommon, cairo and librsvg, and strips them. |
@@ -53,13 +54,14 @@ Each package Makefile that compiles builds the image of its suite first, so `mak
 The packages compiled in a build image get their Depends from `dpkg-shlibdeps` in the container, from the libraries of the suite they are for.
 
 ## The tests and the tryouts: make test
-`make test` runs the unittest tests of `hd-dashboard`, `hd-agent`, `hd-manager`, `hd-backup` and `hd-base`, and the C++ tests of `hd-screensavers` and `hd-bootloader`. The tryouts are `make all` in `menu/` and `message/` of `hd-desktop` and in `pipes/` and `logo/` of `hd-screensavers`: they build hd-menu, hd-message, hd-pipes or hd-logo without a package, to try it.
+`make test` runs the unittest tests of `hd-dashboard`, `hd-agent`, `hd-manager`, `hd-backup` and `hd-base`, and the C++ tests of `hd-base`, `hd-screensavers` and `hd-bootloader`. The tryouts are `make all` in `menu/` and `message/` of `hd-desktop` and in `pipes/` and `logo/` of `hd-screensavers`: they build hd-menu, hd-message, hd-pipes or hd-logo without a package, to try it.
 
 The test binaries and the tryouts are compiled in the build image of the suite of their package, as `make deb` does, and run on the computer itself. That computer needs their runtime libraries:
 
 | Run | Needs on the computer |
 | --- | --- |
 | `make test` of `hd-base`, `hd-dashboard`, `hd-agent`, `hd-manager` | `python3`, only the standard library. The tests of `hd-agent` also load `packages/hd-dashboard/hd-dashboard`. |
+| `make test` of `hd-base`, its C++ tests | Unstable, for the libstdc++ of unstable (`libstdc++6`), and `libmd4c0`, which `hd-base` brings along on a HyprDebian system. |
 | `make test` of `hd-backup` | `python3`, and `blockwrite`, compiled on trixie, runs with the libc6 of trixie or unstable. Some tests are skipped without `tar`, without `unshare` (util-linux) and working unprivileged user namespaces, or when they run as root. |
 | `make test` of `hd-bootloader` | `python3`, only the standard library, and `test_table` and `test_inflate`, compiled on trixie, run with the libc6 of trixie or unstable. |
 | `make test` of `hd-screensavers` | Unstable, for the libstdc++ of unstable (`libstdc++6`). The tests need no Wayland or Vulkan. |

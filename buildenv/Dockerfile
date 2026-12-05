@@ -42,6 +42,12 @@ RUN apt-get update \
         clang lld gnu-efi wget unzip tar util-linux docker-cli docker-buildx \
     && rm -rf /var/lib/apt/lists/*
 
+# hd-mdview of hd-base, which is compiled for both suites, links to md4c.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        libmd4c-dev \
+    && rm -rf /var/lib/apt/lists/*
+
 # The live ISO of livecd/build.sh: live-build and what it runs, the boot loaders of the ISO, and
 # apt-utils for apt-ftparchive, which indexes the local repository of the hd-* packages.
 RUN apt-get update \
@@ -85,6 +91,12 @@ RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         meson ninja-build gettext libglib2.0-dev zlib1g-dev libnotcurses-core-dev libflac-dev \
         libmpg123-dev libsndfile1-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# hd-mdview of hd-base, which is compiled for both suites, links to md4c.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        libmd4c-dev \
     && rm -rf /var/lib/apt/lists/*
 
 FROM ${SUITE}

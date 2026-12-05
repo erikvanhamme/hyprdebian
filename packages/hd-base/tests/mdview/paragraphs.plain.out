@@ -1,0 +1,17 @@
+HyprDebian  is  a Debian system with the[0m
+Hyprland  desktop,  built  from packages[0m
+that each do one thing. Every system has[0m
+hd-base,  which holds the configuration,[0m
+the network and the Secure Boot keys.[0m
+[0m
+A short paragraph.[0m
+[0m
+The  spaces  in the source do not count,[0m
+nor   do   line  ends:  a  paragraph  is[0m
+reflowed to the width of the window, and[0m
+justified  so that both of its edges are[0m
+straight, but for its last line.[0m
+[0m
+One  more  paragraph,  with  a word that[0m
+ends  the  line  exactly at the width so[0m
+that the next one starts a new line.[0m
