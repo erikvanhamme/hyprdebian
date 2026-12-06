@@ -59,15 +59,23 @@ constexpr int code_colour = 11;
 constexpr int link_colour = 4;
 
 /**
+ * @brief The colour of the grey parts of the layout: the bar of a quote, a
+ *        thematic break, the gutter of code, the lines of a table and an
+ *        image that is not shown.
+ */
+constexpr int grey_colour = 8;
+
+/**
  * @brief The style of an inline run in a block of the given style: bold,
  *        italic and strikethrough add to it, inline code is bright yellow,
- *        and link text is underlined in blue, also when it is code. The alt
- *        text of an image keeps the style of the block.
+ *        and link text is underlined in blue, also when it is code. An image
+ *        that is not shown is grey, with the bold, italic and strikethrough
+ *        of the text around it, also in a link.
  */
 Style style_of(const Inline& run, const Style& base)
 {
     Style style = base;
-    if (run.kind != Inline::Kind::text) {
+    if (run.kind != Inline::Kind::text && run.kind != Inline::Kind::image) {
         return style;
     }
     if ((run.flags & bold) != 0) {
@@ -86,6 +94,10 @@ Style style_of(const Inline& run, const Style& base)
         style.underline = true;
         style.colour = link_colour;
     }
+    if (run.kind == Inline::Kind::image) {
+        style.underline = false;
+        style.colour = grey_colour;
+    }
     return style;
 }
 
@@ -101,6 +113,15 @@ Style gap_style(const Word& before, const Word& after, const Style& fallback)
         return before.pieces.back().style;
     }
     return fallback;
+}
+
+/** @brief The text of an image that is not shown: "[image: alt text]", or "[image]" without alt text. */
+std::string placeholder(const std::string& alt)
+{
+    if (alt.find_first_not_of(' ') == std::string::npos) {
+        return "[image]";
+    }
+    return "[image: " + alt + "]";
 }
 
 /**
@@ -139,8 +160,9 @@ std::vector<Token> tokenize(const Inlines& inlines, const Style& base = Style{})
         case Inline::Kind::text:
         case Inline::Kind::image: {
             const Style style = style_of(run, base);
-            const bool code_run = (run.flags & code) != 0;
-            for (const char32_t c : decode_utf8(run.text)) {
+            const bool code_run = run.kind == Inline::Kind::text && (run.flags & code) != 0;
+            const std::string text = run.kind == Inline::Kind::image ? placeholder(run.text) : run.text;
+            for (const char32_t c : decode_utf8(text)) {
                 if (c == U' ' && !code_run) {
                     space();
                 } else {
@@ -361,9 +383,6 @@ Rows scaled_heading(const std::vector<Token>& tokens, const Style& style, const 
     }
     return {};
 }
-
-/** @brief The colour of the grey parts of the layout: the bar of a quote, a thematic break and the gutter of code. */
-constexpr int grey_colour = 8;
 
 /** @brief The tab stops of code blocks, every so many columns. */
 constexpr int tab_stop = 4;
@@ -629,7 +648,7 @@ private:
     {
         switch (block.kind) {
         case Block::Kind::paragraph:
-            return paragraph(block.inlines, width, justify);
+            return text_block(block.inlines, width, justify);
         case Block::Kind::heading:
             return heading(block, width);
         case Block::Kind::list:
@@ -649,6 +668,40 @@ private:
         }
         }
         return {};
+    }
+
+    /**
+     * @brief A paragraph with the images that are shown: the text between
+     *        them as paragraphs, each image at the start of a row of its own,
+     *        followed by the empty rows that it takes.
+     */
+    Rows text_block(const Inlines& inlines, int width, bool justify)
+    {
+        Rows rows;
+        Inlines text;
+        for (const Inline& run : inlines) {
+            if (run.kind == Inline::Kind::image) {
+                std::optional<Image> image = place_image(run.source, settings_, width);
+                if (image.has_value()) {
+                    append(rows, paragraph(text, width, justify), false);
+                    text.clear();
+                    const int taken = image->rows;
+                    rows.push_back(Row{{Span{"", Style{}, Size{}, std::move(image)}}});
+                    for (int i = 1; i < taken; i++) {
+                        rows.push_back(Row{});
+                    }
+                    continue;
+                }
+            }
+            // The line after an image starts with its text, not with the break that followed the image.
+            const bool line_break = run.kind == Inline::Kind::soft_break || run.kind == Inline::Kind::hard_break;
+            if (text.empty() && line_break) {
+                continue;
+            }
+            text.push_back(run);
+        }
+        append(rows, paragraph(text, width, justify), false);
+        return rows;
     }
 
     /**

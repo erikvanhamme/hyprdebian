@@ -39,7 +39,12 @@ struct Settings {
     bool styled = false;
     /** @brief The markdown file, or empty for standard input. */
     std::string input;
-    /** @brief The directory that the paths of images are relative to. */
+    /**
+     * @brief The directory that the paths of images are relative to: that of
+     *        the input file, or the current directory for standard input;
+     *        absolute when the current directory is known, as kitty reads the
+     *        images from their paths.
+     */
     std::string image_dir = ".";
     /** @brief The size of a cell of the window in pixels, or 0 when unknown. */
     int cell_width = 0;
@@ -65,6 +70,8 @@ struct Environment {
     bool tty = false;
     /** @brief The size of the window, when standard output is a terminal. */
     Window window;
+    /** @brief The current directory, absolute, or empty when it is unknown. */
+    std::string cwd;
 };
 
 /** @brief How the program ends without rendering. */
@@ -84,7 +91,9 @@ extern const char* const usage;
  * The mode is plain for --plain, text when standard output is not a
  * terminal, kitty when TERM is xterm-kitty or KITTY_WINDOW_ID is set, plain
  * otherwise. The width is --width N, else the columns of the window minus 2,
- * else 80. A NO_COLOR that is set and not empty turns the styles off.
+ * else 80. A NO_COLOR that is set and not empty turns the styles off. The
+ * size of a cell in pixels is that of the window over its columns and rows,
+ * when the terminal gives both.
  *
  * @return The settings, or the Exit of --help or of a bad option.
  */

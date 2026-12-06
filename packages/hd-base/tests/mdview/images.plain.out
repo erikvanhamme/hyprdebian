@@ -1,0 +1,49 @@
+[0;1;95mImages[0m
+[0;95m══════════════════════════════[0m
+[0m
+A  wide  image, scaled down to[0m
+the width:[0m
+[0m
+[0;90m[image: A wide diagram][0m
+[0m
+Text  before  a  narrow  image[0m
+[0;90m[image:  a  narrow  icon][0m  and[0m
+text  after  it,  in  the same[0m
+paragraph.[0m
+[0m
+A path with an escape: [0;90m[image:[0m
+[0;90mnarrow][0m
+[0m
+A  missing  file:  [0;90m[image: the[0m
+[0;90mmissing picture][0m
+[0m
+A  file  that  is  not  a PNG:[0m
+[0;90m[image: not a png][0m
+[0m
+A   remote  image:  [0;90m[image:  a[0m
+[0;90mremote logo][0m is never fetched.[0m
+[0m
+A   remote   image  without  a[0m
+scheme:    [0;90m[image:    protocol[0m
+[0;90mrelative][0m
+[0m
+An  image  without  alt  text:[0m
+[0;90m[image][0m
+[0m
+• An image in a list:[0m
+[0m
+  [0;90m[image: narrow in a list][0m
+[0m
+[0;90m▌ [image: narrow in a quote][0m
+[0m
+[0;1;94mA heading with [0;1;90m[image: an[0m
+[0;1;90micon][0m
+[0;94m──────────────────────────────[0m
+[0m
+[0;90m┌───────────────┬────────────┐[0m
+[0;90m│ [0;1mImage[0m        [0;90m │ [0;1mNote[0m      [0;90m │[0m
+[0;90m├───────────────┼────────────┤[0m
+[0;90m│ [image:[0m      [0;90m │ [0mnot shown [0;90m │[0m
+[0;90m│ narrow in a[0m  [0;90m │ [0min a table[0;90m │[0m
+[0;90m│ table][0m       [0;90m │ [0m          [0;90m │[0m
+[0;90m└───────────────┴────────────┘[0m

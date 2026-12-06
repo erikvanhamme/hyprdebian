@@ -7,7 +7,8 @@
 // start or end, text mode writes no escape at all and NO_COLOR no style, and
 // every chunk of a scaled H2 and H3 carries the width that holds it, the
 // inline styles have their SGR, use no background colour and do not change
-// the layout.
+// the layout, and images go to kitty as the paths of PNG files, scaled down
+// to the width with their rows reserved, or are a placeholder.
 //
 // make test in the package directory compiles and runs it, in that
 // directory; it prints a line for every check that fails and exits with 1
@@ -19,8 +20,10 @@
 #include "settings.hpp"
 #include "text.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -66,6 +69,16 @@ mdview::Settings settings(mdview::Mode mode, int width, bool justify = true, boo
 mdview::Settings text_mode(int width, bool justify = true)
 {
     return settings(mdview::Mode::text, width, justify, false);
+}
+
+/** @brief A mode with cells of 10x20 pixels and the images in the fixtures; kitty mode by default. */
+mdview::Settings with_images(int width, bool styled = true, mdview::Mode mode = mdview::Mode::kitty)
+{
+    mdview::Settings s = settings(mode, width, true, styled);
+    s.cell_width = 10;
+    s.cell_height = 20;
+    s.image_dir = "tests/mdview";
+    return s;
 }
 
 /** @brief A text a number of times over. */
@@ -152,7 +165,8 @@ std::vector<Scaled> scaled_of(const std::string& out)
 /**
  * @brief The cells a line takes, without its escape sequences; the text of
  *        an OSC 66 sequence takes its width times its scale, or the cells of
- *        its characters times its scale without a width.
+ *        its characters times its scale without a width; an image takes
+ *        none, as it does not move the cursor.
  */
 int visible_width(const std::string& line)
 {
@@ -168,6 +182,8 @@ int visible_width(const std::string& line)
                 cells += s.width > 0 ? s.scale * s.width : s.scale * mdview::text_width(s.text);
             }
             i = end + 1;
+        } else if (line.compare(i, 3, "\x1b_G") == 0) {
+            i = line.find("\x1b\\", i) + 1;
         } else if (line[i] == '\x1b' && i + 1 < line.size() && line[i + 1] == '[') {
             i += 2;
             while (i < line.size() && !(line[i] >= '@' && line[i] <= '~')) {
@@ -220,6 +236,9 @@ void test_fixtures()
         {"tables", "text", text_mode(60)},
         {"tables", "narrow", text_mode(30)},
         {"tables", "wide", text_mode(160)},
+        {"images", "kitty", with_images(30)},
+        {"images", "plain", with_images(30, true, mdview::Mode::plain)},
+        {"images", "text", text_mode(30)},
     };
     for (const Fixture& fixture : list) {
         const std::string out = mdview::render(read_file(fixtures + fixture.name + ".md"), fixture.settings);
@@ -650,6 +669,160 @@ void test_tables()
     }
 }
 
+/** @brief A command of the graphics protocol of kitty: its keys, its payload decoded, and the rows after it. */
+struct Graphics {
+    std::string keys;
+    std::string path;
+    /** @brief The empty rows after the line it is on, which the image covers, and a blank row after it. */
+    std::size_t empty_after = 0;
+};
+
+std::string base64_decode(const std::string& text)
+{
+    const std::string digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    unsigned value = 0;
+    int bits = 0;
+    for (const char c : text) {
+        const std::size_t d = digits.find(c);
+        if (d == std::string::npos) {
+            break;
+        }
+        value = (value << 6) | static_cast<unsigned>(d);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<char>((value >> bits) & 0xff));
+        }
+    }
+    return out;
+}
+
+/** @brief The commands of the graphics protocol in an output, in order. */
+std::vector<Graphics> graphics_of(const std::string& out)
+{
+    std::vector<Graphics> list;
+    const auto lines = lines_of(out);
+    for (std::size_t l = 0; l < lines.size(); l++) {
+        std::size_t pos = 0;
+        while ((pos = lines[l].find("\x1b_G", pos)) != std::string::npos) {
+            const std::size_t semicolon = lines[l].find(';', pos);
+            const std::size_t end = lines[l].find("\x1b\\", pos);
+            if (semicolon == std::string::npos || end == std::string::npos || semicolon > end) {
+                check(false, "a malformed graphics command");
+                break;
+            }
+            Graphics g;
+            g.keys = lines[l].substr(pos + 3, semicolon - pos - 3);
+            g.path = base64_decode(lines[l].substr(semicolon + 1, end - semicolon - 1));
+            for (std::size_t k = l + 1; k < lines.size() && without_sgr(lines[k]).empty(); k++) {
+                g.empty_after++;
+            }
+            list.push_back(g);
+            pos = end + 2;
+        }
+    }
+    return list;
+}
+
+/** @brief Images: shown in kitty mode only, local PNG files only, scaled down to the width, never up. */
+void test_images()
+{
+    const std::string narrow_png = "tests/mdview/narrow.png";
+    const std::string narrow_command = "\x1b_Ga=T,t=f,f=100,q=2,C=1;dGVzdHMvbWR2aWV3L25hcnJvdy5wbmc=\x1b\\";
+    const auto kitty = [](const std::string& markdown, int width = 40, bool styled = false) {
+        return mdview::render(markdown, with_images(width, styled));
+    };
+
+    // The narrow image is 40x20 pixels: 4 columns and 1 row of cells of 10x20, never scaled up.
+    check(kitty("![a](narrow.png)", 80) == narrow_command + "\n",
+          "a narrow image as a file path in base64, at its own size, in one row");
+    // The wide image is 400x100 pixels, 40 columns: at a width of 30 scaled to 30 columns, 4 rows of 20.
+    const auto wide = graphics_of(kitty("![a](wide.png)\n\nnext", 30));
+    check(wide.size() == 1 && wide[0].keys == "a=T,t=f,f=100,q=2,C=1,c=30" && wide[0].path == "tests/mdview/wide.png",
+          "a wide image scaled down to the width");
+    check(wide.size() == 1 && wide[0].empty_after == 3 + 1, "the 4 rows it takes, then a blank row");
+    const auto exact = graphics_of(kitty("![a](wide.png)"));
+    check(exact.size() == 1 && exact[0].keys == "a=T,t=f,f=100,q=2,C=1" && exact[0].empty_after == 4,
+          "an image as wide as the width is not scaled: 5 rows");
+    const auto tiny = graphics_of(kitty("![a](wide.png)", 1));
+    check(tiny.size() == 1 && tiny[0].keys.ends_with(",c=1") && tiny[0].empty_after == 0,
+          "an image scaled down to a width of 1, in 1 row");
+
+    // Text around an image: the line before it ends, the text after it starts on a new line.
+    check(kitty("one ![a](narrow.png) two") == "one\n" + narrow_command + "\ntwo\n",
+          "an image in the text gets a row of its own");
+    check(kitty("![a](narrow.png)\\\nb") == narrow_command + "\nb\n", "a hard break after an image adds no row");
+    check(kitty("- ![a](narrow.png)") == "• " + narrow_command + "\n", "an image in a list after its bullet");
+    check(kitty("> ![a](wide.png)", 20).starts_with("▌ \x1b_G") &&
+              kitty("> ![a](wide.png)", 20).ends_with("\n▌\n▌\n"),
+          "an image in a quote behind its bar, with the bar on the rows it takes as well");
+    check(graphics_of(kitty("![a](../mdview/narrow.png)"))[0].path == narrow_png, "a path with .. is normalized");
+    check(graphics_of(kitty("![a](%6Earrow.png)"))[0].path == narrow_png, "the %XX escapes of a path are decoded");
+    check(graphics_of(kitty("![a](<./narrow.png>)"))[0].path == narrow_png, "a path in angle brackets");
+    auto elsewhere = with_images(40);
+    elsewhere.image_dir = "/nonexistent";
+    const std::string absolute = std::filesystem::current_path().string() + "/" + narrow_png;
+    check(graphics_of(mdview::render("![a](" + absolute + ")", elsewhere)).size() == 1,
+          "an absolute path is not relative to the image directory");
+    check(kitty("![x](narrow.png)", 40, true).starts_with("\x1b_G") &&
+              kitty("![x](narrow.png)", 40, false).starts_with("\x1b_G"),
+          "images are shown with and without NO_COLOR");
+
+    // What cannot be shown is [image: alt text] in grey.
+    const std::string grey = "\x1b[0;90m[image: x]\x1b[0m\n";
+    check(kitty("![x](missing.png)", 40, true) == grey, "a missing file");
+    check(kitty("![x](not-png.png)", 40, true) == grey, "a file that is not a PNG");
+    check(kitty("![x](.)", 40, true) == grey, "a directory");
+    check(kitty("![x](https://example.org/narrow.png)", 40, true) == grey, "a remote URL");
+    check(kitty("![x](file:narrow.png)", 40, true) == grey, "a URL with the scheme file");
+    check(kitty("![x](//example.org/narrow.png)", 40, true) == grey, "a URL without its scheme");
+    check(kitty("![x](narrow%00.png)", 40, true) == grey, "a path with a NUL");
+    check(kitty("![](missing.png)", 40, true) == "\x1b[0;90m[image]\x1b[0m\n", "no alt text: [image]");
+    check(kitty("![the *alt* text](missing.png)") == "[image: the alt text]\n", "alt text without its styles");
+    check(mdview::render("![x](narrow.png)", with_images(40, true, mdview::Mode::plain)) == grey,
+          "plain mode shows no image");
+    check(mdview::render("![x](narrow.png)", text_mode(40)) == "[image: x]\n", "text mode: without the colour");
+    check(kitty("![x](missing.png)") == "[image: x]\n", "NO_COLOR: without the colour");
+    auto unknown = with_images(40);
+    unknown.cell_width = 0;
+    unknown.cell_height = 0;
+    check(mdview::render("![x](narrow.png)", unknown) == grey, "kitty mode without the size of a cell");
+    check(kitty("#### ![x](narrow.png)") == "[image: x]\n", "an image in a heading is not shown");
+    check(kitty("| a |\n| - |\n| ![x](narrow.png) |").find("│ [image: x] │") != std::string::npos,
+          "an image in a table is not shown");
+    check(mdview::render("**a ![x](missing.png) b**", settings(mdview::Mode::plain, 40, true, true)) ==
+              "\x1b[0;1ma\x1b[0m \x1b[0;1;90m[image: x]\x1b[0m \x1b[0;1mb\x1b[0m\n",
+          "in bold text, a bold grey placeholder");
+    check(mdview::render("[![x](missing.png)](https://example.org)", settings(mdview::Mode::plain, 40, true, true)) ==
+              "\x1b[0;90m[image: x]\x1b[0m\n",
+          "in a link, a grey placeholder without the underline");
+    check(mdview::render("a ![b c](missing.png) d", text_mode(9, false)) == "a [image:\nb c] d\n",
+          "a placeholder wraps at its spaces");
+
+    // No line wider than the width, and the rows of each image reserved, at every width.
+    const std::string markdown = read_file(fixtures + "images.md");
+    for (int width = 1; width <= 80; width++) {
+        const std::string out = mdview::render(markdown, with_images(width));
+        const std::string at = " at " + std::to_string(width);
+        for (const std::string& line : lines_of(out)) {
+            check(visible_width(line) <= width, "images: a line wider than the width" + at + ": " + line);
+        }
+        for (const Graphics& g : graphics_of(out)) {
+            const bool is_wide = g.path.ends_with("wide.png");
+            // In a list or a quote the width left is less; the columns are those of c, or its own.
+            const int natural = is_wide ? 40 : 4;
+            const std::size_t c = g.keys.find(",c=");
+            const int columns = c == std::string::npos ? natural : std::atoi(g.keys.c_str() + c + 3);
+            check(columns <= width && (c == std::string::npos || columns < natural),
+                  "images: scaled down to the width, never up" + at + ": " + g.keys);
+            const int rows = columns == natural ? (is_wide ? 5 : 1)
+                                                : (is_wide ? (columns + 7) / 8 : (columns + 3) / 4);
+            check(g.empty_after + 1 >= static_cast<std::size_t>(rows), "images: the rows it takes" + at);
+        }
+    }
+}
+
 } // namespace
 
 int main()
@@ -667,6 +840,7 @@ int main()
     test_blocks();
     test_code();
     test_tables();
+    test_images();
     if (failures > 0) {
         std::printf("test_mdview_render: %d checks failed\n", failures);
         return 1;

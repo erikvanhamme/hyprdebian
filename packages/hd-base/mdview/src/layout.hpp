@@ -59,12 +59,21 @@
  * the width at its scale at all is laid out at the normal size. Outside
  * kitty mode H1 gets a line of "═" under it and H2 one of "─", as wide as
  * the width.
+ *
+ * An image that place_image() places, in a paragraph only, ends the line
+ * before it, and the text after it starts on a new line: the image goes at
+ * the start of a row, followed by the empty rows that it takes as well.
+ * Every other image, and every image in a heading or a table, is
+ * "[image: alt text]", or "[image]" without alt text, in grey (colour 8),
+ * among the words.
  */
 #pragma once
 
 #include "document.hpp"
+#include "image.hpp"
 #include "settings.hpp"
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -99,11 +108,12 @@ struct Size {
     bool operator==(const Size&) const = default;
 };
 
-/** @brief Text in one style and size. */
+/** @brief Text in one style and size, or an image of kitty mode, whose text is empty. */
 struct Span {
     std::string text;
     Style style;
     Size size;
+    std::optional<Image> image;
 };
 
 /** @brief A row of the output, without its line end; the row under a scaled heading is empty. */

@@ -4,6 +4,8 @@
  */
 #include "output.hpp"
 
+#include <string_view>
+
 namespace mdview {
 
 namespace {
@@ -47,6 +49,49 @@ std::string scaled(const Span& span)
     return out;
 }
 
+/** @brief Base64 of bytes, as the payload of the graphics protocol. */
+std::string base64(std::string_view bytes)
+{
+    static constexpr char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    std::size_t i = 0;
+    for (; i + 2 < bytes.size(); i += 3) {
+        const unsigned v = (static_cast<unsigned char>(bytes[i]) << 16) |
+                           (static_cast<unsigned char>(bytes[i + 1]) << 8) | static_cast<unsigned char>(bytes[i + 2]);
+        out += digits[(v >> 18) & 63];
+        out += digits[(v >> 12) & 63];
+        out += digits[(v >> 6) & 63];
+        out += digits[v & 63];
+    }
+    if (i < bytes.size()) {
+        unsigned v = static_cast<unsigned char>(bytes[i]) << 16;
+        if (i + 1 < bytes.size()) {
+            v |= static_cast<unsigned char>(bytes[i + 1]) << 8;
+        }
+        out += digits[(v >> 18) & 63];
+        out += digits[(v >> 12) & 63];
+        out += i + 1 < bytes.size() ? digits[(v >> 6) & 63] : '=';
+        out += '=';
+    }
+    return out;
+}
+
+/**
+ * @brief The command of the graphics protocol that shows an image: kitty
+ *        reads the PNG from its path (t=f, f=100), and shows it at the cursor
+ *        (a=T), scaled to its columns when it has them, without moving the
+ *        cursor (C=1) and without a response (q=2).
+ */
+std::string graphics(const Image& image)
+{
+    std::string out = "\x1b_Ga=T,t=f,f=100,q=2,C=1";
+    if (image.columns > 0) {
+        out += ",c=" + std::to_string(image.columns);
+    }
+    out += ";" + base64(image.path) + "\x1b\\";
+    return out;
+}
+
 } // namespace
 
 std::string write(const Rows& rows, const Settings& settings)
@@ -59,7 +104,11 @@ std::string write(const Rows& rows, const Settings& settings)
                 out += sgr(span.style);
                 current = span.style;
             }
-            if (settings.mode == Mode::kitty && span.size.scale > 1) {
+            if (span.image.has_value()) {
+                if (settings.mode == Mode::kitty) {
+                    out += graphics(*span.image);
+                }
+            } else if (settings.mode == Mode::kitty && span.size.scale > 1) {
                 out += scaled(span);
             } else {
                 out += span.text;

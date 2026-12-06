@@ -2,9 +2,10 @@
  * @file main.cpp
  * @brief hd-mdview: renders a markdown file once for the terminal and exits.
  *
- * main() gathers the facts of the terminal (isatty, TIOCGWINSZ and the
- * environment), turns them into the settings with resolve_settings(), reads
- * the input, renders it with render() and writes the bytes. Exit status 0
+ * main() gathers the facts of the terminal (isatty, TIOCGWINSZ, the
+ * environment and the current directory), turns them into the settings
+ * with resolve_settings(), reads the input, renders it with render() and
+ * writes the bytes. Exit status 0
  * after rendering, 1 when the input cannot be read or the output cannot be
  * written, 2 for a bad option.
  */
@@ -19,6 +20,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <filesystem>
 #include <optional>
 #include <string>
 
@@ -81,6 +83,8 @@ int main(int argc, char** argv)
     environment.kitty_window_id = environment_value("KITTY_WINDOW_ID");
     environment.no_color = environment_value("NO_COLOR");
     environment.tty = isatty(STDOUT_FILENO) == 1;
+    std::error_code error;
+    environment.cwd = std::filesystem::current_path(error).string();
     if (environment.tty) {
         winsize size{};
         if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0) {

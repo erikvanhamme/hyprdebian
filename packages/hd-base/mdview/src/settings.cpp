@@ -115,10 +115,17 @@ std::expected<Settings, Exit> resolve_settings(const Environment& environment)
     settings.justify = !ragged;
     settings.styled = settings.mode != Mode::text && !set_and_not_empty(environment.no_color);
 
+    std::filesystem::path directory;
     if (input.has_value() && *input != "-") {
         settings.input = *input;
-        const auto directory = std::filesystem::path(*input).parent_path();
-        settings.image_dir = directory.empty() ? "." : directory.string();
+        directory = std::filesystem::path(*input).parent_path();
+    }
+    if (!environment.cwd.empty()) {
+        directory = (std::filesystem::path(environment.cwd) / directory).lexically_normal();
+    }
+    settings.image_dir = directory.empty() ? "." : directory.string();
+    if (settings.image_dir.size() > 1 && settings.image_dir.ends_with('/')) {
+        settings.image_dir.pop_back();
     }
 
     if (environment.tty && window.columns > 0 && window.rows > 0 && window.width_pixels > 0 &&

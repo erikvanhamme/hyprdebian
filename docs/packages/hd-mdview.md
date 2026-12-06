@@ -20,6 +20,7 @@ packages/hd-base/mdview/src/settings.cpp
 packages/hd-base/mdview/src/document.cpp
 packages/hd-base/mdview/src/layout.cpp
 packages/hd-base/mdview/src/output.cpp
+packages/hd-base/mdview/src/image.cpp
 packages/hd-base/mdview/src/render.cpp
 packages/hd-base/mdview/src/text.cpp
 packages/hd-base/tests/test_mdview_settings.cpp
@@ -31,17 +32,18 @@ buildenv/Dockerfile
 
 | File | |
 | --- | --- |
-| `main.cpp` | Reads the facts of the terminal (`isatty`, `TIOCGWINSZ`, the environment) and the input, calls the two below, writes the bytes and exits with the status. Not tested; it stays thin. |
+| `main.cpp` | Reads the facts of the terminal (`isatty`, `TIOCGWINSZ`, the environment, the current directory) and the input, calls the two below, writes the bytes and exits with the status. Not tested; it stays thin. |
 | `settings.cpp` | The settings resolution: the arguments, the environment and the terminal into the settings of a render, or the exit status and message of a bad call. Tested by `test_mdview_settings.cpp`. |
 | `render.cpp` | `render(text, settings)`: the document model, the layout and the output together, without terminal I/O. Tested by `test_mdview_render.cpp`. |
 | `document.cpp` | The document model: the parse of md4c as a tree of blocks and inline runs. |
 | `layout.cpp` | The layout: the line breaker and justification, headings, lists, quotes, rules, code blocks and tables, into rows of styled text. |
 | `output.cpp` | The rows as the bytes of the mode. |
+| `image.cpp` | Which images can be shown, from the header of their PNG, and the cells they take. |
 | `text.cpp` | UTF-8 and the widths of characters, from `wcwidth` of glibc in the locale `C.UTF-8`. |
 
 `make test` in `packages/hd-base` runs the Python tests, then compiles the C++ tests in a container of `hd-build:unstable` and runs them on the computer itself, which needs `libmd4c0`, see [Build requirements](../HyprDebian/Build%20requirements.md). They test through the two seams only, `render` and the settings resolution, so the modules behind them can change without changing a test:
-- `test_mdview_render.cpp` renders each fixture `tests/mdview/<name>.md` with fixed settings and compares it byte for byte with `tests/mdview/<name>.<variant>.out`. Next to that it checks that no line is wider than the width at every width from 2 to 80, in plain and in kitty mode, counting the cells of the scaled headings; that a justified line fills the width exactly; that there is no blank line at the start or the end; that text mode writes no escape and `NO_COLOR` no style; that every chunk of a scaled H2 and H3 carries the `w` that holds it, with an empty row under every scaled line; that ATX and setext headings render the same; that bold, italic, strikethrough, inline code and links have their SGR, without a URL, an OSC 8 or a background colour; that inline code is broken only when it is longer than the line; that HTML blocks and comments are left out and inline HTML is not; that lists have the bullet of their level, numbers right-aligned with their delimiter, task boxes, hanging lines and blank lines in loose lists only, that quotes have a grey bar a level, also in front of a scaled heading, and rules the width left to them; that code blocks have their gutter and indent, expand tabs to stops of 4, go on behind `↪`, also after a wide character, keep their blank lines and are never justified, in lists and quotes too; that tables have their frame, a bold header, the alignment of each column, columns as wide as their widest cell when they fit and shrunk in proportion when they do not, with every line of a table equally wide at every width from 2 to 80, wide characters included; and that the styles do not change the layout, so the styled output without its SGR is that of text mode, and justified styled lines fill the width.
-- `test_mdview_settings.cpp` checks every rule of the mode, the width, `NO_COLOR`, the input and the errors with exit status 2.
+- `test_mdview_render.cpp` renders each fixture `tests/mdview/<name>.md` with fixed settings and compares it byte for byte with `tests/mdview/<name>.<variant>.out`. Next to that it checks that no line is wider than the width at every width from 2 to 80, in plain and in kitty mode, counting the cells of the scaled headings; that a justified line fills the width exactly; that there is no blank line at the start or the end; that text mode writes no escape and `NO_COLOR` no style; that every chunk of a scaled H2 and H3 carries the `w` that holds it, with an empty row under every scaled line; that ATX and setext headings render the same; that bold, italic, strikethrough, inline code and links have their SGR, without a URL, an OSC 8 or a background colour; that inline code is broken only when it is longer than the line; that HTML blocks and comments are left out and inline HTML is not; that lists have the bullet of their level, numbers right-aligned with their delimiter, task boxes, hanging lines and blank lines in loose lists only, that quotes have a grey bar a level, also in front of a scaled heading, and rules the width left to them; that code blocks have their gutter and indent, expand tabs to stops of 4, go on behind `↪`, also after a wide character, keep their blank lines and are never justified, in lists and quotes too; that tables have their frame, a bold header, the alignment of each column, columns as wide as their widest cell when they fit and shrunk in proportion when they do not, with every line of a table equally wide at every width from 2 to 80, wide characters included; that the styles do not change the layout, so the styled output without its SGR is that of text mode, and justified styled lines fill the width; and that images are sent to kitty as the path of their PNG file, at their own size or scaled down to the width, never up, with their rows reserved, at every width from 1 to 80, in lists and quotes too, and that a missing file, a file that is not a PNG, a URL, an image in a heading or a table, and every image outside kitty mode or without the size of a cell is a placeholder. The fixtures `wide.png`, 400×100 pixels, `narrow.png`, 40×20, and `not-png.png`, a text file, are next to `images.md`.
+- `test_mdview_settings.cpp` checks every rule of the mode, the width, `NO_COLOR`, the input, the directory of its images, the size of a cell and the errors with exit status 2.
 
 After a change to the layout, `MDVIEW_WRITE_FIXTURES=1 build/tests/test_mdview_render` writes the `.out` files anew; read them through before they are committed.
 
@@ -56,8 +58,6 @@ Paragraphs are reflowed: the line ends and the runs of spaces of the source do n
 Lines break only at spaces, without hyphenation. A word that is longer than the line starts on a new line and is broken at the width. Wide characters, those of Chinese and Japanese and most emoji, count as two columns and combining marks as none, from `wcwidth` of glibc, so lines line up with them too.
 
 Blocks are one blank line apart, so every heading has a blank line before and after it; the output does not start or end with a blank line.
-
-An image shows its alt text.
 
 ## Lists, quotes, rules and code
 | Block | Layout |
@@ -128,14 +128,29 @@ The spaces of inline code belong to it, so it is never broken across lines; it m
 
 The widths count only the cells of the text, not the escapes, so styled lines are justified exactly as unstyled ones are. With `NO_COLOR` and in text mode no SGR is written, and the layout is the same.
 
+## Images
+In kitty mode a local PNG image is shown in the text, with the graphics protocol of kitty. `hd-mdview` does not decode it: it reads only the size in pixels from the IHDR chunk at the start of the file, and sends kitty the path of the file, `ESC _ G a=T,t=f,f=100,q=2,C=1 ; <path in base64> ESC \`, so kitty reads and decodes it itself, shows it at the start of its row without moving the cursor (`C=1`) and sends no response (`q=2`); an image that is scaled down has `c=N` after `C=1`, the columns kitty scales it to. There is no image library.
+
+The path of an image is relative to the directory of the markdown file, or to the current directory for standard input, as other renderers find it; an absolute path stays as it is. `%XX` escapes in it are decoded, so `my%20diagram.png` is `my diagram.png`. kitty gets the path made absolute, as it reads the file from its own directory.
+
+An image is shown at its own size when it fits the width, and scaled down to the width when it does not, keeping its aspect ratio; it is never scaled up. The size of a cell in pixels comes from the size of the window that the terminal gives, its pixels over its columns and rows. The image starts on a row of its own: the line before it ends, and the text after it goes on in the row under it. The layout leaves the rows the image takes empty, so the text after it does not go over it; in a list the image hangs under the text of the item, and in a quote the bar goes on beside it.
+
+An image that cannot be shown that way is `[image: alt text]` in grey, colour 8, among the words, with the bold, italic and strikethrough of the text around it; without alt text, `[image]`. That is every image:
+- outside kitty mode, so in plain and text mode, where it has no colour, and with `NO_COLOR`, also without its colour;
+- in kitty mode when the terminal does not give the size of its window in pixels;
+- with a URL, a source with a scheme such as `https:` or `file:`, or starting with `//`: nothing is ever fetched, and rendering never touches the network;
+- whose file is missing, is not a regular file, or does not start with the signature and the IHDR chunk of a PNG; JPEG, SVG and the other formats are not shown;
+- that would take more than 1000 rows;
+- in a heading or a table cell.
+
 ## Modes
 | Mode | When | Output |
 | --- | --- | --- |
-| kitty | `TERM` is `xterm-kitty` or `KITTY_WINDOW_ID` is set, and standard output is a terminal | The layout with the styles of SGR, and H1 to H3 bigger with OSC 66; see [Headings](#headings). |
+| kitty | `TERM` is `xterm-kitty` or `KITTY_WINDOW_ID` is set, and standard output is a terminal | The layout with the styles of SGR, H1 to H3 bigger with OSC 66, and local PNG images; see [Headings](#headings) and [Images](#images). |
 | plain | Another terminal, or `--plain` | The layout with the styles of the terminal (SGR); every row ends in a reset of the styles. |
 | text | Standard output is not a terminal | The same layout, without any escape sequence. |
 
-`--plain` wins over the rest, also into a pipe, for `less -R`. `NO_COLOR`, set and not empty, drops all styles in every mode; the layout stays the same, the bigger headings of kitty mode included. Only the foreground colours of the 16-colour palette are used, never a background colour.
+`--plain` wins over the rest, also into a pipe, for `less -R`. `NO_COLOR`, set and not empty, drops all styles in every mode; the layout stays the same, the bigger headings and the images of kitty mode included. Only the foreground colours of the 16-colour palette are used, never a background colour.
 
 ## Exit status
 0 when the document was rendered; 1 with a message on standard error when the input cannot be read or the output cannot be written; 2 with the usage line on standard error for an unknown or malformed option, or more than one file.

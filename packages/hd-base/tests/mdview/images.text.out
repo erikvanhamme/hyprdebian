@@ -1,0 +1,49 @@
+Images
+══════════════════════════════
+
+A  wide  image, scaled down to
+the width:
+
+[image: A wide diagram]
+
+Text  before  a  narrow  image
+[image:  a  narrow  icon]  and
+text  after  it,  in  the same
+paragraph.
+
+A path with an escape: [image:
+narrow]
+
+A  missing  file:  [image: the
+missing picture]
+
+A  file  that  is  not  a PNG:
+[image: not a png]
+
+A   remote  image:  [image:  a
+remote logo] is never fetched.
+
+A   remote   image  without  a
+scheme:    [image:    protocol
+relative]
+
+An  image  without  alt  text:
+[image]
+
+• An image in a list:
+
+  [image: narrow in a list]
+
+▌ [image: narrow in a quote]
+
+A heading with [image: an
+icon]
+──────────────────────────────
+
+┌───────────────┬────────────┐
+│ Image         │ Note       │
+├───────────────┼────────────┤
+│ [image:       │ not shown  │
+│ narrow in a   │ in a table │
+│ table]        │            │
+└───────────────┴────────────┘

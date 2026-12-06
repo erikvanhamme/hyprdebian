@@ -44,8 +44,6 @@ new line and is broken at the width. Wide characters, as those of Chinese
 and Japanese and most emoji, take two columns, and combining marks none.
 Blocks are one blank line apart, so a heading has a blank line before and
 after it, and the output does not end in a blank line.
-.PP
-An image shows its alt text.
 .SS Lists, quotes, rules and code
 Bullet lists have
 .B \[u2022]
@@ -124,6 +122,28 @@ or as a bare URL, shows its URL in the same style. Styles do not change the
 layout: justified lines fill the width as they do without them. With
 .B NO_COLOR
 or in text mode no styles are written.
+.SS Images
+In kitty mode a local PNG image is shown in the text with the graphics
+protocol of kitty: the image starts on a row of its own, and the text goes on
+under it. Its path is relative to the directory of the markdown file, or to
+the current directory for standard input;
+.I %XX
+escapes in it are decoded.
+.B hd-mdview
+reads only the size of the image from the start of the file and sends kitty
+its path, so kitty reads and decodes the file. An image is shown at its own
+size when it fits the width, and scaled down to the width when it does not,
+never up, with the size of a cell from the size of the window in pixels.
+.PP
+Every other image is shown as
+.I [image: alt text]
+in grey, or
+.I [image]
+without alt text: every image outside kitty mode, or when the terminal does
+not give its size in pixels; an image with a URL, such as
+.IR https:// ,
+which is never fetched; a file that is missing or is not a PNG; an image
+that would take more than 1000 rows; and an image in a heading or a table.
 .SS Modes
 .TP
 .B kitty
@@ -133,8 +153,8 @@ is
 .B xterm\-kitty
 or
 .B KITTY_WINDOW_ID
-is set, and standard output is a terminal: the styles of plain mode, and H1
-to H3 bigger.
+is set, and standard output is a terminal: the styles of plain mode, H1 to H3
+bigger, and local PNG images.
 .TP
 .B plain
 In another terminal, or with
@@ -149,7 +169,7 @@ without any escape sequence.
 With
 .B NO_COLOR
 set and not empty, no styles are written in any mode; the layout stays the
-same, the bigger headings of kitty mode included.
+same, the bigger headings and the images of kitty mode included.
 .SH OPTIONS
 .TP
 .BI \-\-width " N\fR, " \-\-width= N

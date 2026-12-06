@@ -1,8 +1,9 @@
 // The tests of the settings resolution of hd-mdview, through its seam
 // resolve_settings(): the mode from TERM, KITTY_WINDOW_ID, the terminal and
 // --plain, the width from the window and --width, the justification, the
-// styles and NO_COLOR, the input and the directory of its images, the size of
-// a cell, and the exit status and message of --help and of bad options.
+// styles and NO_COLOR, the input and the directory of its images, absolute
+// from the current directory, the size of a cell from the size of the
+// window, and the exit status and message of --help and of bad options.
 //
 // make test in the package directory compiles and runs it; it prints a line
 // for every check that fails and exits with 1 when one did.
@@ -31,7 +32,7 @@ void check(bool ok, const std::string& what)
 using mdview::Environment;
 using mdview::Mode;
 
-/** @brief A kitty window of 100x40 cells of 10x20 pixels. */
+/** @brief A kitty window of 100x40 cells of 10x20 pixels, in the directory /work. */
 Environment kitty(std::vector<std::string> args = {})
 {
     Environment environment;
@@ -40,6 +41,7 @@ Environment kitty(std::vector<std::string> args = {})
     environment.kitty_window_id = "1";
     environment.tty = true;
     environment.window = mdview::Window{100, 40, 1000, 800};
+    environment.cwd = "/work";
     return environment;
 }
 
@@ -154,17 +156,30 @@ void test_input()
 {
     const auto stdin_settings = resolve(kitty());
     check(stdin_settings.input.empty(), "input: standard input without a file");
-    check(stdin_settings.image_dir == ".", "input: images of standard input are relative to the current directory");
+    check(stdin_settings.image_dir == "/work",
+          "input: images of standard input are relative to the current directory");
 
     const auto dash = resolve(kitty({"-"}));
-    check(dash.input.empty() && dash.image_dir == ".", "input: - is standard input");
+    check(dash.input.empty() && dash.image_dir == "/work", "input: - is standard input");
 
     const auto file = resolve(kitty({"docs/packages/hd-base.md"}));
     check(file.input == "docs/packages/hd-base.md", "input: the file");
-    check(file.image_dir == "docs/packages", "input: images are relative to the directory of the file");
+    check(file.image_dir == "/work/docs/packages", "input: images are relative to the directory of the file");
 
-    check(resolve(kitty({"README.md"})).image_dir == ".", "input: a file in the current directory");
+    check(resolve(kitty({"README.md"})).image_dir == "/work", "input: a file in the current directory");
+    check(resolve(kitty({"./README.md"})).image_dir == "/work", "input: a file in ./");
+    check(resolve(kitty({"../other/a.md"})).image_dir == "/other", "input: a file in a directory above");
     check(resolve(kitty({"/usr/share/doc/x.md"})).image_dir == "/usr/share/doc", "input: an absolute path");
+
+    Environment root = kitty({"a.md"});
+    root.cwd = "/";
+    check(resolve(root).image_dir == "/", "input: a file in the root directory");
+
+    Environment unknown = kitty({"docs/a.md"});
+    unknown.cwd.clear();
+    check(resolve(unknown).image_dir == "docs", "input: relative to the file when the current directory is unknown");
+    unknown.args.clear();
+    check(resolve(unknown).image_dir == ".", "input: . for standard input when the current directory is unknown");
 
     const auto after = resolve(kitty({"README.md", "--ragged", "--width", "30"}));
     check(after.input == "README.md" && !after.justify && after.width == 30, "input: options after the file");
@@ -180,6 +195,20 @@ void test_cell_size()
     const auto none = resolve(other_terminal());
     check(none.cell_width == 0 && none.cell_height == 0, "cell: 0 when the terminal gives no pixels");
     check(resolve(pipe()).cell_width == 0, "cell: 0 when standard output is not a terminal");
+
+    Environment uneven = kitty();
+    uneven.window = mdview::Window{120, 30, 1925, 1001};
+    const auto rounded = resolve(uneven);
+    check(rounded.cell_width == 16 && rounded.cell_height == 33,
+          "cell: rounded down when the window has pixels left over");
+
+    Environment half = kitty();
+    half.window = mdview::Window{100, 40, 1000, 0};
+    check(resolve(half).cell_width == 0 && resolve(half).cell_height == 0,
+          "cell: 0 when the terminal gives only its width in pixels");
+
+    Environment plain = kitty({"--plain"});
+    check(resolve(plain).cell_width == 10, "cell: the size also with --plain, which shows no images");
 }
 
 /** @brief A bad call: exit status 2, the reason and the usage line, for standard error. */
