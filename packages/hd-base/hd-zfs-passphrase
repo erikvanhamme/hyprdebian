@@ -1,0 +1,174 @@
+#!/usr/bin/python3
+"""Changes the passphrase of an encrypted ZFS pool.
+
+The package hd-base installs this as /usr/sbin/hd-zfs-passphrase.
+
+    hd-zfs-passphrase          change the passphrase of the pool rpool
+    hd-zfs-passphrase POOL     change the passphrase of POOL
+
+The installer makes rpool with the password of the user as its passphrase; a later change of that
+password leaves the passphrase as it was. The passphrase belongs to the encryption root, the root
+dataset of the pool, and every dataset that inherits its encryption has it too; datasets that are
+encryption roots of their own keep theirs.
+
+It asks for the current passphrase and checks it with zfs load-key -n, which loads nothing, then
+asks for the new one twice and sets it with zfs change-key. The key of the pool stays loaded, and
+the data is not encrypted again: the passphrase only wraps the key that encrypts it, so the change
+takes a moment. Snapshots have the key of their dataset, so a rollback does not bring back the old
+passphrase. Nothing is changed when the pool is not encrypted, when its key is not a passphrase that
+is asked for, or when its key is not loaded.
+"""
+
+import argparse
+import getpass
+import os
+import subprocess
+import sys
+
+POOL = "rpool"
+# The limits that ZFS sets on a passphrase.
+MIN_LENGTH = 8
+MAX_LENGTH = 512
+
+
+class Stop(Exception):
+    """An error that ends the command, with the message to print."""
+
+
+def run(args, input=None):
+    """Runs a command, and returns its CompletedProcess, with the output as text."""
+    return subprocess.run(args, input=input, capture_output=True, text=True)
+
+
+def properties(dataset, names, runner=run):
+    """Returns the properties of a dataset as a dict, or raises Stop when it cannot be read."""
+    result = runner(["zfs", "get", "-H", "-p", "-o", "property,value", ",".join(names), dataset])
+    if result.returncode != 0:
+        raise Stop(f"cannot read {dataset}: {result.stderr.strip()}")
+    values = {}
+    for line in result.stdout.splitlines():
+        name, _, value = line.partition("\t")
+        values[name] = value
+    return values
+
+
+def encryption_root(pool, runner=run):
+    """Returns the encryption root of the pool, or None when the pool is not encrypted. Raises Stop
+    when its passphrase cannot be changed by this command."""
+    values = properties(pool, ["encryptionroot", "keyformat", "keylocation", "keystatus"], runner)
+    root = values.get("encryptionroot", "-")
+    if root in ("", "-"):
+        return None
+    if root != pool:
+        values = properties(root, ["keyformat", "keylocation", "keystatus"], runner)
+    if values.get("keyformat") != "passphrase":
+        raise Stop(f"the key of {root} is not a passphrase but {values.get('keyformat')}")
+    if values.get("keylocation") != "prompt":
+        raise Stop(f"the passphrase of {root} is read from {values.get('keylocation')}, "
+                   "not asked for")
+    if values.get("keystatus") != "available":
+        raise Stop(f"the key of {root} is not loaded")
+    return root
+
+
+def other_roots(pool, root, runner=run):
+    """Returns the datasets in the pool that are encryption roots of their own, which keep their
+    passphrase."""
+    result = runner(["zfs", "list", "-H", "-r", "-t", "filesystem,volume",
+                     "-o", "name,encryptionroot", pool])
+    if result.returncode != 0:
+        raise Stop(f"cannot list the datasets of {pool}: {result.stderr.strip()}")
+    roots = []
+    for line in result.stdout.splitlines():
+        name, _, own_root = line.partition("\t")
+        if name == own_root and name != root:
+            roots.append(name)
+    return roots
+
+
+def check_passphrase(passphrase):
+    """Returns why a new passphrase cannot be used, or None when it can."""
+    if len(passphrase) < MIN_LENGTH:
+        return f"the passphrase must be at least {MIN_LENGTH} characters"
+    if len(passphrase.encode()) > MAX_LENGTH:
+        return f"the passphrase must be at most {MAX_LENGTH} bytes"
+    return None
+
+
+def verify_current(root, passphrase, runner=run):
+    """Returns whether the passphrase is the current one of the encryption root. zfs load-key -n
+    checks it without loading the key, also when the key is loaded; it reads the passphrase from
+    stdin, as stdin is not a terminal."""
+    result = runner(["zfs", "load-key", "-n", "-L", "prompt", root], input=passphrase)
+    return result.returncode == 0
+
+
+def change(root, passphrase, runner=run):
+    """Sets the new passphrase of the encryption root, or raises Stop. zfs change-key keeps the key
+    format and location, and reads the passphrase from stdin, once, as stdin is not a terminal."""
+    result = runner(["zfs", "change-key", root], input=passphrase)
+    if result.returncode != 0:
+        raise Stop(f"cannot change the passphrase of {root}: {result.stderr.strip()}")
+
+
+def ask_new(ask=getpass.getpass):
+    """Asks for the new passphrase twice until it can be used and both are the same, and returns it.
+    Raises Stop when nothing is entered."""
+    while True:
+        new = ask("New passphrase: ")
+        if new == "":
+            raise Stop("no new passphrase given")
+        problem = check_passphrase(new)
+        if problem is not None:
+            print(problem, file=sys.stderr)
+            continue
+        if ask("New passphrase again: ") != new:
+            print("the passphrases are not the same", file=sys.stderr)
+            continue
+        return new
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="hd-zfs-passphrase",
+        description="Change the passphrase of an encrypted ZFS pool.")
+    parser.add_argument("pool", nargs="?", default=POOL,
+                        help=f"the pool, {POOL} when none is given")
+    args = parser.parse_args(argv)
+
+    if os.geteuid() != 0:
+        print("hd-zfs-passphrase: run it as root", file=sys.stderr)
+        return 1
+    if not sys.stdin.isatty():
+        print("hd-zfs-passphrase: it asks for the passphrases on a terminal", file=sys.stderr)
+        return 1
+
+    try:
+        root = encryption_root(args.pool)
+        if root is None:
+            print(f"the pool {args.pool} is not encrypted")
+            return 0
+        others = other_roots(args.pool, root)
+        print(f"Changing the passphrase of {root}.")
+        if others:
+            print("These datasets have a passphrase of their own and keep it: "
+                  + ", ".join(others))
+
+        current = getpass.getpass("Current passphrase: ")
+        if not verify_current(root, current):
+            raise Stop("the current passphrase is wrong")
+        new = ask_new()
+        change(root, new)
+    except Stop as error:
+        print(f"hd-zfs-passphrase: {error}", file=sys.stderr)
+        return 1
+    except (KeyboardInterrupt, EOFError):
+        print("\nhd-zfs-passphrase: stopped, the passphrase is unchanged", file=sys.stderr)
+        return 1
+
+    print(f"The passphrase of {root} is changed; it is asked for at the next boot.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -62,6 +62,8 @@
 #                 /usr/sbin/hd-harden         hardens the SSH server, the
 #                                             kernel, the home directories
 #                                             and the firewall
+#                 /usr/sbin/hd-zfs-passphrase changes the passphrase of an
+#                                             encrypted ZFS pool
 #                 /usr/lib/hd-base/hd-rollback
 #                                             rolls the root back to a
 #                                             snapshot and writes the ESPs,
@@ -183,7 +185,7 @@ COMMANDS := hd-up hd-reboot-check hd-reboot hd-poweroff hd-sync-skel hd-config-u
 BINARIES := hd-mdview
 # The commands for root, installed in /usr/sbin.
 SBIN_COMMANDS := hd-issue hd-link-repo hd-network-render \
-	hd-network-iface hd-network-bridge hd-secboot hd-firmware hd-harden
+	hd-network-iface hd-network-bridge hd-secboot hd-firmware hd-harden hd-zfs-passphrase
 # The command of the initrd, and the initramfs-tools hook that puts it there.
 LIB_DIR := /usr/lib/$(DEB_NAME)
 INITRAMFS_HOOK_DIR := /usr/share/initramfs-tools/hooks
@@ -200,7 +202,7 @@ PYTHON_LIB := $(wildcard lib/hyprdebian/*.py)
 # The man pages, named <page>.<section>. hd-poweroff.1 includes hd-reboot.1.
 MANPAGES := man/hd-base.7 man/hd-up.1 man/hd-reboot-check.1 man/hd-reboot.1 man/hd-poweroff.1 man/hd-sync-skel.1 \
 	man/hd-mdview.1 \
-	man/hd-issue.8 man/hd-link-repo.8 man/hd-firmware.8 man/hd-harden.8 man/hd-rollback.8 \
+	man/hd-issue.8 man/hd-link-repo.8 man/hd-firmware.8 man/hd-harden.8 man/hd-zfs-passphrase.8 man/hd-rollback.8 \
 	man/hd-config.7 man/hd-config-update.1 man/hd-config-remove.1 \
 	man/hd-network.7 man/hd-network-render.8 man/hd-network-iface.8 man/hd-network-bridge.8 \
 	man/hd-secboot.7 man/hd-secboot.8

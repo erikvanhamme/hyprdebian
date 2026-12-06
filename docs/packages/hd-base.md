@@ -1,7 +1,7 @@
 ## Introduction
 The package `hd-base` depends on the packages that every hyprdebian system has, so that they are installed with it and stay installed. Besides the settings below, a package it pulls in is set up the way that package does it.
 
-It installs `hd-up`, which upgrades the system after a ZFS snapshot, by hand and every week, `hd-rollback`, which undoes an upgrade from the recovery rows of the boot menu, `hd-reboot-check`, which tells whether a reboot is needed, as after a new kernel, `hd-reboot` and `hd-poweroff`, which reboot and power off the system on a desktop and without one, `hd-issue`, which writes the login banner, `hd-link-repo`, which switches the HyprDebian repository and suite of apt, `hd-firmware`, which finds and installs the firmware packages that the hardware needs, `hd-harden`, which hardens the SSH server, the kernel, the home directories and the firewall, the files that new users get in their home directory, from `/etc/skel`, with `hd-sync-skel`, which brings them into an existing home directory, and a few settings of the system. The files of the package are in `etc/` and `usr/` in this repository, at the path they are installed to; those in `etc/` are conffiles.
+It installs `hd-up`, which upgrades the system after a ZFS snapshot, by hand and every week, `hd-rollback`, which undoes an upgrade from the recovery rows of the boot menu, `hd-reboot-check`, which tells whether a reboot is needed, as after a new kernel, `hd-reboot` and `hd-poweroff`, which reboot and power off the system on a desktop and without one, `hd-issue`, which writes the login banner, `hd-link-repo`, which switches the HyprDebian repository and suite of apt, `hd-firmware`, which finds and installs the firmware packages that the hardware needs, `hd-harden`, which hardens the SSH server, the kernel, the home directories and the firewall, `hd-zfs-passphrase`, which changes the passphrase of an encrypted ZFS pool, the files that new users get in their home directory, from `/etc/skel`, with `hd-sync-skel`, which brings them into an existing home directory, and a few settings of the system. The files of the package are in `etc/` and `usr/` in this repository, at the path they are installed to; those in `etc/` are conffiles.
 
 It also holds the parts that every hyprdebian system shares, each with a page of its own:
 - [hd-config](hd-config.md): the hyprdebian configuration in `/etc/hyprdebian/config.json`, where hyprdebian packages keep their settings, and that of each user in `~/.config/hyprdebian/config.json`, with `hd-config-update` and `hd-config-remove`;
@@ -13,7 +13,7 @@ These were the packages `hd-config`, `hd-network` and `hd-secboot` before. `hd-b
 
 When a package becomes part of every hyprdebian system, it is added to the `Depends` of `hd-base`, to its man page and to this page.
 
-The package comes with man pages: `man hd-base` describes the package, `man hd-up`, `man hd-reboot-check`, `man hd-reboot` (also `man hd-poweroff`), `man hd-sync-skel`, `man hd-mdview`, `man hd-issue`, `man hd-link-repo`, `man hd-firmware`, `man hd-harden` and `man hd-rollback` the commands. The man pages of the shared parts are listed on their pages.
+The package comes with man pages: `man hd-base` describes the package, `man hd-up`, `man hd-reboot-check`, `man hd-reboot` (also `man hd-poweroff`), `man hd-sync-skel`, `man hd-mdview`, `man hd-issue`, `man hd-link-repo`, `man hd-firmware`, `man hd-harden`, `man hd-zfs-passphrase` and `man hd-rollback` the commands. The man pages of the shared parts are listed on their pages.
 
 ## Building the package
 The package is built from `packages/hd-base` in this repository:
@@ -40,6 +40,7 @@ packages/hd-base/hd-issue
 packages/hd-base/hd-link-repo
 packages/hd-base/hd-firmware
 packages/hd-base/hd-harden
+packages/hd-base/hd-zfs-passphrase
 packages/hd-base/hd-rollback
 packages/hd-base/initramfs/hd-rollback
 packages/hd-base/templates/hyprdebian.sources.j2
@@ -84,6 +85,7 @@ packages/hd-base/man/hd-sync-skel.1
 packages/hd-base/man/hd-issue.8
 packages/hd-base/man/hd-link-repo.8
 packages/hd-base/man/hd-firmware.8
+packages/hd-base/man/hd-zfs-passphrase.8
 packages/hd-base/tests/test_firmware.py
 packages/hd-base/tests/test_issue.py
 packages/hd-base/tests/test_reboot_check.py
@@ -91,11 +93,12 @@ packages/hd-base/tests/test_up.py
 packages/hd-base/tests/test_rollback.py
 packages/hd-base/tests/test_job.py
 packages/hd-base/tests/test_work.py
+packages/hd-base/tests/test_zfs_passphrase.py
 ```
 
 The files of the shared parts are listed on their pages: [hd-config](hd-config.md#building-the-package), [hd-network](hd-network.md#building-the-package), [hd-secboot](hd-secboot.md#building-the-package) and [hd-mdview](hd-mdview.md#building-the-package).
 
-`make test` runs the tests in `packages/hd-base/tests`, see [Firmware](#firmware), [hd-up](#hd-up), [hd-rollback](#hd-rollback), [hd-reboot-check](#hd-reboot-check), [hd-issue](#hd-issue), [hd-harden](#hd-harden), [Jobs](#jobs), [Work lock](#work-lock) and [hd-secboot](hd-secboot.md#tests): first the Python tests, then the C++ tests of [hd-mdview](hd-mdview.md#building-the-package), which it compiles in a container of `hd-build:unstable`.
+`make test` runs the tests in `packages/hd-base/tests`, see [Firmware](#firmware), [hd-up](#hd-up), [hd-rollback](#hd-rollback), [hd-reboot-check](#hd-reboot-check), [hd-issue](#hd-issue), [hd-harden](#hd-harden), [hd-zfs-passphrase](#hd-zfs-passphrase), [Jobs](#jobs), [Work lock](#work-lock) and [hd-secboot](hd-secboot.md#tests): first the Python tests, then the C++ tests of [hd-mdview](hd-mdview.md#building-the-package), which it compiles in a container of `hd-build:unstable`.
 
 ## Packages
 The installer starts from the minimal base of Debian, the `minbase` variant of debootstrap, so these are all the packages besides the required ones of Debian.
@@ -299,6 +302,17 @@ sudo hd-harden --ufw --network 192.168.1.0/24
 
 The tests in `packages/hd-base/tests/test_harden.py` cover the users of `sudo` who can log in with a key, the state of a file it writes, the modules that are loaded already, the ZFS dataset of `/home` and its mounts without `nosuid` or `nodev`, the networks from `networkctl`, without those of Docker, the services that `--ufw` limits, with the port of the dashboard from the settings of hd-dashboard, and the rules of ufw that let them in from anywhere, which are not the route rules of hd-docker.
 
+## hd-zfs-passphrase
+```
+sudo hd-zfs-passphrase [pool]
+```
+
+`hd-zfs-passphrase` changes the passphrase of the ZFS pool `pool`, `rpool` when none is given. The installer makes `rpool` with the password of the user as its passphrase; a later change of that password leaves the passphrase as it was. The passphrase belongs to the encryption root of the pool, its root dataset, and every dataset that inherits its encryption has it too; datasets that are encryption roots of their own keep theirs, and the command names them.
+
+It asks for the current passphrase and checks it with `zfs load-key -n`, which loads nothing, then asks for the new one twice, at least 8 characters and at most 512 bytes, and sets it with `zfs change-key`. The key stays loaded and the data is not encrypted again: the passphrase only wraps the key that encrypts it. The new passphrase is asked for at the next boot; a rollback to an older snapshot does not bring back the old one. Nothing is changed when the pool is not encrypted, when its key is not a passphrase that is asked for, when its key is not loaded, or when the current passphrase is wrong.
+
+The tests in `packages/hd-base/tests/test_zfs_passphrase.py` run it with a fake `zfs` and check which properties it accepts, which datasets it names, the checks of the new passphrase and the commands it runs with which input.
+
 ## Skel files
 New users get these files in their home directory, from `/etc/skel`. They are conffiles, so local changes are kept on upgrades. Versions before 1.26 also had `.gitconfig`, with delta for git.
 
@@ -353,6 +367,7 @@ Services are enabled on their installation as on Debian: a package that comes wi
 | `/usr/sbin/hd-link-repo` | Switches the HyprDebian repository and suite of apt. |
 | `/usr/sbin/hd-firmware` | Finds and installs the firmware packages that the hardware needs. |
 | `/usr/sbin/hd-harden` | Hardens the SSH server, the kernel, the home directories and the firewall. |
+| `/usr/sbin/hd-zfs-passphrase` | Changes the passphrase of an encrypted ZFS pool. |
 | `/usr/lib/hd-base/hd-rollback`, `/usr/share/initramfs-tools/hooks/hd-rollback` | Undoes an upgrade, see [hd-rollback](#hd-rollback), and the hook that puts it in every initrd. |
 | `/usr/share/hd-base/templates/hyprdebian.sources.j2` | The template of the apt source of `hd-link-repo`. |
 | `/usr/share/hd-base/templates/hd-harden-sshd.conf.j2`, `hd-harden-sysctl.conf.j2`, `hd-harden-modprobe.conf.j2` | The templates of `/etc/ssh/sshd_config.d/10-hd-harden.conf`, `/etc/sysctl.d/90-hd-harden.conf` and `/etc/modprobe.d/hd-harden.conf`, which `hd-harden` writes. |
@@ -377,7 +392,7 @@ Services are enabled on their installation as on Debian: a package that comes wi
 | `/usr/bin/hd-config-*`, `/etc/hyprdebian/config.json` | The hyprdebian configuration, see [hd-config](hd-config.md#files). |
 | `/usr/sbin/hd-network-*`, `/usr/lib/hd-network`, `/usr/share/hd-network`, `/usr/lib/systemd/network/*.link` | The network configuration, see [hd-network](hd-network.md#files). |
 | `/usr/sbin/hd-secboot`, `/etc/hyprdebian/secboot` | The Secure Boot keys, see [hd-secboot](hd-secboot.md#files). |
-| `/usr/share/man/man7/hd-base.7.gz`, `/usr/share/man/man1/hd-up.1.gz`, `/usr/share/man/man1/hd-reboot-check.1.gz`, `/usr/share/man/man1/hd-reboot.1.gz`, `/usr/share/man/man1/hd-poweroff.1.gz`, `/usr/share/man/man1/hd-sync-skel.1.gz`, `/usr/share/man/man8/hd-issue.8.gz`, `/usr/share/man/man8/hd-link-repo.8.gz`, `/usr/share/man/man8/hd-firmware.8.gz`, `/usr/share/man/man8/hd-harden.8.gz`, `/usr/share/man/man8/hd-rollback.8.gz` | The man pages. |
+| `/usr/share/man/man7/hd-base.7.gz`, `/usr/share/man/man1/hd-up.1.gz`, `/usr/share/man/man1/hd-reboot-check.1.gz`, `/usr/share/man/man1/hd-reboot.1.gz`, `/usr/share/man/man1/hd-poweroff.1.gz`, `/usr/share/man/man1/hd-sync-skel.1.gz`, `/usr/share/man/man8/hd-issue.8.gz`, `/usr/share/man/man8/hd-link-repo.8.gz`, `/usr/share/man/man8/hd-firmware.8.gz`, `/usr/share/man/man8/hd-harden.8.gz`, `/usr/share/man/man8/hd-zfs-passphrase.8.gz`, `/usr/share/man/man8/hd-rollback.8.gz` | The man pages. |
 
 ## Jobs
 `hd-base` installs the Python package `hyprdebian` in `/usr/lib/python3/dist-packages/hyprdebian`, with the code that other hd-* packages share. Its module `hyprdebian.job` holds the format of the jobs of the estate and their signatures, see [ADR 0001](../adr/0001-jobs-signed-by-manager.md); `hd-agent`, `hd-dashboard` and `hd-manager` import it and depend on `hd-base` 1.124 or later, which brings the command `reboot`. A job is one command for one host, to run once, not before `not_before` and not after `expires`:

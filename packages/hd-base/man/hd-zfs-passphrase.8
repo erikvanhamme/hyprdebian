@@ -1,0 +1,48 @@
+.TH HD-ZFS-PASSPHRASE 8 "December 2026" "hd-base" "HyprDebian"
+.SH NAME
+hd-zfs-passphrase \- change the passphrase of an encrypted ZFS pool
+.SH SYNOPSIS
+.B hd-zfs-passphrase
+.RI [ pool ]
+.SH DESCRIPTION
+.B hd-zfs-passphrase
+changes the passphrase of the ZFS pool
+.IR pool ,
+.B rpool
+when none is given. The installer makes
+.B rpool
+with the password of the user as its passphrase; a later change of that
+password with
+.BR passwd (1)
+leaves the passphrase as it was.
+.PP
+The passphrase belongs to the encryption root of the pool, its root dataset,
+and every dataset that inherits its encryption has it too. Datasets in the
+pool that are encryption roots of their own keep their passphrase; the
+command names them.
+.PP
+It asks for the current passphrase and checks it with
+.BR "zfs load-key \-n" ,
+which loads nothing, then asks for the new one twice, at least 8 characters
+and at most 512 bytes, and sets it with
+.BR "zfs change-key" .
+The key stays loaded and the data is not encrypted again: the passphrase only
+wraps the key that encrypts it, so the change takes a moment. The new
+passphrase is asked for at the next boot. A rollback to an older snapshot
+does not bring back the old passphrase.
+.PP
+Nothing is changed when the pool is not encrypted, when its key is not a
+passphrase that is asked for, when its key is not loaded, or when the current
+passphrase is wrong. It needs root and a terminal.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show a short help and exit.
+.SH EXIT STATUS
+0 when the passphrase is changed or the pool is not encrypted; 1 otherwise.
+.SH SEE ALSO
+.BR hd-base (7),
+.BR zfs-change-key (8),
+.BR zfs-load-key (8)
+.SH AUTHOR
+Erik Van Hamme <erik.vanhamme@gmail.com>
