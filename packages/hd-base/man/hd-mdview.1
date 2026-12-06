@@ -45,9 +45,38 @@ and Japanese and most emoji, take two columns, and combining marks none.
 Blocks are one blank line apart, so a heading has a blank line before and
 after it, and the output does not end in a blank line.
 .PP
-Lists, block quotes, code blocks and tables do not have a layout of their
-own yet: their text is laid out as a paragraph, each table row as one. A
-thematic break shows nothing yet, and an image shows its alt text.
+Code blocks and tables do not have a layout of their own yet: their text is
+laid out as a paragraph, each table row as one. An image shows its alt text.
+.SS Lists, quotes and rules
+Bullet lists have
+.B \[u2022]
+before each item,
+.B \[u25E6]
+in a nested list and
+.B \[u25AA]
+a level further, then
+.B \[u2022]
+again. Ordered lists have the numbers of their items from their start
+number, right-aligned to the widest, with the
+.B .
+or
+.B )
+of the source. Task items have
+.B \[u2610]
+when open and
+.B \[u2611]
+when done, in place of the bullet or after the number. The lines of an item
+after its first hang under its text, so a nested list is 2 columns further
+in. Only the items of a loose list are a blank line apart.
+.PP
+Block quotes have a grey
+.B \[u258C]
+before every line, one for each level of nesting. A thematic break is a grey
+line of
+.B \[u2500]
+as wide as the text. The blocks in lists and quotes are laid out in the
+width left to them, and are never justified. When less than 2 columns are
+left for the text of an item or a quote, it has no marker or bar.
 .SS Headings
 Headings are bold, each level in a colour of its own: H1 bright magenta, H2
 bright blue, H3 bright cyan, H4 bright green, H5 yellow and H6 magenta. They

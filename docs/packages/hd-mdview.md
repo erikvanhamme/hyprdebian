@@ -35,12 +35,12 @@ buildenv/Dockerfile
 | `settings.cpp` | The settings resolution: the arguments, the environment and the terminal into the settings of a render, or the exit status and message of a bad call. Tested by `test_mdview_settings.cpp`. |
 | `render.cpp` | `render(text, settings)`: the document model, the layout and the output together, without terminal I/O. Tested by `test_mdview_render.cpp`. |
 | `document.cpp` | The document model: the parse of md4c as a tree of blocks and inline runs. |
-| `layout.cpp` | The layout: the line breaker and justification, into rows of styled text. |
+| `layout.cpp` | The layout: the line breaker and justification, headings, lists, quotes and rules, into rows of styled text. |
 | `output.cpp` | The rows as the bytes of the mode. |
 | `text.cpp` | UTF-8 and the widths of characters, from `wcwidth` of glibc in the locale `C.UTF-8`. |
 
 `make test` in `packages/hd-base` runs the Python tests, then compiles the C++ tests in a container of `hd-build:unstable` and runs them on the computer itself, which needs `libmd4c0`, see [Build requirements](../HyprDebian/Build%20requirements.md). They test through the two seams only, `render` and the settings resolution, so the modules behind them can change without changing a test:
-- `test_mdview_render.cpp` renders each fixture `tests/mdview/<name>.md` with fixed settings and compares it byte for byte with `tests/mdview/<name>.<variant>.out`. Next to that it checks that no line is wider than the width at every width from 2 to 80, in plain and in kitty mode, counting the cells of the scaled headings; that a justified line fills the width exactly; that there is no blank line at the start or the end; that text mode writes no escape and `NO_COLOR` no style; that every chunk of a scaled H2 and H3 carries the `w` that holds it, with an empty row under every scaled line; that ATX and setext headings render the same; that bold, italic, strikethrough, inline code and links have their SGR, without a URL, an OSC 8 or a background colour; that inline code is broken only when it is longer than the line; that HTML blocks and comments are left out and inline HTML is not; and that the styles do not change the layout, so the styled output without its SGR is that of text mode, and justified styled lines fill the width.
+- `test_mdview_render.cpp` renders each fixture `tests/mdview/<name>.md` with fixed settings and compares it byte for byte with `tests/mdview/<name>.<variant>.out`. Next to that it checks that no line is wider than the width at every width from 2 to 80, in plain and in kitty mode, counting the cells of the scaled headings; that a justified line fills the width exactly; that there is no blank line at the start or the end; that text mode writes no escape and `NO_COLOR` no style; that every chunk of a scaled H2 and H3 carries the `w` that holds it, with an empty row under every scaled line; that ATX and setext headings render the same; that bold, italic, strikethrough, inline code and links have their SGR, without a URL, an OSC 8 or a background colour; that inline code is broken only when it is longer than the line; that HTML blocks and comments are left out and inline HTML is not; that lists have the bullet of their level, numbers right-aligned with their delimiter, task boxes, hanging lines and blank lines in loose lists only, that quotes have a grey bar a level, also in front of a scaled heading, and rules the width left to them; and that the styles do not change the layout, so the styled output without its SGR is that of text mode, and justified styled lines fill the width.
 - `test_mdview_settings.cpp` checks every rule of the mode, the width, `NO_COLOR`, the input and the errors with exit status 2.
 
 After a change to the layout, `MDVIEW_WRITE_FIXTURES=1 build/tests/test_mdview_render` writes the `.out` files anew; read them through before they are committed.
@@ -57,7 +57,20 @@ Lines break only at spaces, without hyphenation. A word that is longer than the 
 
 Blocks are one blank line apart, so every heading has a blank line before and after it; the output does not start or end with a blank line.
 
-Lists, block quotes, code blocks and tables do not have a layout of their own yet: their text is laid out as a paragraph, each row of a table as one, so a document renders without loss. A thematic break shows nothing yet, and an image its alt text.
+Code blocks and tables do not have a layout of their own yet: their text is laid out as a paragraph, each row of a table as one, so a document renders without loss. An image shows its alt text.
+
+## Lists, quotes and rules
+| Block | Layout |
+| --- | --- |
+| Bullet list | `•` before each item, `◦` in a list nested in it, `▪` a level further, then `•` again. |
+| Ordered list | The number of each item from the start number of the list, right-aligned to the widest number, with the `.` or `)` of the source after it. |
+| Task list | `☐` for an open task and `☑` for a done one, in place of the bullet, or after the number in an ordered list. |
+| Block quote | `▌ ` in grey, colour 8, before every line of the quote, blank lines included, one more for each level of nesting. |
+| Thematic break | A line of `─` in grey, as wide as the text. |
+
+The lines of an item after its first hang under its text, so a nested list starts under the text of its item, 2 columns further in for bullets. Items are a blank line apart only in a loose list, one where CommonMark sees a blank line between items or between the blocks of one; a tight list has none.
+
+The blocks in lists and quotes are laid out in the width left to them: a paragraph wraps under the text of its item or behind the bar, a rule in a quote is as wide as the quote, and a heading in a quote is drawn behind the bar, in kitty mode at its size. They are always ragged, also without `--ragged`, so short lines get no big gaps. When the width leaves less than 2 columns for the text of an item or a quote, it is laid out without its marker or bar.
 
 ## Headings
 Headings are bold, each level in a colour of its own from the 16-colour palette of the terminal, the same in kitty and in plain mode. They are not justified. ATX headings (`# Title`) and setext headings (a line of `=` or `-` under the text) render the same.

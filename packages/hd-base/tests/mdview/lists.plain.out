@@ -1,0 +1,57 @@
+A  paragraph before the lists, justified[0m
+as all paragraphs are, so that the items[0m
+below can be told from it.[0m
+[0m
+• A bullet item of the first level, long[0m
+  enough to wrap, so that its second[0m
+  line hangs under its text.[0m
+• A second item[0m
+  ◦ A nested item of the second level[0m
+    ▪ A third level[0m
+      • A fourth level, with the bullet[0m
+        of the first again[0m
+  ◦ Back on the second level[0m
+• The last item[0m
+[0m
+1. First[0m
+2. Second, with a text that is long[0m
+   enough to wrap onto a second line[0m
+3. Third[0m
+[0m
+ 8) Eight[0m
+ 9) Nine[0m
+10) Ten, with a wider number, so the[0m
+    numbers above it are right-aligned[0m
+    to it[0m
+11) Eleven[0m
+[0m
+3. A list that starts at three[0m
+4. And goes on[0m
+[0m
+• A loose list[0m
+[0m
+  with a second paragraph in its first[0m
+  item.[0m
+[0m
+• Its second item[0m
+[0m
+• Its third item[0m
+[0m
+☐ A task that is open[0m
+☑ A task that is done, with a text that[0m
+  wraps onto the next line of the window[0m
+• An item without a box[0m
+[0m
+1. ☑ A numbered task[0m
+2. ☐ Another one[0m
+[0m
+1) An ordered item[0m
+   ◦ with bullets in it[0m
+[0m
+   ◦ and more of them[0m
+[0m
+     1. and numbers again[0m
+[0m
+•[0m
+[0m
+After the lists.[0m

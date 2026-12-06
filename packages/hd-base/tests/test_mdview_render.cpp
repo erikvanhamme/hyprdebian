@@ -207,6 +207,12 @@ void test_fixtures()
         {"inline", "plain", settings(mdview::Mode::plain, 40, true, true)},
         {"inline", "nocolor", settings(mdview::Mode::plain, 40, true, false)},
         {"inline", "text", text_mode(40)},
+        {"lists", "plain", settings(mdview::Mode::plain, 40, true, true)},
+        {"lists", "text", text_mode(40)},
+        {"lists", "narrow", text_mode(16)},
+        {"quotes", "plain", settings(mdview::Mode::plain, 40, true, true)},
+        {"quotes", "text", text_mode(40)},
+        {"quotes", "kitty", settings(mdview::Mode::kitty, 40, true, true)},
     };
     for (const Fixture& fixture : list) {
         const std::string out = mdview::render(read_file(fixtures + fixture.name + ".md"), fixture.settings);
@@ -224,7 +230,8 @@ void test_fixtures()
 void test_width()
 {
     const std::vector<std::string> names = {"paragraphs", "long-words", "wide", "front-matter",
-                                            "front-matter-unclosed", "blocks", "headings", "inline"};
+                                            "front-matter-unclosed", "blocks", "headings", "inline",
+                                            "lists", "quotes"};
     for (const std::string& name : names) {
         const std::string markdown = read_file(fixtures + name + ".md");
         for (int width = 2; width <= 80; width++) {
@@ -352,7 +359,7 @@ void test_justified()
 void test_blank_lines()
 {
     const std::vector<std::string> names = {"paragraphs", "long-words", "wide", "front-matter", "blocks",
-                                            "headings", "inline"};
+                                            "headings", "inline", "lists", "quotes"};
     for (const std::string& name : names) {
         const std::string out = mdview::render(read_file(fixtures + name + ".md"), text_mode(40));
         check(!out.empty() && out.front() != '\n', name + ": no blank line at the start");
@@ -391,7 +398,7 @@ void test_front_matter()
 {
     check(mdview::render("---\na: b\n...\nText\n", text_mode(40)) == "Text\n", "front matter ends with ...");
     check(mdview::render("---\r\na: b\r\n---\r\nText\r\n", text_mode(40)) == "Text\n", "front matter with CRLF");
-    check(mdview::render("Text\n\n---\na: b\n---\n", text_mode(40)) == "Text\n\na: b\n" + repeat("─", 40) + "\n",
+    check(mdview::render("Text\n\n---\na: b\n---\n", text_mode(40)) == "Text\n\n" + repeat("─", 40) + "\n\na: b\n" + repeat("─", 40) + "\n",
           "--- later in the file is no front matter: a rule, and a setext heading");
 }
 
@@ -510,6 +517,43 @@ void test_inline_styles()
     }
 }
 
+/** @brief Lists, block quotes and thematic breaks. */
+void test_blocks()
+{
+    const auto text = [](const std::string& markdown, int width = 40) {
+        return mdview::render(markdown, text_mode(width));
+    };
+    check(text("- a\n  - b\n    - c\n      - d") == "• a\n  ◦ b\n    ▪ c\n      • d\n",
+          "bullets by level, repeating after the third, 2 columns a level");
+    check(text("9. a\n10. b") == " 9. a\n10. b\n", "numbers right-aligned to the widest");
+    check(text("3) a\n4) b") == "3) a\n4) b\n", "the start number and the delimiter of the source");
+    check(text("1. a\n   - b") == "1. a\n   ◦ b\n", "a nested list under the text of a numbered item, at the next level");
+    check(text("- aaa bbb ccc", 9) == "• aaa bbb\n  ccc\n", "wrapped lines hang under the text of the item");
+    check(text("- one two three four five six", 12) == "• one two\n  three four\n  five six\n",
+          "list items are ragged");
+    check(text("- a\n- b") == "• a\n• b\n", "a tight list has no blank lines");
+    check(text("- a\n\n- b") == "• a\n\n• b\n", "a loose list has a blank line between its items");
+    check(text("- [ ] a\n- [x] b\n- c") == "☐ a\n☑ b\n• c\n", "task items have a box in place of the bullet");
+    check(text("1. [x] a") == "1. ☑ a\n", "a numbered task item has its box after the number");
+    check(text("- a\n-\n- b") == "• a\n•\n• b\n", "an empty item shows its bullet");
+    check(text("- a", 3) == "a\n", "too narrow for the bullet and the text: no bullet");
+    check(text("> a\n>\n> > b") == "▌ a\n▌\n▌ ▌ b\n", "a bar a level of quotes, also on blank lines");
+    check(text("> one two three four five six", 12) == "▌ one two\n▌ three four\n▌ five six\n",
+          "quotes are ragged in the width left");
+    check(text("> - a\n>   b c", 6) == "▌ • a\n▌   b\n▌   c\n", "a list in a quote");
+    check(text("---", 10) == repeat("─", 10) + "\n", "a rule is as wide as the width");
+    check(text("> ---", 10) == "▌ " + repeat("─", 8) + "\n", "a rule in a quote is as wide as the width left");
+
+    const auto plain = settings(mdview::Mode::plain, 10, true, true);
+    check(mdview::render("> a", plain) == "\x1b[0;90m▌ \x1b[0ma\x1b[0m\n", "the bar of a quote in colour 8");
+    check(mdview::render("***", plain) == "\x1b[0;90m" + repeat("─", 10) + "\x1b[0m\n", "a rule in colour 8");
+    check(mdview::render("> # T", settings(mdview::Mode::kitty, 40, true, true)) ==
+              "\x1b[0;90m▌ \x1b[0;1;95m\x1b]66;s=2;T\x1b\\\x1b[0m\n\x1b[0;90m▌\x1b[0m\n",
+          "a scaled heading in a quote, with the bar on the row it takes as well");
+    check(mdview::render("- # T", settings(mdview::Mode::kitty, 40, true, false)) == "• \x1b]66;s=2;T\x1b\\\n\n",
+          "a scaled heading in a list item leaves the row it takes empty");
+}
+
 } // namespace
 
 int main()
@@ -524,6 +568,7 @@ int main()
     test_front_matter();
     test_inline_text();
     test_inline_styles();
+    test_blocks();
     if (failures > 0) {
         std::printf("test_mdview_render: %d checks failed\n", failures);
         return 1;

@@ -8,19 +8,18 @@ A paragraph with a hard break
 after it, and inline code with spaces in
 it.
 
-An item of a list
+• An item of a list
+• Another item
+  ◦ A nested item
 
-Another item
+1. First
+2. Second
 
-A nested item
-
-First
-
-Second
-
-A quote with a paragraph.
+▌ A quote with a paragraph.
 
 code with a tab and a second line
+
+────────────────────────────────────────
 
 Name Value
 

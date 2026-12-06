@@ -1,0 +1,40 @@
+[0;90m▌ [0mA block quote, with a text long enough[0m
+[0;90m▌ [0mto wrap, so that every line of it gets[0m
+[0;90m▌ [0mthe bar and the text is laid out[0m
+[0;90m▌ [0mragged.[0m
+[0;90m▌[0m
+[0;90m▌ [0mIts second paragraph.[0m
+[0;90m▌[0m
+[0;90m▌ ▌ [0mA nested quote, with two bars before[0m
+[0;90m▌ ▌ [0mevery line of it, also when it[0m
+[0;90m▌ ▌ [0mwraps.[0m
+[0;90m▌[0m
+[0;90m▌ [0mBack in the first quote.[0m
+[0m
+[0;90m▌ [0mA quote with a list in it:[0m
+[0;90m▌[0m
+[0;90m▌ [0m• one item[0m
+[0;90m▌ [0m• another item, long enough to wrap[0m
+[0;90m▌ [0m  under its text inside the quote[0m
+[0m
+• A list with a quote in it:[0m
+[0m
+  [0;90m▌ [0mThe quote is indented with the text[0m
+  [0;90m▌ [0mof the item.[0m
+[0m
+[0;90m────────────────────────────────────────[0m
+[0m
+Text between two rules.[0m
+[0m
+[0;90m────────────────────────────────────────[0m
+[0m
+[0;90m▌ [0mA rule in a quote:[0m
+[0;90m▌[0m
+[0;90m▌ ──────────────────────────────────────[0m
+[0m
+[0;90m▌ [0;1;94mA heading in a quote[0m
+[0;90m▌ [0;94m──────────────────────────────────────[0m
+[0;90m▌[0m
+[0;90m▌ [0mKitty draws it bigger, behind the bar.[0m
+[0m
+• [0;1;96mA heading in a list item[0m

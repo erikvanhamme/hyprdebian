@@ -19,10 +19,19 @@
  * count the cells of the text only, so styled lines are justified as
  * unstyled ones are.
  *
- * Paragraphs and headings have their layout here. The other blocks fall
- * back to their text, laid out as a paragraph: the paragraphs of lists and
- * quotes, the lines of code, each row of a table. A thematic break has no
- * text, and no rows.
+ * A list puts a marker before the first row of each item: a bullet by its
+ * level of nesting, "•", "◦" and "▪", repeating after the third, or its
+ * number, right-aligned to the widest of the list and followed by the "."
+ * or ")" of the source; a task item has a box, "☐" or "☑", in place of the
+ * bullet or after the number. The other rows of an item hang under its
+ * text, so a nested list is 2 columns further in. The items of a loose list
+ * are a blank row apart, those of a tight list not. A block quote puts a
+ * bar "▌ " in grey (colour 8) before each of its rows, blank ones
+ * included, one per level. The blocks of lists and quotes are laid out
+ * ragged in the width left to them; where that is under 2 columns, an item
+ * or a quote has no marker or bar. A thematic break is a line of "─" in
+ * grey as wide as the width. Code blocks and tables fall back to their
+ * text, laid out as a paragraph: the lines of code, each row of a table.
  *
  * Headings are bold, in a colour per level, and never justified. In kitty
  * mode H1, H2 and H3 are scaled with the text sizing protocol: H1 at 2, H2

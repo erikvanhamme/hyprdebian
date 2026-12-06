@@ -7,6 +7,7 @@
 #include "text.hpp"
 
 #include <algorithm>
+#include <string_view>
 #include <utility>
 
 namespace mdview {
@@ -386,86 +387,88 @@ Inlines code_text(const std::string& code)
     return inlines;
 }
 
-/** @brief Lays out the blocks, one blank row between those that have rows. */
+/** @brief The colour of the grey parts of the layout: the bar of a quote and a thematic break. */
+constexpr int grey_colour = 8;
+
+/** @brief The bullets of the levels of nesting of lists, repeating after the third. */
+constexpr std::string_view bullets[] = {"•", "◦", "▪"};
+
+/** @brief The boxes of the items of a task list, open and done. */
+constexpr std::string_view task_open = "☐";
+constexpr std::string_view task_done = "☑";
+
+/** @brief The fewest columns that a list item or a quote leaves for its content; with fewer, it has no marker or bar. */
+constexpr int min_content = 2;
+
+/** @brief A text a number of times over. */
+std::string repeat(std::string_view text, int times)
+{
+    std::string out;
+    for (int i = 0; i < times; i++) {
+        out += text;
+    }
+    return out;
+}
+
+/** @brief Moves rows to the end of others, after a blank row when spaced and both have rows. */
+void append(Rows& rows, Rows more, bool spaced)
+{
+    if (more.empty()) {
+        return;
+    }
+    if (spaced && !rows.empty()) {
+        rows.push_back(Row{});
+    }
+    for (Row& row : more) {
+        rows.push_back(std::move(row));
+    }
+}
+
+/**
+ * @brief Lays out blocks in a width, one blank row between those that have
+ *        rows, or none in the items of a tight list.
+ *
+ * A list item puts its marker before its first row and as many spaces
+ * before the rows after it, so that they hang under its text; its empty
+ * rows, blank rows and the rows that a scaled heading takes, stay empty. A
+ * quote puts its bar before every row, its empty rows included. The blocks
+ * in a list or a quote are laid out in the width left to them, ragged.
+ */
 class Layout {
 public:
     explicit Layout(const Settings& settings) : settings_(settings) {}
 
-    Rows take() { return std::move(rows_); }
-
-    void blocks(const std::vector<Block>& blocks)
+    Rows blocks(const std::vector<Block>& blocks, int width, bool justify, bool spaced = true)
     {
+        Rows rows;
         for (const Block& block : blocks) {
-            this->block(block);
+            append(rows, this->block(block, width, justify), spaced);
         }
+        return rows;
     }
 
 private:
     const Settings& settings_;
-    Rows rows_;
+    /** @brief The lists that are open, for the bullet of their level. */
+    int depth_ = 0;
 
-    void add(Rows rows)
-    {
-        if (rows.empty()) {
-            return;
-        }
-        if (!rows_.empty()) {
-            rows_.push_back(Row{});
-        }
-        for (Row& row : rows) {
-            rows_.push_back(std::move(row));
-        }
-    }
-
-    void text(const Inlines& inlines) { add(paragraph(inlines, settings_.width, settings_.justify)); }
-
-    /**
-     * @brief A heading: scaled in kitty mode for H1 to H3, at the normal size
-     *        otherwise, with a line under H1 and H2 outside kitty mode.
-     */
-    void heading(const Block& block)
-    {
-        const Style style = heading_style(block.level);
-        const std::vector<Token> tokens = tokenize(block.inlines, style);
-        const int width = settings_.width;
-        if (settings_.mode == Mode::kitty && block.level >= 1 && block.level <= 3) {
-            Rows rows = scaled_heading(tokens, style, heading_sizes[block.level - 1], width);
-            if (!rows.empty()) {
-                add(std::move(rows));
-                return;
-            }
-        }
-        Rows rows = paragraph(tokens, width, false, style);
-        if (settings_.mode != Mode::kitty && !rows.empty() && (block.level == 1 || block.level == 2)) {
-            std::string line;
-            for (int i = 0; i < width; i++) {
-                line += block.level == 1 ? "═" : "─";
-            }
-            Style line_style;
-            line_style.colour = style.colour;
-            rows.push_back(Row{{Span{std::move(line), line_style, Size{}}}});
-        }
-        add(std::move(rows));
-    }
-
-    void block(const Block& block)
+    Rows block(const Block& block, int width, bool justify)
     {
         switch (block.kind) {
         case Block::Kind::paragraph:
-            text(block.inlines);
-            break;
+            return paragraph(block.inlines, width, justify);
         case Block::Kind::heading:
-            heading(block);
-            break;
+            return heading(block, width);
         case Block::Kind::list:
+            return list(block, width);
         case Block::Kind::item:
+            return blocks(block.children, width, false);
         case Block::Kind::quote:
-            blocks(block.children);
-            break;
+            return quote(block, width);
         case Block::Kind::code:
-            text(code_text(block.code));
-            break;
-        case Block::Kind::table:
+            return paragraph(code_text(block.code), width, justify);
+        case Block::Kind::table: {
+            Rows rows;
             for (const auto& cells : block.rows) {
                 Inlines row;
                 for (const Inlines& cell : cells) {
@@ -474,12 +477,124 @@ private:
                     }
                     row.insert(row.end(), cell.begin(), cell.end());
                 }
-                text(row);
+                append(rows, paragraph(row, width, justify), true);
             }
-            break;
-        case Block::Kind::rule:
-            break;
+            return rows;
         }
+        case Block::Kind::rule: {
+            Style style;
+            style.colour = grey_colour;
+            return {Row{{Span{repeat("─", width), style, Size{}}}}};
+        }
+        }
+        return {};
+    }
+
+    /**
+     * @brief A heading: scaled in kitty mode for H1 to H3, at the normal size
+     *        otherwise, with a line under H1 and H2 outside kitty mode.
+     */
+    Rows heading(const Block& block, int width)
+    {
+        const Style style = heading_style(block.level);
+        const std::vector<Token> tokens = tokenize(block.inlines, style);
+        if (settings_.mode == Mode::kitty && block.level >= 1 && block.level <= 3) {
+            Rows rows = scaled_heading(tokens, style, heading_sizes[block.level - 1], width);
+            if (!rows.empty()) {
+                return rows;
+            }
+        }
+        Rows rows = paragraph(tokens, width, false, style);
+        if (settings_.mode != Mode::kitty && !rows.empty() && (block.level == 1 || block.level == 2)) {
+            Style line_style;
+            line_style.colour = style.colour;
+            rows.push_back(Row{{Span{repeat(block.level == 1 ? "═" : "─", width), line_style, Size{}}}});
+        }
+        return rows;
+    }
+
+    /**
+     * @brief The markers of the items of a list: the bullet of its level, or
+     *        the numbers from its start, right-aligned to the widest, with
+     *        the delimiter of the source; a task item has its box in place of
+     *        the bullet, or after the number. Each ends in a space.
+     */
+    std::vector<std::string> markers(const Block& list) const
+    {
+        std::vector<std::string> list_markers;
+        const std::size_t count = list.children.size();
+        const std::size_t digits =
+            std::to_string(static_cast<unsigned long long>(list.start) + (count > 0 ? count - 1 : 0)).size();
+        for (std::size_t i = 0; i < count; i++) {
+            const Block& item = list.children[i];
+            std::string marker;
+            if (list.ordered) {
+                const std::string number = std::to_string(static_cast<unsigned long long>(list.start) + i);
+                marker = std::string(digits - number.size(), ' ') + number + list.delimiter + " ";
+            }
+            if (item.task != Block::Task::none) {
+                marker += std::string(item.task == Block::Task::done ? task_done : task_open) + " ";
+            } else if (!list.ordered) {
+                marker += std::string(bullets[static_cast<std::size_t>(depth_ - 1) % 3]) + " ";
+            }
+            list_markers.push_back(std::move(marker));
+        }
+        return list_markers;
+    }
+
+    /**
+     * @brief A list: each item behind its marker, its other rows hanging
+     *        under its text, with a blank row between the items of a loose
+     *        list only. Where the width leaves too little for the content of
+     *        an item, it has no marker or indent.
+     */
+    Rows list(const Block& list, int width)
+    {
+        depth_++;
+        const std::vector<std::string> list_markers = markers(list);
+        Rows rows;
+        for (std::size_t i = 0; i < list.children.size(); i++) {
+            const Block& item = list.children[i];
+            const std::string& marker = list_markers[i];
+            const int indent = text_width(marker);
+            if (width - indent < min_content) {
+                append(rows, blocks(item.children, width, false, !list.tight), !list.tight);
+                continue;
+            }
+            Rows content = blocks(item.children, width - indent, false, !list.tight);
+            if (content.empty()) {
+                content.push_back(Row{{Span{marker.substr(0, marker.size() - 1), Style{}, Size{}}}});
+            } else {
+                const std::string hang(static_cast<std::size_t>(indent), ' ');
+                for (std::size_t r = 0; r < content.size(); r++) {
+                    if (r == 0 || !content[r].spans.empty()) {
+                        content[r].spans.insert(content[r].spans.begin(),
+                                                Span{r == 0 ? marker : hang, Style{}, Size{}});
+                    }
+                }
+            }
+            append(rows, std::move(content), !list.tight);
+        }
+        depth_--;
+        return rows;
+    }
+
+    /** @brief A quote: a grey bar before every row of its blocks, laid out ragged in the width left. */
+    Rows quote(const Block& quote, int width)
+    {
+        if (width - 2 < min_content) {
+            return blocks(quote.children, width, false);
+        }
+        Style style;
+        style.colour = grey_colour;
+        Rows rows = blocks(quote.children, width - 2, false);
+        if (rows.empty()) {
+            rows.push_back(Row{});
+        }
+        for (Row& row : rows) {
+            row.spans.insert(row.spans.begin(), Span{row.spans.empty() ? "▌" : "▌ ", style, Size{}});
+        }
+        return rows;
     }
 };
 
@@ -488,8 +603,7 @@ private:
 Rows layout(const Document& document, const Settings& settings)
 {
     Layout layout(settings);
-    layout.blocks(document.blocks);
-    return layout.take();
+    return layout.blocks(document.blocks, settings.width, settings.justify);
 }
 
 } // namespace mdview
