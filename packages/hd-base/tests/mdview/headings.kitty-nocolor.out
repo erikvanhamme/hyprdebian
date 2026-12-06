@@ -1,14 +1,17 @@
-]66;s=2;The title of the\
+]66;s=3;The title of\
 
-]66;s=2;document\
+
+]66;s=3;the document\
+
 
 
 Text under the title.
 
-]66;s=2:n=5:d=6:w=5;A sect\]66;s=2:n=5:d=6:w=3;ion\
+]66;s=2;A section\
 
 
-]66;s=2:n=2:d=3:w=2;A p\]66;s=2:n=2:d=3:w=2;art\]66;s=2:n=2:d=3:w=2; of\]66;s=2:n=2:d=3:w=2; a \]66;s=2:n=2:d=3:w=2;sec\]66;s=2:n=2:d=3:w=2;tio\]66;s=2:n=2:d=3:w=1;n\
+]66;s=3:n=1:d=2:w=1;A \]66;s=3:n=1:d=2:w=1;pa\]66;s=3:n=1:d=2:w=1;rt\]66;s=3:n=1:d=2:w=1; o\]66;s=3:n=1:d=2:w=1;f \]66;s=3:n=1:d=2:w=1;a \]66;s=3:n=1:d=2:w=1;se\]66;s=3:n=1:d=2:w=1;ct\]66;s=3:n=1:d=2:w=1;io\]66;s=3:n=1:d=2:w=1;n\
+
 
 
 Level four
@@ -17,36 +20,49 @@ Level five
 
 Level six
 
-]66;s=2;Setext title\
+]66;s=3;Setext title\
 
 
-]66;s=2:n=5:d=6:w=5;Setext\]66;s=2:n=5:d=6:w=5; secti\]66;s=2:n=5:d=6:w=2;on\
+
+]66;s=2;Setext section\
 
 
-]66;s=2;A long title that\
-
-]66;s=2;wraps over more than\
-
-]66;s=2;one line of the\
-
-]66;s=2;window\
+]66;s=3;A long title\
 
 
-]66;s=2:n=5:d=6:w=5;A long\]66;s=2:n=5:d=6:w=5; secti\]66;s=2:n=5:d=6:w=5;on hea\]66;s=2:n=5:d=6:w=4;ding\
-
-]66;s=2:n=5:d=6:w=5;that w\]66;s=2:n=5:d=6:w=5;raps o\]66;s=2:n=5:d=6:w=5;ver mo\]66;s=2:n=5:d=6:w=2;re\
-
-]66;s=2:n=5:d=6:w=5;than o\]66;s=2:n=5:d=6:w=5;ne lin\]66;s=2:n=5:d=6:w=5;e too\
+]66;s=3;that wraps\
 
 
-]66;s=2:n=2:d=3:w=2;A l\]66;s=2:n=2:d=3:w=2;ong\]66;s=2:n=2:d=3:w=2; he\]66;s=2:n=2:d=3:w=2;adi\]66;s=2:n=2:d=3:w=2;ng \]66;s=2:n=2:d=3:w=2;of \]66;s=2:n=2:d=3:w=2;the\]66;s=2:n=2:d=3:w=2; th\]66;s=2:n=2:d=3:w=2;ird\
-
-]66;s=2:n=2:d=3:w=2;lev\]66;s=2:n=2:d=3:w=2;el \]66;s=2:n=2:d=3:w=2;tha\]66;s=2:n=2:d=3:w=2;t a\]66;s=2:n=2:d=3:w=2;lso\]66;s=2:n=2:d=3:w=2; wr\]66;s=2:n=2:d=3:w=2;aps\]66;s=2:n=2:d=3:w=2; ar\]66;s=2:n=2:d=3:w=2;oun\]66;s=2:n=2:d=3:w=1;d\
-
-]66;s=2:n=2:d=3:w=2;the\]66;s=2:n=2:d=3:w=2; ed\]66;s=2:n=2:d=3:w=2;ge\
+]66;s=3;over more\
 
 
-]66;s=2:n=5:d=6:w=5;中文的\]66;s=2:n=5:d=6:w=5;标题 a\]66;s=2:n=5:d=6:w=5;nd wid\]66;s=2:n=5:d=6:w=1;e\
+]66;s=3;than one line\
 
-]66;s=2:n=5:d=6:w=5;charac\]66;s=2:n=5:d=6:w=4;ters\
+
+]66;s=3;of the window\
+
+
+
+]66;s=2;A long section\
+
+]66;s=2;heading that wraps\
+
+]66;s=2;over more than one\
+
+]66;s=2;line too\
+
+
+]66;s=3:n=1:d=2:w=1;A \]66;s=3:n=1:d=2:w=1;lo\]66;s=3:n=1:d=2:w=1;ng\]66;s=3:n=1:d=2:w=1; h\]66;s=3:n=1:d=2:w=1;ea\]66;s=3:n=1:d=2:w=1;di\]66;s=3:n=1:d=2:w=1;ng\]66;s=3:n=1:d=2:w=1; o\]66;s=3:n=1:d=2:w=1;f \]66;s=3:n=1:d=2:w=1;th\]66;s=3:n=1:d=2:w=1;e\
+
+
+]66;s=3:n=1:d=2:w=1;th\]66;s=3:n=1:d=2:w=1;ir\]66;s=3:n=1:d=2:w=1;d \]66;s=3:n=1:d=2:w=1;le\]66;s=3:n=1:d=2:w=1;ve\]66;s=3:n=1:d=2:w=1;l \]66;s=3:n=1:d=2:w=1;th\]66;s=3:n=1:d=2:w=1;at\]66;s=3:n=1:d=2:w=1; a\]66;s=3:n=1:d=2:w=1;ls\]66;s=3:n=1:d=2:w=1;o\
+
+
+]66;s=3:n=1:d=2:w=1;wr\]66;s=3:n=1:d=2:w=1;ap\]66;s=3:n=1:d=2:w=1;s \]66;s=3:n=1:d=2:w=1;ar\]66;s=3:n=1:d=2:w=1;ou\]66;s=3:n=1:d=2:w=1;nd\]66;s=3:n=1:d=2:w=1; t\]66;s=3:n=1:d=2:w=1;he\]66;s=3:n=1:d=2:w=1; e\]66;s=3:n=1:d=2:w=1;dg\]66;s=3:n=1:d=2:w=1;e\
+
+
+
+]66;s=2;中文的标题 and wide\
+
+]66;s=2;characters\
 

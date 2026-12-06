@@ -5,7 +5,7 @@
 // wider than the width, also with the scaled headings of kitty mode, a
 // justified line fills the width exactly, the output has no blank line at its
 // start or end, text mode writes no escape at all and NO_COLOR no style, and
-// every chunk of a scaled H2 and H3 carries the width that holds it, the
+// every chunk of a scaled H3 carries the width that holds it, the
 // inline styles have their SGR, use no background colour and do not change
 // the layout, and images go to kitty as the paths of PNG files, scaled down
 // to the width with their rows reserved, or are a placeholder.
@@ -284,43 +284,58 @@ void test_scaled_headings()
         const std::string out = mdview::render(markdown, settings(mdview::Mode::kitty, width, true, true));
         const std::string at = " at " + std::to_string(width);
         for (const Scaled& s : scaled_of(out)) {
-            const bool h1 = s.metadata == "s=2";
-            const bool h2 = s.metadata.starts_with("s=2:n=5:d=6:w=");
-            const bool h3 = s.metadata.starts_with("s=2:n=2:d=3:w=");
+            const bool h1 = s.metadata == "s=3";
+            const bool h2 = s.metadata == "s=2";
+            const bool h3 = s.metadata.starts_with("s=3:n=1:d=2:w=");
             check(h1 || h2 || h3, "OSC 66 metadata" + at + ": " + s.metadata);
-            if (h2 || h3) {
+            if (h3) {
                 const int columns = mdview::text_width(s.text);
                 const int fits = (columns * s.numerator + s.denominator - 1) / s.denominator;
                 check(columns <= s.denominator, "a chunk of at most d columns" + at + ": " + s.text);
                 check(s.width == fits, "a chunk with the w that fits it" + at + ": " + s.metadata + ";" + s.text);
             }
         }
-        // A row with a scaled heading is followed by the empty row that it takes as well.
+        // A row with a scaled heading is followed by the empty rows that it takes as well: 2 at
+        // scale 3, 1 at scale 2.
         const auto lines = lines_of(out);
         for (std::size_t i = 0; i < lines.size(); i++) {
-            if (lines[i].find("\x1b]66;") != std::string::npos) {
-                check(i + 1 < lines.size() && lines[i + 1] == "\x1b[0m", "an empty row under a scaled heading" + at);
+            const auto scaled = scaled_of(lines[i]);
+            if (!scaled.empty()) {
+                const int scale = scaled.front().scale;
+                for (int row = 1; row < scale; row++) {
+                    check(i + row < lines.size() && lines[i + row] == "\x1b[0m",
+                          "the empty rows under a scaled heading" + at);
+                }
             }
         }
     }
-    // A full chunk of H2 holds 6 columns in 5 cells of scale 2, of H3 3 columns in 2.
-    const auto h2 = scaled_of(mdview::render("## abcdefghijklm", settings(mdview::Mode::kitty, 80, true, true)));
-    check(h2.size() == 3 && h2[0].text == "abcdef" && h2[0].width == 5 && h2[1].text == "ghijkl" &&
-              h2[1].width == 5 && h2[2].text == "m" && h2[2].width == 1,
-          "H2 in chunks of 6 with w=5, the last with w=1");
-    const auto h3 = scaled_of(mdview::render("### abcdefgh", settings(mdview::Mode::kitty, 80, true, true)));
-    check(h3.size() == 3 && h3[0].text == "abc" && h3[0].width == 2 && h3[1].text == "def" && h3[1].width == 2 &&
-              h3[2].text == "gh" && h3[2].width == 2,
-          "H3 in chunks of 3 with w=2, the last of 2 with w=2");
+    // A full chunk of H3 holds 2 columns in 1 cell of scale 3; a last chunk of 1 column gets w=1 too.
+    const auto h3 = scaled_of(mdview::render("### abcde", settings(mdview::Mode::kitty, 80, true, true)));
+    check(h3.size() == 3 && h3[0].text == "ab" && h3[0].width == 1 && h3[1].text == "cd" && h3[1].width == 1 &&
+              h3[2].text == "e" && h3[2].width == 1,
+          "H3 in chunks of 2 with w=1, the last of 1 with w=1");
     check(mdview::render("# Title", settings(mdview::Mode::kitty, 80, true, true)) ==
-              "\x1b[0;1;95m\x1b]66;s=2;Title\x1b\\\x1b[0m\n\x1b[0m\n",
-          "H1 as one OSC 66 sequence with s=2, in its style, and an empty row under it");
-    // H1 at 2 takes 2 cells a character: 10 characters at a width of 20, 11 do not fit.
-    check(mdview::render("# abcdefghij klmno", settings(mdview::Mode::kitty, 20, true, false)) ==
+              "\x1b[0;1;95m\x1b]66;s=3;Title\x1b\\\x1b[0m\n\x1b[0m\n\x1b[0m\n",
+          "H1 as one OSC 66 sequence with s=3, in its style, and 2 empty rows under it");
+    check(mdview::render("## Title", settings(mdview::Mode::kitty, 80, true, true)) ==
+              "\x1b[0;1;94m\x1b]66;s=2;Title\x1b\\\x1b[0m\n\x1b[0m\n",
+          "H2 as one OSC 66 sequence with s=2, in its style, and an empty row under it");
+    // H1 at 3 takes 3 cells a character: 10 characters at a width of 30, 11 do not fit.
+    check(mdview::render("# abcdefghij klmno", settings(mdview::Mode::kitty, 30, true, false)) ==
+              "\x1b]66;s=3;abcdefghij\x1b\\\n\n\n\x1b]66;s=3;klmno\x1b\\\n\n\n",
+          "a long H1 wraps at a third of the width");
+    // H2 at 2: 10 characters at a width of 20.
+    check(mdview::render("## abcdefghij klmno", settings(mdview::Mode::kitty, 20, true, false)) ==
               "\x1b]66;s=2;abcdefghij\x1b\\\n\n\x1b]66;s=2;klmno\x1b\\\n\n",
-          "a long H1 wraps at half the width");
-    // Too narrow for a wide character at scale 2: the normal size.
-    check(mdview::render("# 中", settings(mdview::Mode::kitty, 3, true, false)) == "中\n",
+          "a long H2 wraps at half the width");
+    // H3 at 1.5: 10 characters in 5 chunks of 3 cells at a width of 15.
+    check(mdview::render("### abcdefghij klmno", settings(mdview::Mode::kitty, 15, true, false)) ==
+              "\x1b]66;s=3:n=1:d=2:w=1;ab\x1b\\\x1b]66;s=3:n=1:d=2:w=1;cd\x1b\\\x1b]66;s=3:n=1:d=2:w=1;ef\x1b\\"
+              "\x1b]66;s=3:n=1:d=2:w=1;gh\x1b\\\x1b]66;s=3:n=1:d=2:w=1;ij\x1b\\\n\n\n"
+              "\x1b]66;s=3:n=1:d=2:w=1;kl\x1b\\\x1b]66;s=3:n=1:d=2:w=1;mn\x1b\\\x1b]66;s=3:n=1:d=2:w=1;o\x1b\\\n\n\n",
+          "a long H3 wraps at two thirds of the width");
+    // Too narrow for a wide character at scale 3: the normal size.
+    check(mdview::render("# 中", settings(mdview::Mode::kitty, 5, true, false)) == "中\n",
           "a heading that does not fit at its scale has the normal size");
 }
 
@@ -574,10 +589,10 @@ void test_blocks()
     check(mdview::render("> a", plain) == "\x1b[0;90m▌ \x1b[0ma\x1b[0m\n", "the bar of a quote in colour 8");
     check(mdview::render("***", plain) == "\x1b[0;90m" + repeat("─", 10) + "\x1b[0m\n", "a rule in colour 8");
     check(mdview::render("> # T", settings(mdview::Mode::kitty, 40, true, true)) ==
-              "\x1b[0;90m▌ \x1b[0;1;95m\x1b]66;s=2;T\x1b\\\x1b[0m\n\x1b[0;90m▌\x1b[0m\n",
-          "a scaled heading in a quote, with the bar on the row it takes as well");
-    check(mdview::render("- # T", settings(mdview::Mode::kitty, 40, true, false)) == "• \x1b]66;s=2;T\x1b\\\n\n",
-          "a scaled heading in a list item leaves the row it takes empty");
+              "\x1b[0;90m▌ \x1b[0;1;95m\x1b]66;s=3;T\x1b\\\x1b[0m\n\x1b[0;90m▌\x1b[0m\n\x1b[0;90m▌\x1b[0m\n",
+          "a scaled heading in a quote, with the bar on the rows it takes as well");
+    check(mdview::render("- # T", settings(mdview::Mode::kitty, 40, true, false)) == "• \x1b]66;s=3;T\x1b\\\n\n\n",
+          "a scaled heading in a list item leaves the rows it takes empty");
 }
 
 /** @brief Code blocks: gutter, indent, tabs, long lines and blank lines. */

@@ -296,9 +296,9 @@ Style heading_style(int level)
 
 /** @brief The size of the headings H1 to H3 in kitty mode; the others have the normal size. */
 constexpr Size heading_sizes[] = {
+    {3, 0, 0, 0},
     {2, 0, 0, 0},
-    {2, 5, 6, 0},
-    {2, 2, 3, 0},
+    {3, 1, 2, 0},
 };
 
 /** @brief The most bytes of text in one OSC 66 sequence; kitty takes 4096. */

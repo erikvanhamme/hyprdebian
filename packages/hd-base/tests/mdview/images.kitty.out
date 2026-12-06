@@ -1,4 +1,5 @@
-[0;1;95m]66;s=2;Images\[0m
+[0;1;95m]66;s=3;Images\[0m
+[0m
 [0m
 [0m
 A  wide  image, scaled down to[0m
@@ -39,9 +40,11 @@ An  image  without  alt  text:[0m
 [0m
 [0;90m▌ [0m_Ga=T,t=f,f=100,q=2,C=1;dGVzdHMvbWR2aWV3L25hcnJvdy5wbmc=\[0m
 [0m
-[0;1;94m]66;s=2:n=5:d=6:w=5;A head\]66;s=2:n=5:d=6:w=5;ing wi\]66;s=2:n=5:d=6:w=2;th\[0m
+[0;1;94m]66;s=2;A heading with\[0m
 [0m
-[0;1;90m]66;s=2:n=5:d=6:w=5;[image\]66;s=2:n=5:d=6:w=5;: an i\]66;s=2:n=5:d=6:w=4;con]\[0m
+[0;1;90m]66;s=2;[image: an\[0m
+[0m
+[0;1;90m]66;s=2;icon]\[0m
 [0m
 [0m
 [0;90m┌───────────────┬────────────┐[0m

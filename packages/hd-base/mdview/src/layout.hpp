@@ -50,12 +50,14 @@
  * ragged paragraph of its cells.
  *
  * Headings are bold, in a colour per level, and never justified. In kitty
- * mode H1, H2 and H3 are scaled with the text sizing protocol: H1 at 2, H2
- * at 2 x 5/6 and H3 at 2 x 2/3. A line of a scaled heading is broken at the
- * most characters whose cells still fit the width, and is followed by an
- * empty row, as the scaled text takes two rows. H2 and H3 go out in chunks
- * of at most 6 and 3 columns, each with the width in cells that holds it at
- * its scale, so their letter spacing is normal. A heading that does not fit
+ * mode H1, H2 and H3 are scaled with the text sizing protocol: H1 at 3, H2
+ * at 2 and H3 at 3 x 1/2. A line of a scaled heading is broken at the most
+ * characters whose cells still fit the width, and is followed by the empty
+ * rows that the scaled text takes as well, 2 for H1 and H3, 1 for H2. H3
+ * goes out in chunks of at most 2 columns, each with the width in cells that
+ * holds it at its scale, so its letter spacing is normal; small chunks keep
+ * the space that kitty leaves at the end of each chunk small and even. A
+ * heading that does not fit
  * the width at its scale at all is laid out at the normal size. Outside
  * kitty mode H1 gets a line of "═" under it and H2 one of "─", as wide as
  * the width.
