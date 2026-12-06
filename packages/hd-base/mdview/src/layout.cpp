@@ -362,33 +362,102 @@ Rows scaled_heading(const std::vector<Token>& tokens, const Style& style, const 
     return {};
 }
 
-/** @brief The runs of a code block for its fallback: its lines as plain text, one line end a space. */
-Inlines code_text(const std::string& code)
+/** @brief The colour of the grey parts of the layout: the bar of a quote, a thematic break and the gutter of code. */
+constexpr int grey_colour = 8;
+
+/** @brief The tab stops of code blocks, every so many columns. */
+constexpr int tab_stop = 4;
+
+/** @brief The gutter of a code block, with its indent, and the mark of a continued line. */
+constexpr std::string_view code_gutter = "  │ ";
+constexpr std::string_view code_continued = "↪";
+
+/**
+ * @brief Lays out a code block: each line of the code behind a grey gutter,
+ *        as it is, its tabs expanded to stops of 4 columns. A line wider
+ *        than the width left goes on in the rows after it, each behind a
+ *        grey "↪". Blank lines keep the gutter. Where the width is too
+ *        narrow, the indent goes first, then the gutter; where fewer than 3
+ *        columns are left for the code, a line goes on without "↪".
+ */
+Rows code_block(const std::string& code, int width)
 {
-    Inlines inlines;
+    std::string_view gutter = code_gutter;
+    if (width - text_width(gutter) < 2) {
+        gutter = gutter.substr(2);
+        if (width - text_width(gutter) < 2) {
+            gutter = "";
+        }
+    }
+    const int columns = width - text_width(gutter);
+    const bool mark = columns >= 3;
+    Style grey;
+    grey.colour = grey_colour;
+
+    std::vector<std::string> lines;
     std::size_t pos = 0;
     while (pos < code.size()) {
         std::size_t end = code.find('\n', pos);
         if (end == std::string::npos) {
             end = code.size();
         }
-        std::string text = code.substr(pos, end - pos);
-        for (char& c : text) {
-            if (c == '\t') {
-                c = ' ';
-            }
-        }
-        if (!inlines.empty()) {
-            inlines.push_back(Inline{Inline::Kind::soft_break, "", 0, ""});
-        }
-        inlines.push_back(Inline{Inline::Kind::text, std::move(text), 0, ""});
+        lines.push_back(code.substr(pos, end - pos));
         pos = end + 1;
     }
-    return inlines;
-}
+    if (lines.empty()) {
+        lines.emplace_back();
+    }
 
-/** @brief The colour of the grey parts of the layout: the bar of a quote and a thematic break. */
-constexpr int grey_colour = 8;
+    Rows rows;
+    for (const std::string& line : lines) {
+        std::vector<std::string> parts(1);
+        int cells = 0;
+        int column = 0;
+        const auto add = [&](char32_t c) {
+            const int w = cell_width(c);
+            const int limit = parts.size() > 1 && mark ? columns - 1 : columns;
+            if (w > 0 && cells > 0 && cells + w > limit) {
+                parts.emplace_back();
+                cells = 0;
+            }
+            append_utf8(parts.back(), c);
+            cells += w;
+        };
+        for (const char32_t c : decode_utf8(line)) {
+            if (c == U'\t') {
+                do {
+                    add(U' ');
+                    column++;
+                } while (column % tab_stop != 0);
+            } else {
+                add(c);
+                column += cell_width(c);
+            }
+        }
+        for (std::size_t i = 0; i < parts.size(); i++) {
+            Row row;
+            if (parts[i].empty()) {
+                // A blank line: the gutter without the space after it.
+                const std::string_view bare = gutter.substr(0, gutter.find_last_not_of(' ') + 1);
+                if (!bare.empty()) {
+                    row.spans.push_back(Span{std::string(bare), grey, Size{}});
+                }
+                rows.push_back(std::move(row));
+                continue;
+            }
+            std::string lead(gutter);
+            if (i > 0 && mark) {
+                lead += code_continued;
+            }
+            if (!lead.empty()) {
+                row.spans.push_back(Span{std::move(lead), grey, Size{}});
+            }
+            row.spans.push_back(Span{std::move(parts[i]), Style{}, Size{}});
+            rows.push_back(std::move(row));
+        }
+    }
+    return rows;
+}
 
 /** @brief The bullets of the levels of nesting of lists, repeating after the third. */
 constexpr std::string_view bullets[] = {"•", "◦", "▪"};
@@ -466,7 +535,7 @@ private:
         case Block::Kind::quote:
             return quote(block, width);
         case Block::Kind::code:
-            return paragraph(code_text(block.code), width, justify);
+            return code_block(block.code, width);
         case Block::Kind::table: {
             Rows rows;
             for (const auto& cells : block.rows) {

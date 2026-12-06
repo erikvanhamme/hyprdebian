@@ -213,6 +213,9 @@ void test_fixtures()
         {"quotes", "plain", settings(mdview::Mode::plain, 40, true, true)},
         {"quotes", "text", text_mode(40)},
         {"quotes", "kitty", settings(mdview::Mode::kitty, 40, true, true)},
+        {"code", "plain", settings(mdview::Mode::plain, 40, true, true)},
+        {"code", "text", text_mode(40)},
+        {"code", "narrow", text_mode(16)},
     };
     for (const Fixture& fixture : list) {
         const std::string out = mdview::render(read_file(fixtures + fixture.name + ".md"), fixture.settings);
@@ -231,7 +234,7 @@ void test_width()
 {
     const std::vector<std::string> names = {"paragraphs", "long-words", "wide", "front-matter",
                                             "front-matter-unclosed", "blocks", "headings", "inline",
-                                            "lists", "quotes"};
+                                            "lists", "quotes", "code"};
     for (const std::string& name : names) {
         const std::string markdown = read_file(fixtures + name + ".md");
         for (int width = 2; width <= 80; width++) {
@@ -359,7 +362,7 @@ void test_justified()
 void test_blank_lines()
 {
     const std::vector<std::string> names = {"paragraphs", "long-words", "wide", "front-matter", "blocks",
-                                            "headings", "inline", "lists", "quotes"};
+                                            "headings", "inline", "lists", "quotes", "code"};
     for (const std::string& name : names) {
         const std::string out = mdview::render(read_file(fixtures + name + ".md"), text_mode(40));
         check(!out.empty() && out.front() != '\n', name + ": no blank line at the start");
@@ -554,6 +557,35 @@ void test_blocks()
           "a scaled heading in a list item leaves the row it takes empty");
 }
 
+/** @brief Code blocks: gutter, indent, tabs, long lines and blank lines. */
+void test_code()
+{
+    const auto text = [](const std::string& markdown, int width = 40) {
+        return mdview::render(markdown, text_mode(width));
+    };
+    check(text("```\na  b\n  c\n```") == "  │ a  b\n  │   c\n", "code behind the gutter, indented, not reflowed");
+    check(text("    a\n    b") == "  │ a\n  │ b\n", "an indented code block");
+    check(text("```\nthe quick brown fox\n```", 12) == "  │ the quic\n  │ ↪k brown\n  │ ↪ fox\n",
+          "a long line goes on behind ↪");
+    check(text("```\na\tb\n\tc\nabcd\te\n```") == "  │ a   b\n  │     c\n  │ abcd    e\n",
+          "tabs expand to stops of 4 columns");
+    check(text("```\na\n\n\nb\n```") == "  │ a\n  │\n  │\n  │ b\n", "blank lines keep the gutter");
+    check(text("```\n日本語\n```", 9) == "  │ 日本\n  │ ↪語\n", "a wide character that does not fit goes on");
+    check(text("- a\n\n  ```\n  x\n  ```") == "• a\n\n    │ x\n", "code in a list, under the text of the item");
+    check(text("> ```\n> x\n> ```") == "▌   │ x\n", "code in a quote");
+    check(text("```\nabc\n```", 5) == "│ abc\n", "narrow: the indent goes first");
+    check(text("```\nabc\n```", 3) == "abc\n", "narrower: the gutter goes too");
+    check(text("```\n```") == "  │\n", "an empty code block keeps its gutter");
+
+    const auto plain = settings(mdview::Mode::plain, 10, true, true);
+    check(mdview::render("```\nabcdefghi\n```", plain) ==
+              "\x1b[0;90m  │ \x1b[0mabcdef\x1b[0m\n\x1b[0;90m  │ ↪\x1b[0mghi\x1b[0m\n",
+          "the gutter and the mark in colour 8, the code in the normal colour");
+    check(mdview::render("```\na  b\n```", settings(mdview::Mode::plain, 40, true, true)).find("a  b") !=
+              std::string::npos,
+          "code is not justified");
+}
+
 } // namespace
 
 int main()
@@ -569,6 +601,7 @@ int main()
     test_inline_text();
     test_inline_styles();
     test_blocks();
+    test_code();
     if (failures > 0) {
         std::printf("test_mdview_render: %d checks failed\n", failures);
         return 1;

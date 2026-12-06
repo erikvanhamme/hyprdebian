@@ -1,0 +1,48 @@
+A fenced code block, with blank lines in[0m
+it:[0m
+[0m
+[0;90m  │ [0m#!/usr/bin/env bash[0m
+[0;90m  │ [0mset -euo pipefail[0m
+[0;90m  │[0m
+[0;90m  │[0m
+[0;90m  │ [0mfor f in *.md; do[0m
+[0;90m  │ [0m    hd-mdview "$f"[0m
+[0;90m  │ [0mdone[0m
+[0m
+An indented code block:[0m
+[0m
+[0;90m  │ [0mint main()[0m
+[0;90m  │ [0m{[0m
+[0;90m  │ [0m    return 0;[0m
+[0;90m  │ [0m}[0m
+[0m
+Tabs expand to stops of 4 columns:[0m
+[0m
+[0;90m  │ [0ma   b   c[0m
+[0;90m  │ [0mab  abc abcd    e[0m
+[0;90m  │ [0m    x[0m
+[0;90m  │ [0m        y[0m
+[0m
+A long line goes on behind a mark:[0m
+[0m
+[0;90m  │ [0mecho "this line is a good deal longe[0m
+[0;90m  │ ↪[0mr than the width of the text, so it[0m
+[0;90m  │ ↪[0m goes on"[0m
+[0;90m  │ [0mshort[0m
+[0m
+Wide characters in code:[0m
+[0m
+[0;90m  │ [0m日本語のテキストは一文字が二つの列を[0m
+[0;90m  │ ↪[0m取ります[0m
+[0;90m  │ [0memoji 🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂[0m
+[0;90m  │ ↪[0m🙂🙂🙂 end[0m
+[0m
+• Code in a list:[0m
+[0m
+  [0;90m  │ [0mmake test[0m
+  [0;90m  │ [0mmake -C packages/hd-base deb with [0m
+  [0;90m  │ ↪[0ma long line[0m
+[0m
+[0;90m▌ [0mCode in a quote:[0m
+[0;90m▌[0m
+[0;90m▌   │ [0mx = 1[0m

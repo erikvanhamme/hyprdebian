@@ -1,0 +1,78 @@
+A   fenced  code
+block,      with
+blank  lines  in
+it:
+
+  │ #!/usr/bin/e
+  │ ↪nv bash
+  │ set -euo pip
+  │ ↪efail
+  │
+  │
+  │ for f in *.m
+  │ ↪d; do
+  │     hd-mdvie
+  │ ↪w "$f"
+  │ done
+
+An indented code
+block:
+
+  │ int main()
+  │ {
+  │     return 0
+  │ ↪;
+  │ }
+
+Tabs  expand  to
+stops    of    4
+columns:
+
+  │ a   b   c
+  │ ab  abc abcd
+  │ ↪    e
+  │     x
+  │         y
+
+A long line goes
+on    behind   a
+mark:
+
+  │ echo "this l
+  │ ↪ine is a go
+  │ ↪od deal lon
+  │ ↪ger than th
+  │ ↪e width of 
+  │ ↪the text, s
+  │ ↪o it goes o
+  │ ↪n"
+  │ short
+
+Wide  characters
+in code:
+
+  │ 日本語のテキ
+  │ ↪ストは一文
+  │ ↪字が二つの
+  │ ↪列を取りま
+  │ ↪す
+  │ emoji 🙂🙂🙂
+  │ ↪🙂🙂🙂🙂🙂
+  │ ↪🙂🙂🙂🙂🙂
+  │ ↪🙂🙂🙂🙂🙂 
+  │ ↪end
+
+• Code in a
+  list:
+
+    │ make test
+    │ make -C pa
+    │ ↪ckages/hd
+    │ ↪-base deb
+    │ ↪ with a l
+    │ ↪ong line
+
+▌ Code in a
+▌ quote:
+▌
+▌   │ x = 1

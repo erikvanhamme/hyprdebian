@@ -45,9 +45,9 @@ and Japanese and most emoji, take two columns, and combining marks none.
 Blocks are one blank line apart, so a heading has a blank line before and
 after it, and the output does not end in a blank line.
 .PP
-Code blocks and tables do not have a layout of their own yet: their text is
-laid out as a paragraph, each table row as one. An image shows its alt text.
-.SS Lists, quotes and rules
+Tables do not have a layout of their own yet: each row is laid out as a
+paragraph. An image shows its alt text.
+.SS Lists, quotes, rules and code
 Bullet lists have
 .B \[u2022]
 before each item,
@@ -77,6 +77,16 @@ line of
 as wide as the text. The blocks in lists and quotes are laid out in the
 width left to them, and are never justified. When less than 2 columns are
 left for the text of an item or a quote, it has no marker or bar.
+.PP
+Code blocks, fenced and indented, go behind a grey
+.B \[u2502]
+gutter, indented 2 columns, in the normal colour of the text, and are never
+reflowed or justified; there is no syntax highlighting. Tabs expand to stops
+of 4 columns. A line wider than the width goes on in the next row behind a
+grey
+.BR \[u21AA] ,
+so nothing is cut off. Blank lines in the code keep the gutter. When the
+width is too narrow, the indent goes first, then the gutter.
 .SS Headings
 Headings are bold, each level in a colour of its own: H1 bright magenta, H2
 bright blue, H3 bright cyan, H4 bright green, H5 yellow and H6 magenta. They

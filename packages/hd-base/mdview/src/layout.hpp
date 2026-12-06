@@ -30,8 +30,15 @@
  * included, one per level. The blocks of lists and quotes are laid out
  * ragged in the width left to them; where that is under 2 columns, an item
  * or a quote has no marker or bar. A thematic break is a line of "─" in
- * grey as wide as the width. Code blocks and tables fall back to their
- * text, laid out as a paragraph: the lines of code, each row of a table.
+ * grey as wide as the width.
+ *
+ * A code block keeps its layout: each line of it goes behind a gutter "│ "
+ * in grey, indented 2 columns, in the normal colour, never reflowed or
+ * justified, with its tabs expanded to stops of 4 columns. A line wider
+ * than the width left goes on in the rows after it, each behind a grey "↪";
+ * its blank lines keep the gutter. Where the width is too narrow for it,
+ * the indent goes first, then the gutter. Tables fall back to their text,
+ * each row laid out as a paragraph.
  *
  * Headings are bold, in a colour per level, and never justified. In kitty
  * mode H1, H2 and H3 are scaled with the text sizing protocol: H1 at 2, H2
