@@ -1,0 +1,112 @@
+A table that fits, as compact as its content:
+
+┌──────┬───────┐
+│ Name │ Value │
+├──────┼───────┤
+│ one  │     1 │
+│ two  │    22 │
+└──────┴───────┘
+
+Every alignment:
+
+┌────────┬────────┬────────┬────────┐
+│ None   │ Left   │ Center │  Right │
+├────────┼────────┼────────┼────────┤
+│ a      │ b      │   c    │      d │
+│ longer │ longer │ longer │ longer │
+│ x      │        │   yy   │        │
+└────────┴────────┴────────┴────────┘
+
+Empty cells, and a row with fewer cells than the header:
+
+┌────────┬───┬───┐
+│ A      │ B │ C │
+├────────┼───┼───┤
+│        │ b │   │
+│ only a │   │   │
+└────────┴───┴───┘
+
+Styled cells:
+
+┌──────────────────┬───────────────────┐
+│ Style            │ Example           │
+├──────────────────┼───────────────────┤
+│ Bold             │ italic and struck │
+│ code with spaces │ a link            │
+└──────────────────┴───────────────────┘
+
+Wide characters:
+
+┌───────┬──────────────────┬───────┐
+│ Word  │ 日本語           │ Emoji │
+├───────┼──────────────────┼───────┤
+│ 中文  │ テキスト         │  🙂🙂 │
+│ ascii │ 漢字かな交じり文 │     x │
+└───────┴──────────────────┴───────┘
+
+A  table  that  is  too wide, whose columns shrink and whose
+cells wrap:
+
+┌───────────┬────────────────────────────────────┬─────────┐
+│ Option    │ Effect                             │ Default │
+├───────────┼────────────────────────────────────┼─────────┤
+│ --width N │ The width of the text in columns,  │   the   │
+│           │ in place of the width of the       │ window  │
+│           │ window.                            │         │
+├───────────┼────────────────────────────────────┼─────────┤
+│ --ragged  │ No justification: one space        │   off   │
+│           │ between words, and a ragged right  │         │
+│           │ edge.                              │         │
+├───────────┼────────────────────────────────────┼─────────┤
+│ --plain   │ Plain mode, styles without OSC 66  │   off   │
+│           │ or images.                         │         │
+└───────────┴────────────────────────────────────┴─────────┘
+
+From the doc of hd-mdview:
+
+┌───────┬───────────────────────┬──────────────────────────┐
+│ Mode  │ When                  │ Output                   │
+├───────┼───────────────────────┼──────────────────────────┤
+│ kitty │ TERM is xterm-kitty   │ The layout with the      │
+│       │ or KITTY_WINDOW_ID is │ styles of SGR, and H1 to │
+│       │ set, and standard     │ H3 bigger with OSC 66;   │
+│       │ output is a terminal  │ see Headings.            │
+├───────┼───────────────────────┼──────────────────────────┤
+│ plain │ Another terminal, or  │ The layout with the      │
+│       │ --plain               │ styles of the terminal   │
+│       │                       │ (SGR); every row ends in │
+│       │                       │ a reset of the styles.   │
+├───────┼───────────────────────┼──────────────────────────┤
+│ text  │ Standard output is    │ The same layout, without │
+│       │ not a terminal        │ any escape sequence.     │
+└───────┴───────────────────────┴──────────────────────────┘
+
+From  the  triage  labels  of  the repository, padded in the
+source:
+
+┌───────────────────┬──────────────┬───────────────────────┐
+│ Label in          │ Label in our │ Meaning               │
+│ mattpocock/skills │ tracker      │                       │
+├───────────────────┼──────────────┼───────────────────────┤
+│ needs-triage      │ needs-triage │ Maintainer needs to   │
+│                   │              │ evaluate this issue   │
+├───────────────────┼──────────────┼───────────────────────┤
+│ needs-info        │ needs-info   │ Waiting on reporter   │
+│                   │              │ for more information  │
+├───────────────────┼──────────────┼───────────────────────┤
+│ wontfix           │ wontfix      │ Will not be actioned  │
+└───────────────────┴──────────────┴───────────────────────┘
+
+• A table in a list:
+
+  ┌───┬───┐
+  │ a │ b │
+  ├───┼───┤
+  │ 1 │ 2 │
+  └───┴───┘
+
+▌ ┌────┬─────────┐
+▌ │ In │ a quote │
+▌ ├────┼─────────┤
+▌ │ x  │ y       │
+▌ └────┴─────────┘

@@ -1,0 +1,167 @@
+A  table that fits, as compact
+as its content:
+
+┌──────┬───────┐
+│ Name │ Value │
+├──────┼───────┤
+│ one  │     1 │
+│ two  │    22 │
+└──────┴───────┘
+
+Every alignment:
+
+┌───────┬──────┬──────┬──────┐
+│ None  │ Left │ Cent │ Righ │
+│       │      │  er  │    t │
+├───────┼──────┼──────┼──────┤
+│ a     │ b    │  c   │    d │
+├───────┼──────┼──────┼──────┤
+│ longe │ long │ long │ long │
+│ r     │ er   │  er  │   er │
+├───────┼──────┼──────┼──────┤
+│ x     │      │  yy  │      │
+└───────┴──────┴──────┴──────┘
+
+Empty  cells,  and  a row with
+fewer cells than the header:
+
+┌────────┬───┬───┐
+│ A      │ B │ C │
+├────────┼───┼───┤
+│        │ b │   │
+│ only a │   │   │
+└────────┴───┴───┘
+
+Styled cells:
+
+┌──────────────────┬─────────┐
+│ Style            │ Example │
+├──────────────────┼─────────┤
+│ Bold             │ italic  │
+│                  │ and     │
+│                  │ struck  │
+├──────────────────┼─────────┤
+│ code with spaces │ a link  │
+└──────────────────┴─────────┘
+
+Wide characters:
+
+┌──────┬──────────────┬──────┐
+│ Word │ 日本語       │ Emoj │
+│      │              │    i │
+├──────┼──────────────┼──────┤
+│ 中文 │ テキスト     │ 🙂🙂 │
+├──────┼──────────────┼──────┤
+│ asci │ 漢字かな交じ │    x │
+│  i   │ り文         │      │
+└──────┴──────────────┴──────┘
+
+A  table  that  is  too  wide,
+whose columns shrink and whose
+cells wrap:
+
+┌────┬──────────────────┬────┐
+│ Op │ Effect           │ De │
+│ ti │                  │ fa │
+│ on │                  │ ul │
+│    │                  │ t  │
+├────┼──────────────────┼────┤
+│ -- │ The width of the │ th │
+│ wi │ text in columns, │ e  │
+│ dt │ in place of the  │ wi │
+│ h  │ width of the     │ nd │
+│ N  │ window.          │ ow │
+├────┼──────────────────┼────┤
+│ -- │ No               │ of │
+│ ra │ justification:   │ f  │
+│ gg │ one space        │    │
+│ ed │ between words,   │    │
+│    │ and a ragged     │    │
+│    │ right edge.      │    │
+├────┼──────────────────┼────┤
+│ -- │ Plain mode,      │ of │
+│ pl │ styles without   │ f  │
+│ ai │ OSC 66 or        │    │
+│ n  │ images.          │    │
+└────┴──────────────────┴────┘
+
+From the doc of hd-mdview:
+
+┌────┬──────────┬────────────┐
+│ Mo │ When     │ Output     │
+│ de │          │            │
+├────┼──────────┼────────────┤
+│ ki │ TERM is  │ The layout │
+│ tt │ xterm-ki │ with the   │
+│ y  │ tty or   │ styles of  │
+│    │ KITTY_WI │ SGR, and   │
+│    │ NDOW_ID  │ H1 to H3   │
+│    │ is set,  │ bigger     │
+│    │ and      │ with OSC   │
+│    │ standard │ 66; see    │
+│    │ output   │ Headings.  │
+│    │ is a     │            │
+│    │ terminal │            │
+├────┼──────────┼────────────┤
+│ pl │ Another  │ The layout │
+│ ai │ terminal │ with the   │
+│ n  │ , or     │ styles of  │
+│    │ --plain  │ the        │
+│    │          │ terminal   │
+│    │          │ (SGR);     │
+│    │          │ every row  │
+│    │          │ ends in a  │
+│    │          │ reset of   │
+│    │          │ the        │
+│    │          │ styles.    │
+├────┼──────────┼────────────┤
+│ te │ Standard │ The same   │
+│ xt │ output   │ layout,    │
+│    │ is not a │ without    │
+│    │ terminal │ any escape │
+│    │          │ sequence.  │
+└────┴──────────┴────────────┘
+
+From  the triage labels of the
+repository,   padded   in  the
+source:
+
+┌────────┬───────┬───────────┐
+│ Label  │ Label │ Meaning   │
+│ in     │ in    │           │
+│ mattpo │ our   │           │
+│ cock/s │ track │           │
+│ kills  │ er    │           │
+├────────┼───────┼───────────┤
+│ needs- │ needs │ Maintaine │
+│ triage │ -tria │ r needs   │
+│        │ ge    │ to        │
+│        │       │ evaluate  │
+│        │       │ this      │
+│        │       │ issue     │
+├────────┼───────┼───────────┤
+│ needs- │ needs │ Waiting   │
+│ info   │ -info │ on        │
+│        │       │ reporter  │
+│        │       │ for more  │
+│        │       │ informati │
+│        │       │ on        │
+├────────┼───────┼───────────┤
+│ wontfi │ wontf │ Will not  │
+│ x      │ ix    │ be        │
+│        │       │ actioned  │
+└────────┴───────┴───────────┘
+
+• A table in a list:
+
+  ┌───┬───┐
+  │ a │ b │
+  ├───┼───┤
+  │ 1 │ 2 │
+  └───┴───┘
+
+▌ ┌────┬─────────┐
+▌ │ In │ a quote │
+▌ ├────┼─────────┤
+▌ │ x  │ y       │
+▌ └────┴─────────┘

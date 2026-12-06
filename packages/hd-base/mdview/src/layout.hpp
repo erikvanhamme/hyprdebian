@@ -37,8 +37,17 @@
  * justified, with its tabs expanded to stops of 4 columns. A line wider
  * than the width left goes on in the rows after it, each behind a grey "↪";
  * its blank lines keep the gutter. Where the width is too narrow for it,
- * the indent goes first, then the gutter. Tables fall back to their text,
- * each row laid out as a paragraph.
+ * the indent goes first, then the gutter.
+ *
+ * A table is drawn with box-drawing lines in grey: a frame, a line between
+ * its columns and one under its header, which is bold. Its cells are
+ * ragged, one column of space at each side, aligned to the left, centre or
+ * right as the table says. When the table fits, each column is as wide as
+ * its widest cell. When it does not, the columns shrink in proportion to
+ * those widths, but not below their widest word while the words fit, nor
+ * below 2 columns, the text wraps in the cells, and a line goes between
+ * every two rows. A table too wide even for that has each row laid out as a
+ * ragged paragraph of its cells.
  *
  * Headings are bold, in a colour per level, and never justified. In kitty
  * mode H1, H2 and H3 are scaled with the text sizing protocol: H1 at 2, H2

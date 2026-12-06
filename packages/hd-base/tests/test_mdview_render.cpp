@@ -216,6 +216,10 @@ void test_fixtures()
         {"code", "plain", settings(mdview::Mode::plain, 40, true, true)},
         {"code", "text", text_mode(40)},
         {"code", "narrow", text_mode(16)},
+        {"tables", "plain", settings(mdview::Mode::plain, 60, true, true)},
+        {"tables", "text", text_mode(60)},
+        {"tables", "narrow", text_mode(30)},
+        {"tables", "wide", text_mode(160)},
     };
     for (const Fixture& fixture : list) {
         const std::string out = mdview::render(read_file(fixtures + fixture.name + ".md"), fixture.settings);
@@ -234,7 +238,7 @@ void test_width()
 {
     const std::vector<std::string> names = {"paragraphs", "long-words", "wide", "front-matter",
                                             "front-matter-unclosed", "blocks", "headings", "inline",
-                                            "lists", "quotes", "code"};
+                                            "lists", "quotes", "code", "tables"};
     for (const std::string& name : names) {
         const std::string markdown = read_file(fixtures + name + ".md");
         for (int width = 2; width <= 80; width++) {
@@ -362,7 +366,7 @@ void test_justified()
 void test_blank_lines()
 {
     const std::vector<std::string> names = {"paragraphs", "long-words", "wide", "front-matter", "blocks",
-                                            "headings", "inline", "lists", "quotes", "code"};
+                                            "headings", "inline", "lists", "quotes", "code", "tables"};
     for (const std::string& name : names) {
         const std::string out = mdview::render(read_file(fixtures + name + ".md"), text_mode(40));
         check(!out.empty() && out.front() != '\n', name + ": no blank line at the start");
@@ -586,6 +590,66 @@ void test_code()
           "code is not justified");
 }
 
+/** @brief Tables: borders, header, alignment, widths that fit and widths that shrink. */
+void test_tables()
+{
+    const auto text = [](const std::string& markdown, int width = 40) {
+        return mdview::render(markdown, text_mode(width));
+    };
+    check(text("| a | bb |\n| - | - |\n| ccc | d |") ==
+              "┌─────┬────┐\n│ a   │ bb │\n├─────┼────┤\n│ ccc │ d  │\n└─────┴────┘\n",
+          "a table that fits: each column as wide as its widest cell, a line under the header");
+    check(text("| a | b | c | d |\n| - | :- | :-: | -: |\n| xxxx | xxxx | xxxx | xxxx |").find(
+              "│ a    │ b    │  c   │    d │") != std::string::npos,
+          "none and left to the left, center in the middle, right to the right");
+    check(text("| a | b |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |") ==
+              "┌───┬───┐\n│ a │ b │\n├───┼───┤\n│ 1 │ 2 │\n│ 3 │ 4 │\n└───┴───┘\n",
+          "no lines between the rows of a table that does not wrap");
+    check(text("| a | b |\n| - | - |\n| one two three | x |\n| y | z |", 15) ==
+              "┌─────────┬───┐\n│ a       │ b │\n├─────────┼───┤\n│ one two │ x │\n│ three   │   │\n"
+              "├─────────┼───┤\n│ y       │ z │\n└─────────┴───┘\n",
+          "a table too wide: its cells wrap ragged, with a line between every two rows");
+    check(text("| a | b |\n| - | - |\n| aaaaaaaaaaaaaaaaaaaa | bbbbbbbbbb |", 21) ==
+              "┌───────────┬───────┐\n│ a         │ b     │\n├───────────┼───────┤\n│ aaaaaaaaa │ bbbbb │\n"
+              "│ aaaaaaaaa │ bbbbb │\n│ aa        │       │\n└───────────┴───────┘\n",
+          "the columns shrink in proportion: 20 and 10 into 14 as 9.33 and 4.67, rounded down, the column left "
+          "over to the largest fraction");
+    check(text("| a | b |\n| - | - |\n| 中文字 | x |", 12) ==
+              "┌──────┬───┐\n│ a    │ b │\n├──────┼───┤\n│ 中文 │ x │\n│ 字   │   │\n└──────┴───┘\n",
+          "wide characters count as two columns, also when a cell wraps");
+    check(text("| a | b |\n| - | - |\n| | |") == "┌───┬───┐\n│ a │ b │\n├───┼───┤\n│   │   │\n└───┴───┘\n",
+          "empty cells");
+    check(text("| a | b |\n| - | - |\n| x y |", 5) == "a b\n\nx y\n",
+          "too narrow for the frame: each row as a paragraph");
+    const auto plain = settings(mdview::Mode::plain, 40, true, true);
+    check(mdview::render("| a |\n| - |\n| b |", plain) ==
+              "\x1b[0;90m┌───┐\x1b[0m\n\x1b[0;90m│ \x1b[0;1ma\x1b[0;90m │\x1b[0m\n\x1b[0;90m├───┤\x1b[0m\n"
+              "\x1b[0;90m│ \x1b[0mb\x1b[0;90m │\x1b[0m\n\x1b[0;90m└───┘\x1b[0m\n",
+          "the lines in colour 8, the header bold");
+    check(mdview::render("| a |\n| - |\n| `x` **y** |", plain).find("\x1b[0;93mx\x1b[0m \x1b[0;1my") !=
+              std::string::npos,
+          "inline styles in cells");
+    // Every line of a table is equally wide, whatever the width, also with wide characters.
+    const std::string markdown = read_file(fixtures + "tables.md");
+    for (int width = 2; width <= 80; width++) {
+        const mdview::WidthLocale locale;
+        int frame = -1;
+        for (const std::string& line : lines_of(mdview::render(markdown, text_mode(width)))) {
+            const bool framed = line.starts_with("┌") || line.starts_with("│") || line.starts_with("├") ||
+                                line.starts_with("└");
+            if (!framed) {
+                frame = -1;
+                continue;
+            }
+            if (line.starts_with("┌")) {
+                frame = mdview::text_width(line);
+            }
+            check(mdview::text_width(line) == frame,
+                  "at " + std::to_string(width) + ": a line of a table out of line: " + line);
+        }
+    }
+}
+
 } // namespace
 
 int main()
@@ -602,6 +666,7 @@ int main()
     test_inline_styles();
     test_blocks();
     test_code();
+    test_tables();
     if (failures > 0) {
         std::printf("test_mdview_render: %d checks failed\n", failures);
         return 1;

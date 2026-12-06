@@ -459,6 +459,110 @@ Rows code_block(const std::string& code, int width)
     return rows;
 }
 
+/** @brief The box-drawing characters of a line of a table: at the left, along a column, between columns and at the right. */
+struct Border {
+    std::string_view left;
+    std::string_view fill;
+    std::string_view middle;
+    std::string_view right;
+};
+
+constexpr Border table_top{"┌", "─", "┬", "┐"};
+constexpr Border table_between{"├", "─", "┼", "┤"};
+constexpr Border table_bottom{"└", "─", "┴", "┘"};
+
+/** @brief The fewest columns a column of a table shrinks to, so that a wide character fits in it. */
+constexpr int min_column = 2;
+
+/** @brief The cells of the widest line of tokens, broken only at their hard breaks. */
+int natural_width(const std::vector<Token>& tokens)
+{
+    int widest = 0;
+    int line = -1;
+    for (const Token& token : tokens) {
+        if (token.kind == Token::Kind::word) {
+            line += 1 + token.word.width;
+        } else if (token.kind == Token::Kind::hard_break) {
+            widest = std::max(widest, line);
+            line = -1;
+        }
+    }
+    return std::max(widest, line);
+}
+
+/** @brief The cells of the widest word of tokens. */
+int widest_word(const std::vector<Token>& tokens)
+{
+    int widest = 0;
+    for (const Token& token : tokens) {
+        if (token.kind == Token::Kind::word) {
+            widest = std::max(widest, token.word.width);
+        }
+    }
+    return widest;
+}
+
+/**
+ * @brief The widths of the columns of a table that is too wide, shrunk in
+ *        proportion to their natural widths to fill the columns available.
+ *
+ * A column whose share is under its minimum gets the minimum, and the
+ * others share what is left. The columns that the rounding down leaves over
+ * go to the columns with the largest fractions, from the left on a tie.
+ * Empty when the minimums do not fit.
+ */
+std::vector<int> shrink(const std::vector<int>& natural, const std::vector<int>& minimum, int available)
+{
+    const std::size_t count = natural.size();
+    int needed = 0;
+    for (std::size_t i = 0; i < count; i++) {
+        needed += minimum[i];
+    }
+    if (needed > available) {
+        return {};
+    }
+    std::vector<bool> fixed(count, false);
+    for (;;) {
+        long long left = available;
+        long long total = 0;
+        for (std::size_t i = 0; i < count; i++) {
+            if (fixed[i]) {
+                left -= minimum[i];
+            } else {
+                total += natural[i];
+            }
+        }
+        bool changed = false;
+        for (std::size_t i = 0; i < count && total > 0; i++) {
+            if (!fixed[i] && natural[i] * left / total < minimum[i]) {
+                fixed[i] = true;
+                changed = true;
+            }
+        }
+        if (changed) {
+            continue;
+        }
+        std::vector<int> widths(count);
+        std::vector<std::pair<long long, std::size_t>> fractions;
+        long long over = left;
+        for (std::size_t i = 0; i < count; i++) {
+            if (fixed[i] || total == 0) {
+                widths[i] = minimum[i];
+            } else {
+                widths[i] = static_cast<int>(natural[i] * left / total);
+                over -= widths[i];
+                fractions.emplace_back(natural[i] * left % total, i);
+            }
+        }
+        std::stable_sort(fractions.begin(), fractions.end(),
+                         [](const auto& a, const auto& b) { return a.first > b.first; });
+        for (std::size_t k = 0; k < fractions.size() && static_cast<long long>(k) < over; k++) {
+            widths[fractions[k].second]++;
+        }
+        return widths;
+    }
+}
+
 /** @brief The bullets of the levels of nesting of lists, repeating after the third. */
 constexpr std::string_view bullets[] = {"•", "◦", "▪"};
 
@@ -536,20 +640,8 @@ private:
             return quote(block, width);
         case Block::Kind::code:
             return code_block(block.code, width);
-        case Block::Kind::table: {
-            Rows rows;
-            for (const auto& cells : block.rows) {
-                Inlines row;
-                for (const Inlines& cell : cells) {
-                    if (!row.empty()) {
-                        row.push_back(Inline{Inline::Kind::text, " ", 0, ""});
-                    }
-                    row.insert(row.end(), cell.begin(), cell.end());
-                }
-                append(rows, paragraph(row, width, justify), true);
-            }
-            return rows;
-        }
+        case Block::Kind::table:
+            return table(block, width);
         case Block::Kind::rule: {
             Style style;
             style.colour = grey_colour;
@@ -645,6 +737,158 @@ private:
             append(rows, std::move(content), !list.tight);
         }
         depth_--;
+        return rows;
+    }
+
+    /**
+     * @brief A table: box-drawing lines in grey around and between its
+     *        columns, a line under the header, which is bold, and the cells
+     *        ragged in their columns, aligned as the table says, one column
+     *        of space at each side. A column is as wide as its widest cell
+     *        when the table fits the width; when it does not, the columns
+     *        shrink in proportion, but not below their widest word while
+     *        the words fit, nor below 2 columns, and the text wraps in the
+     *        cells, and then there is a line between every two rows. A table too wide even
+     *        for that has each row laid out as a ragged paragraph of its
+     *        cells, a blank row apart.
+     */
+    Rows table(const Block& table, int width)
+    {
+        std::size_t columns = table.alignments.size();
+        for (const auto& cells : table.rows) {
+            columns = std::max(columns, cells.size());
+        }
+        if (columns == 0 || table.rows.empty()) {
+            return {};
+        }
+        Style header;
+        header.bold = true;
+        Style grey;
+        grey.colour = grey_colour;
+
+        // The tokens of each cell, a missing cell empty, and the natural width of each column.
+        std::vector<std::vector<std::vector<Token>>> cells;
+        std::vector<int> natural(columns, 0);
+        std::vector<int> word(columns, 0);
+        for (std::size_t r = 0; r < table.rows.size(); r++) {
+            const Style& base = r < table.header_rows ? header : Style{};
+            std::vector<std::vector<Token>> row(columns);
+            for (std::size_t c = 0; c < columns && c < table.rows[r].size(); c++) {
+                row[c] = tokenize(table.rows[r][c], base);
+                natural[c] = std::max(natural[c], natural_width(row[c]));
+                word[c] = std::max(word[c], widest_word(row[c]));
+            }
+            cells.push_back(std::move(row));
+        }
+
+        const int frame = 3 * static_cast<int>(columns) + 1;
+        int content = 0;
+        for (const int w : natural) {
+            content += w;
+        }
+        std::vector<int> widths = natural;
+        if (content + frame > width) {
+            // Words stay whole where they can; else a column goes down to 2, which holds a wide character.
+            std::vector<int> least(columns);
+            for (std::size_t c = 0; c < columns; c++) {
+                least[c] = std::min(natural[c], word[c]);
+            }
+            widths = shrink(natural, least, width - frame);
+            if (widths.empty()) {
+                for (std::size_t c = 0; c < columns; c++) {
+                    least[c] = std::min(natural[c], min_column);
+                }
+                widths = shrink(natural, least, width - frame);
+            }
+        }
+        if (widths.empty()) {
+            Rows rows;
+            for (std::size_t r = 0; r < cells.size(); r++) {
+                std::vector<Token> tokens;
+                for (std::vector<Token>& cell : cells[r]) {
+                    if (cell.empty()) {
+                        continue;
+                    }
+                    if (!tokens.empty()) {
+                        tokens.push_back(Token{Token::Kind::space, {}});
+                    }
+                    tokens.insert(tokens.end(), cell.begin(), cell.end());
+                }
+                append(rows, paragraph(tokens, width, false, r < table.header_rows ? header : Style{}), true);
+            }
+            return rows;
+        }
+
+        // The rows of each row of the table: the lines of its cells side by side.
+        std::vector<Rows> lines;
+        bool wrapped = false;
+        for (std::size_t r = 0; r < cells.size(); r++) {
+            const Style& space = r < table.header_rows ? header : Style{};
+            std::vector<std::vector<Line>> cell_lines(columns);
+            std::size_t height = 1;
+            for (std::size_t c = 0; c < columns; c++) {
+                cell_lines[c] = break_lines(cells[r][c], widths[c]);
+                height = std::max(height, cell_lines[c].size());
+            }
+            wrapped = wrapped || height > 1;
+            Rows block_rows;
+            for (std::size_t l = 0; l < height; l++) {
+                Row row;
+                for (std::size_t c = 0; c < columns; c++) {
+                    row.spans.push_back(Span{c == 0 ? "│ " : " │ ", grey, Size{}});
+                    int used = 0;
+                    Row text;
+                    if (l < cell_lines[c].size()) {
+                        used = cell_lines[c][l].width;
+                        text = row_of(cell_lines[c][l], widths[c], false, space);
+                    }
+                    const int free = widths[c] - used;
+                    int before = 0;
+                    const Block::Align align = c < table.alignments.size() ? table.alignments[c] : Block::Align::none;
+                    if (align == Block::Align::right) {
+                        before = free;
+                    } else if (align == Block::Align::center) {
+                        before = free / 2;
+                    }
+                    if (before > 0) {
+                        row.spans.push_back(Span{std::string(static_cast<std::size_t>(before), ' '), Style{}, Size{}});
+                    }
+                    for (Span& span : text.spans) {
+                        row.spans.push_back(std::move(span));
+                    }
+                    if (free - before > 0) {
+                        row.spans.push_back(
+                            Span{std::string(static_cast<std::size_t>(free - before), ' '), Style{}, Size{}});
+                    }
+                }
+                row.spans.push_back(Span{" │", grey, Size{}});
+                block_rows.push_back(std::move(row));
+            }
+            lines.push_back(std::move(block_rows));
+        }
+
+        const auto border = [&](const Border& b) {
+            std::string text(b.left);
+            for (std::size_t c = 0; c < columns; c++) {
+                if (c > 0) {
+                    text += b.middle;
+                }
+                text += repeat(b.fill, widths[c] + 2);
+            }
+            text += b.right;
+            return Row{{Span{std::move(text), grey, Size{}}}};
+        };
+        Rows rows;
+        rows.push_back(border(table_top));
+        for (std::size_t r = 0; r < lines.size(); r++) {
+            if (r > 0 && (r == table.header_rows || wrapped)) {
+                rows.push_back(border(table_between));
+            }
+            for (Row& row : lines[r]) {
+                rows.push_back(std::move(row));
+            }
+        }
+        rows.push_back(border(table_bottom));
         return rows;
     }
 

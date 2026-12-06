@@ -45,8 +45,7 @@ and Japanese and most emoji, take two columns, and combining marks none.
 Blocks are one blank line apart, so a heading has a blank line before and
 after it, and the output does not end in a blank line.
 .PP
-Tables do not have a layout of their own yet: each row is laid out as a
-paragraph. An image shows its alt text.
+An image shows its alt text.
 .SS Lists, quotes, rules and code
 Bullet lists have
 .B \[u2022]
@@ -87,6 +86,17 @@ grey
 .BR \[u21AA] ,
 so nothing is cut off. Blank lines in the code keep the gutter. When the
 width is too narrow, the indent goes first, then the gutter.
+.SS Tables
+Tables are drawn with grey box-drawing lines: a frame, a line between the
+columns and one under the header row, which is bold. The text of each cell is
+aligned to the left, the middle or the right, as the table says. A table that
+fits the width is as compact as its content, each column as wide as its
+widest cell. A table that does not fit is made as wide as the width: its
+columns shrink in proportion, but not below their longest word as long as
+those fit, the text wraps inside the cells, and the rows are a line apart.
+Inline styles in cells are those of the text, and wide characters keep the
+lines straight. When the width is too narrow even for that, each row is laid
+out as a paragraph of its cells.
 .SS Headings
 Headings are bold, each level in a colour of its own: H1 bright magenta, H2
 bright blue, H3 bright cyan, H4 bright green, H5 yellow and H6 magenta. They
