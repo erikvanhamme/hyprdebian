@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # postinst of hd-buildserver: stores the default settings in the key hd-buildserver of
 # /etc/hyprdebian/config.json when there are none, creates the user hd-buildserver in the group
-# docker, its ssh key and ssh config when there are none, and enables and starts
-# hd-buildserver.timer.
+# docker, its ssh key and ssh config when there are none, the directory of the allowed signers
+# file, and enables and starts hd-buildserver.timer.
 set -euo pipefail
 
 CONFIG_FILE="/etc/hyprdebian/config.json"
@@ -13,6 +13,8 @@ BUILD_HOME="/var/lib/hd-buildserver"
 SSH_DIR="${BUILD_HOME}/.ssh"
 SSH_KEY="${SSH_DIR}/id_ed25519"
 SSH_CONFIG="${SSH_DIR}/config"
+SIGNERS_DIR="/etc/hyprdebian/hd-buildserver"
+SIGNERS_FILE="${SIGNERS_DIR}/allowed_signers"
 UNIT="hd-buildserver.timer"
 
 # configure is the only action that installs the package; the abort-* actions undo a failed
@@ -70,6 +72,14 @@ fi
 echo "Let ${BUILD_USER} upload to the package repository: add this key to the authorized_keys"
 echo "of the user repo there, see hd-buildserver(8):"
 cat "${SSH_KEY}.pub"
+
+# The allowed signers file holds the ssh keys whose signed commits hd-buildserver builds. The
+# owner writes it; without it, hd-buildserver builds nothing.
+install -d -o root -g root -m 0755 "${SIGNERS_DIR}"
+if [[ ! -s "${SIGNERS_FILE}" ]]; then
+    echo "There is no allowed signers file ${SIGNERS_FILE}: hd-buildserver builds nothing"
+    echo "until it holds the ssh key that signs the commits, see hd-buildserver(8)."
+fi
 
 # The same steps as the ones debhelper adds for a timer: the timer is enabled on the first
 # installation, by its preset, and keeps the enabled state the admin gave it over upgrades and

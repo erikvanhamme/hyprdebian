@@ -29,6 +29,10 @@
 #   make deb-path
 #               print the path of the package that make deb builds,
 #               relative to this directory, for the Makefile in the root
+#   make test   run the unittest tests in tests/, which need Python, git and
+#               ssh-keygen only: the checks of the signature and the descent of
+#               the head before a build, on local git repositories with
+#               throwaway ssh keys
 #   make clean  remove build/
 
 BUILD := build
@@ -46,7 +50,7 @@ SCRIPTS := deb/postinst deb/prerm deb/postrm
 # The man pages, named <page>.<section>.
 MANPAGES := man/hd-buildserver.8
 
-.PHONY: deb deb-path clean
+.PHONY: deb deb-path test clean
 
 deb: $(DEB)
 
@@ -75,6 +79,10 @@ $(DEB): version.json hd-buildserver defaults.json $(UNITS) deb/control $(SCRIPTS
 		deb/control > $(STAGE)/DEBIAN/control
 	install -m 0755 $(SCRIPTS) $(STAGE)/DEBIAN/
 	dpkg-deb --root-owner-group --build $(STAGE) $@
+
+# The tests write no bytecode, so they leave nothing behind in tests/.
+test:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s tests -p 'test_*.py'
 
 clean:
 	rm -rf $(BUILD)

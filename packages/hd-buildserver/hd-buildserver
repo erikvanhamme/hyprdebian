@@ -4,9 +4,10 @@
 The package hd-buildserver installs this as /usr/bin/hd-buildserver, and hd-buildserver.timer runs
 it every night as the user hd-buildserver. A run:
 
-  1. updates the checkout in /var/lib/hd-buildserver/checkout from the git repository, cloning it
-     the first time, checks out the head of the branch and cleans the checkout of everything git
-     does not track;
+  1. fetches the git repository to the checkout in /var/lib/hd-buildserver/checkout, cloning it
+     the first time, and stops unless the head of the branch is signed by a key of the allowed
+     signers file and descends from the commit of the last build; then it checks out the head and
+     cleans the checkout of everything git does not track;
   2. asks make sources of packages/hd-kernel for the versions of the source packages linux and
      zfs-linux in each suite that the kernels of hd-kernel and its variants are built of;
   3. stops when the commit and those versions are those of the last build, in
@@ -25,10 +26,12 @@ it every night as the user hd-buildserver. A run:
     hd-buildserver           build and upload when the branch or the sources have moved
     hd-buildserver --force   build and upload also when they have not
 
-The settings are the key hd-buildserver of /etc/hyprdebian/config.json over the defaults in
-/usr/share/hd-buildserver/defaults.json: git, the URL of the git repository, branch, the branch to
-build, and repo, the host name of the package repository. Run it as the user hd-buildserver: the
-checkout and the ssh key belong to that user.
+--force skips none of the checks of the head. The settings are the key hd-buildserver of
+/etc/hyprdebian/config.json over the defaults in /usr/share/hd-buildserver/defaults.json: git, the
+URL of the git repository, branch, the branch to build, repo, the host name of the package
+repository, and allowed_signers, the allowed signers file of git with the ssh keys whose signed
+commits it builds, a file of root. Run it as the user hd-buildserver: the checkout and the ssh key
+belong to that user.
 """
 
 import argparse
@@ -37,6 +40,7 @@ import json
 import os
 import pwd
 import re
+import stat
 import subprocess
 import sys
 
@@ -71,6 +75,11 @@ UPDATE_REPO = "update-repo/update-repo.py"
 HOST_PATTERN = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$")
 # A branch name without anything git or a shell could take as an option or a pattern.
 BRANCH_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+# The commit id of last-built: SHA-1 or SHA-256 in hex.
+COMMIT_PATTERN = re.compile(r"^([0-9a-f]{40}|[0-9a-f]{64})$")
+# The allowed signers file must belong to this user and be writable by nobody else. The checkout,
+# which the build container can write, cannot change it.
+ALLOWED_SIGNERS_OWNER = 0
 
 
 class BuildError(Exception):
@@ -107,7 +116,10 @@ def settings():
     repo = values.get("repo")
     if not isinstance(repo, str) or not HOST_PATTERN.match(repo):
         raise BuildError(f"no valid repo in the settings of {CONFIG_KEY} in {CONFIG_FILE}")
-    return git, branch, repo
+    allowed_signers = values.get("allowed_signers")
+    if not isinstance(allowed_signers, str) or not os.path.isabs(allowed_signers):
+        raise BuildError(f"no valid allowed_signers in the settings of {CONFIG_KEY} in {CONFIG_FILE}")
+    return git, branch, repo, allowed_signers
 
 
 def run(command, cwd=None, capture=False):
@@ -119,9 +131,9 @@ def run(command, cwd=None, capture=False):
     return result.stdout if capture else None
 
 
-def update_checkout(git, branch):
-    """Clones or fetches the git repository, checks out the head of the branch in a clean checkout
-    and returns its commit."""
+def fetch(git, branch):
+    """Clones or fetches the git repository and returns the commit of the head of the branch,
+    without checking it out."""
     if os.path.isdir(f"{CHECKOUT}/.git"):
         print(f"==> Fetching {git}...", flush=True)
         run(["git", "-C", CHECKOUT, "remote", "set-url", "origin", git])
@@ -129,15 +141,93 @@ def update_checkout(git, branch):
     else:
         print(f"==> Cloning {git} to {CHECKOUT}...", flush=True)
         run(["git", "clone", "--no-checkout", "--", git, CHECKOUT])
-    commit = run(["git", "-C", CHECKOUT, "rev-parse", "--verify", f"refs/remotes/origin/{branch}^{{commit}}"],
-                 capture=True).strip()
+    return run(["git", "-C", CHECKOUT, "rev-parse", "--verify", f"refs/remotes/origin/{branch}^{{commit}}"],
+               capture=True).strip()
 
+
+def check_allowed_signers(path, owner):
+    """Stops unless the allowed signers file is a regular file of owner that nobody else can write,
+    with at least one signer."""
+    try:
+        info = os.stat(path)
+    except FileNotFoundError:
+        raise BuildError(f"there is no allowed signers file {path}, so no commit can be verified; "
+                         "see hd-buildserver(8)")
+    except OSError as e:
+        raise BuildError(f"could not read the allowed signers file {path}: {e}")
+    if not stat.S_ISREG(info.st_mode):
+        raise BuildError(f"the allowed signers file {path} is not a regular file")
+    if info.st_uid != owner or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        try:
+            name = pwd.getpwuid(owner).pw_name
+        except KeyError:
+            name = f"uid {owner}"
+        raise BuildError(f"the allowed signers file {path} must belong to {name} and be writable "
+                         "by nobody else")
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except (OSError, ValueError) as e:
+        raise BuildError(f"could not read the allowed signers file {path}: {e}")
+    if not any(line.strip() and not line.lstrip().startswith("#") for line in lines):
+        raise BuildError(f"the allowed signers file {path} has no signers, so no commit can be "
+                         "verified; see hd-buildserver(8)")
+
+
+def verify_commit(checkout, commit, allowed_signers):
+    """Stops unless the commit is signed by an ssh key of the allowed signers file.
+
+    The settings of the signing are given on the command line, where they win over every
+    configuration file: the build container can write the .git/config of the checkout. The
+    signature of the commit covers its tree and its parents, so the whole history up to it.
+    """
+    result = subprocess.run(["git", "-C", checkout,
+                             "-c", "gpg.format=ssh",
+                             "-c", f"gpg.ssh.allowedSignersFile={allowed_signers}",
+                             "-c", "gpg.ssh.program=ssh-keygen",
+                             "-c", "gpg.minTrustLevel=fully",
+                             "verify-commit", "--", commit],
+                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if result.returncode != 0:
+        details = " ".join(result.stdout.split())
+        raise BuildError(f"commit {commit} is not signed by a key of {allowed_signers}"
+                         + (f": {details}" if details else ""))
+
+
+def check_descends(checkout, commit, last_commit):
+    """Stops unless the commit is the commit of the last build or descends from it, so an older
+    signed commit pushed in place of the branch is not built. Without a last build, any commit
+    passes."""
+    if last_commit is None:
+        return
+    if not isinstance(last_commit, str) or not COMMIT_PATTERN.match(last_commit):
+        raise BuildError(f"the commit of the last build in {LAST_BUILT} is not valid")
+    result = subprocess.run(["git", "-C", checkout, "merge-base", "--is-ancestor", last_commit, commit])
+    if result.returncode == 1:
+        raise BuildError(f"commit {commit} does not descend from {last_commit}, the commit of the "
+                         "last build")
+    if result.returncode != 0:
+        raise BuildError(f"could not check that commit {commit} descends from {last_commit}, the "
+                         "commit of the last build")
+
+
+def check_commit(checkout, commit, allowed_signers, last_commit, owner=None):
+    """Stops unless the commit may be built: signed by a key of the allowed signers file, which
+    belongs to owner (by default ALLOWED_SIGNERS_OWNER), and descending from last_commit."""
+    if owner is None:
+        owner = ALLOWED_SIGNERS_OWNER
+    check_allowed_signers(allowed_signers, owner)
+    verify_commit(checkout, commit, allowed_signers)
+    check_descends(checkout, commit, last_commit)
+
+
+def check_out(commit):
+    """Checks out the commit in a clean checkout."""
     print(f"==> Checking out {commit}...", flush=True)
     run(["git", "-C", CHECKOUT, "checkout", "--force", "--detach", commit])
     # Everything git does not track goes, also the downloads and compiled releases in build/, so
     # every build starts from the sources alone.
     run(["git", "-C", CHECKOUT, "clean", "-fdxq"])
-    return commit
 
 
 def kernel_sources():
@@ -169,8 +259,8 @@ def last_built():
         state = json.loads(text)
     except ValueError:
         return {"commit": text, "sources": None}
-    if not isinstance(state, dict):
-        return None
+    if not isinstance(state, dict) or not isinstance(state.get("commit"), str):
+        raise BuildError(f"{LAST_BUILT} is not valid")
     return state
 
 
@@ -238,10 +328,16 @@ def main():
             except BlockingIOError:
                 raise BuildError("another hd-buildserver is running")
 
-            git, branch, repo = settings()
-            commit = update_checkout(git, branch)
+            git, branch, repo, allowed_signers = settings()
+            commit = fetch(git, branch)
+            last = last_built()
+            # Before anything of the commit runs or is checked out, also with --force and on a
+            # night when only the kernel sources moved.
+            print(f"==> Verifying {commit}...", flush=True)
+            check_commit(CHECKOUT, commit, allowed_signers, None if last is None else last["commit"])
+            check_out(commit)
             state = {"commit": commit, "sources": kernel_sources()}
-            if state == last_built() and not args.force:
+            if state == last and not args.force:
                 print(f"{branch} is still at {commit} and the kernel sources are those of the last "
                       "build; nothing to do.")
                 return 0

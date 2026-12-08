@@ -14,7 +14,9 @@ Description: HyprDebian build server
  and the live ISO in a container of hd-build:trixie, the build image of its
  buildenv/Dockerfile, and uploads the packages that are not in the
  repository yet and the ISO. The kernels come
- from a cache when they were built of the same versions before.
+ from a cache when they were built of the same versions before. It only
+ builds a head that is signed by an ssh key of the allowed signers file in
+ /etc/hyprdebian/hd-buildserver and descends from the last build.
  .
  The git repository, the branch and the host name of the package repository
  are the key hd-buildserver in /etc/hyprdebian/config.json. The build runs as

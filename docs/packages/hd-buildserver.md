@@ -1,10 +1,11 @@
 ## Introduction
-The package `hd-buildserver` turns a HyprDebian system into the build server of HyprDebian. Every night it checks the git repository and the kernel and ZFS of Debian, and when the branch has moved since the last build, or Debian has a new kernel or ZFS for [hd-kernel](hd-kernel.md), it builds every package and the live ISO in a clean build environment and updates a package repository of [hd-repo](hd-repo.md) with them. Only the packages that are not in the repository yet are uploaded.
+The package `hd-buildserver` turns a HyprDebian system into the build server of HyprDebian. Every night it checks the git repository and the kernel and ZFS of Debian, and when the branch has moved since the last build, or Debian has a new kernel or ZFS for [hd-kernel](hd-kernel.md), it builds every package and the live ISO in a clean build environment and updates a package repository of [hd-repo](hd-repo.md) with them. Only the packages that are not in the repository yet are uploaded. It only builds a head that is signed by an ssh key of the owner, see [Signed commits](#signed-commits).
 
 Installing the package sets everything up:
 - the default settings, in the key `hd-buildserver` of `/etc/hyprdebian/config.json`, when there are none yet: the git repository on GitHub, the branch `main` and the package repository `repo`;
 - the user `hd-buildserver`, in the group `docker`, with its home directory `/var/lib/hd-buildserver`;
 - its ssh key, `/var/lib/hd-buildserver/.ssh/id_ed25519`, when there is none yet, and an ssh config for running unattended;
+- the directory `/etc/hyprdebian/hd-buildserver` for the allowed signers file, which the owner writes;
 - `hd-buildserver.timer`, which is enabled and started.
 
 The package comes with the man page `man hd-buildserver`.
@@ -21,6 +22,8 @@ This builds `build/hd-buildserver_<version>_all.deb`, with the version from `ver
 sudo apt install ./build/hd-buildserver_<version>_all.deb
 ```
 
+`make test` runs the tests in `tests/`, which need Python, git and `ssh-keygen` only. They build local git repositories with throwaway ssh keys and check the signature and the descent of the head, also with a `.git/config` in the checkout that names another program or allowed signers file, and that `--force` and a night on which only the kernel sources moved skip no check.
+
 The files involved are:
 ```
 packages/hd-buildserver/Makefile
@@ -34,6 +37,7 @@ packages/hd-buildserver/deb/postinst
 packages/hd-buildserver/deb/prerm
 packages/hd-buildserver/deb/postrm
 packages/hd-buildserver/man/hd-buildserver.8
+packages/hd-buildserver/tests/test_verify.py
 buildenv/Dockerfile
 buildenv/buildenv.mk
 ```
@@ -44,7 +48,7 @@ The installation prints the public key of `hd-buildserver`. Add it to the `autho
 sudo cat /var/lib/hd-buildserver/.ssh/id_ed25519.pub
 ```
 
-Then set the host name of the package repository, when it is not `repo`, and try a build:
+Write the allowed signers file, see [Signed commits](#signed-commits). Then set the host name of the package repository, when it is not `repo`, and try a build:
 ```
 sudo hd-config-update hd-buildserver '{"repo": "repo.example"}'
 sudo systemctl start hd-buildserver.service
@@ -53,9 +57,41 @@ journalctl -fu hd-buildserver.service
 
 The first build takes long: it pulls the images and compiles every package from its sources.
 
+## Signed commits
+Everything the build server builds is signed with the repository key and installed as root on every system of the estate, by `hd-up` or an upgrade job. So it only builds a head that the owner signed: whoever can push to the branch on GitHub, with a stolen token or a taken-over account, cannot get code onto the systems without the signing key of the owner.
+
+Before it checks anything out, `hd-buildserver` checks the head of the branch:
+- It must be signed with an ssh key of the allowed signers file, `/etc/hyprdebian/hd-buildserver/allowed_signers` unless the setting `allowed_signers` names another, checked with `git verify-commit`. The signature of the head covers its tree and all commits before it, so the commits before it need no signature of their own. The settings of the check are given to git on its command line, `-c gpg.format=ssh -c gpg.ssh.allowedSignersFile=<file> -c gpg.ssh.program=ssh-keygen`, and never read from the checkout, whose `.git/config` the build container can write.
+- It must be the commit of the last build, in `/var/lib/hd-buildserver/last-built`, or descend from it (`git merge-base --is-ancestor`), so an older signed commit pushed in its place with a force-push is not built again. Without a last build, any signed head passes.
+
+The checks fail closed: when the allowed signers file is missing, has no signers, is not owned by root or can be written by others, when the head has no signature or one of a key that is not in the file, or when it does not descend from the last build, `hd-buildserver` stops with an error, builds and uploads nothing and leaves the last build as it was. `--force` skips neither check, and a night on which only the kernel sources moved runs them too.
+
+An upgrade to this version without the allowed signers file stops the nightly builds until the file is there.
+
+### Signing on the dev machine
+The owner signs every commit with an ssh key on the dev machine:
+```
+git config --global gpg.format ssh
+git config --global user.signingkey ~/.ssh/id_ed25519.pub
+git config --global commit.gpgsign true
+```
+
+`git log --show-signature -1` shows the signature of the last commit. A key with a passphrase asks for it at each commit, unless ssh-agent holds it.
+
+`main` only moves by fast-forwards pushed from the dev machine. A merge in the web UI of GitHub, a pull request merged there or a commit made there is signed by GitHub, not by the owner, and fails the check, so the build server stops until a signed commit of the owner is the head again.
+
+### The allowed signers file
+The build server takes the keys it trusts from the allowed signers file, in the format of `gpg.ssh.allowedSignersFile` of git (see `ALLOWED SIGNERS` in `ssh-keygen(1)`): a line per key, with the email address of the committer, then the public key. Write it as root, with the public key of the dev machine:
+```
+echo "owner@example.org $(cat id_ed25519.pub)" | sudo tee /etc/hyprdebian/hd-buildserver/allowed_signers
+sudo chmod 0644 /etc/hyprdebian/hd-buildserver/allowed_signers
+```
+
+The email address is the `user.email` of the commits. Lines that are empty or start with `#` are skipped; a file with no other line counts as empty. A new signing key is one more line; taking a key out of the file stops the builds of heads signed with it.
+
 ## A build
 `hd-buildserver` runs these steps:
-1. It updates the checkout in `/var/lib/hd-buildserver/checkout` from the git repository with `git fetch`, and clones it the first time. It checks out the head of the branch and removes everything git does not track with `git clean -fdx`, also the downloads and the compiled releases that earlier builds left in `build/`, so every build starts from the sources alone.
+1. It updates the checkout in `/var/lib/hd-buildserver/checkout` from the git repository with `git fetch`, and clones it the first time. It checks the head of the branch, see [Signed commits](#signed-commits), and stops when it does not pass. Then it checks out the head and removes everything git does not track with `git clean -fdx`, also the downloads and the compiled releases that earlier builds left in `build/`, so every build starts from the sources alone.
 2. It asks `make sources` of `packages/hd-kernel` for the versions of the source packages `linux` and `zfs-linux` in each suite, which the kernels of [hd-kernel](hd-kernel.md) are built of. This starts a container of each suite, which looks them up in its apt sources.
 3. When the commit and those versions are those of the last build, in `/var/lib/hd-buildserver/last-built`, it stops there. A night on which only Debian has a new kernel or ZFS builds too, so their security updates reach the repository the next morning.
 4. Otherwise it builds the build image `hd-build:trixie` of `buildenv/Dockerfile` of the checkout, pulling `debian:trixie` first, removes the build images that the new one replaced, and runs `make iso kernel` in a container of it, which builds every package, the kernels of hd-kernel, which `make all` leaves out, and the live ISO, with the kernels in it. The kernels come from the cache in `/var/lib/hd-buildserver/hd-kernel` when they were built of the same versions before, and are built in `/var/lib/hd-buildserver/kernel-work` otherwise, see [The kernel cache](#the-kernel-cache).
@@ -75,7 +111,7 @@ A build passes `HD_KERNEL_WORK=/var/lib/hd-buildserver/kernel-work` too, outside
 ### The build environment
 The build server builds as a computer you develop on does, with the build images of `buildenv/Dockerfile`, one per suite: `hd-build:trixie` and `hd-build:unstable`, see [One build image per suite](../adr/0002-one-build-image-per-suite.md). The Dockerfile is in the git repository, not in the package, so a new package brings its build dependencies along: add them to the Dockerfile in the same change, see [Build requirements](../HyprDebian/Build%20requirements.md).
 
-`make iso kernel` runs in a container of `hd-build:trixie`, which has the docker client. Every build that compiles starts a container of the build image of its suite through `buildenv/buildenv.mk`, with the docker socket of the host, so those containers run next to the build container, not in it. The checkout, the kernel cache and the kernel work are at the same paths in the build container as on the host, so the paths those builds hand to docker are right. With the docker socket, the build can do anything on the build server that root can: only build branches you trust.
+`make iso kernel` runs in a container of `hd-build:trixie`, which has the docker client. Every build that compiles starts a container of the build image of its suite through `buildenv/buildenv.mk`, with the docker socket of the host, so those containers run next to the build container, not in it. The checkout, the kernel cache and the kernel work are at the same paths in the build container as on the host, so the paths those builds hand to docker are right. With the docker socket, the build can do anything on the build server that root can: code in the checkout is root on the build server. The check of the signature of the head is what keeps code the owner did not sign out of it, see [Signed commits](#signed-commits).
 
 Every image build pulls the image of its suite and then removes the build images that the new one replaced, by the label `org.hyprdebian.image=hd-build`. docker keeps the layers, so a build only installs packages again when the image of the suite or the Dockerfile has changed.
 
@@ -98,6 +134,7 @@ The settings are the key `hd-buildserver` of `/etc/hyprdebian/config.json`. The 
 | `git` | `"https://github.com/erikvanhamme/hyprdebian.git"` | The URL of the git repository. |
 | `branch` | `"main"` | The branch to build. |
 | `repo` | `"repo"` | The host name of the package repository. |
+| `allowed_signers` | `"/etc/hyprdebian/hd-buildserver/allowed_signers"` | The allowed signers file with the ssh keys whose signed commits are built, an absolute path. |
 
 ```
 sudo hd-config-update hd-buildserver '{"repo": "repo.example"}'
@@ -111,7 +148,7 @@ The uploads log in as `repo` on the package repository with `/var/lib/hd-buildse
 hd-buildserver [--force]
 ```
 
-Run it as `hd-buildserver`, easiest by starting the service. With `--force`, it builds and uploads also when neither the branch nor the kernel sources have moved:
+Run it as `hd-buildserver`, easiest by starting the service. With `--force`, it builds and uploads also when neither the branch nor the kernel sources have moved; the head is still checked, see [Signed commits](#signed-commits):
 ```
 sudo runuser -u hd-buildserver -- hd-buildserver --force
 ```
@@ -119,7 +156,7 @@ sudo runuser -u hd-buildserver -- hd-buildserver --force
 It exits with 0 when the build was uploaded or there was nothing to build, 1 on an error and 2 on wrong arguments.
 
 ## Removing the package
-Removing the package stops the timer and keeps the settings, the user, the checkout and the ssh key. Purging it also removes the key `hd-buildserver` of `/etc/hyprdebian/config.json`, the user `hd-buildserver` and `/var/lib/hd-buildserver`, with the checkout, the kernel cache and the ssh key. The docker images stay; `docker image prune -a` removes them.
+Removing the package stops the timer and keeps the settings, the user, the checkout and the ssh key. Purging it also removes the key `hd-buildserver` of `/etc/hyprdebian/config.json`, `/etc/hyprdebian/hd-buildserver` with the allowed signers file, the user `hd-buildserver` and `/var/lib/hd-buildserver`, with the checkout, the kernel cache and the ssh key. The docker images stay; `docker image prune -a` removes them.
 
 ## Files
 | Path | Purpose |
@@ -129,6 +166,7 @@ Removing the package stops the timer and keeps the settings, the user, the check
 | `/usr/lib/systemd/system/hd-buildserver.timer` | Runs the service every night. |
 | `/usr/share/hd-buildserver/defaults.json` | The default settings. |
 | `/etc/hyprdebian/config.json` | The settings, in the key `hd-buildserver`. |
+| `/etc/hyprdebian/hd-buildserver/allowed_signers` | The ssh keys whose signed commits are built. |
 | `/var/lib/hd-buildserver/checkout` | The checkout of the git repository. |
 | `/var/lib/hd-buildserver/last-built` | The commit and the kernel sources of the last build that was uploaded, as JSON. |
 | `/var/lib/hd-buildserver/hd-kernel` | The packages of hd-kernel of the last build of each suite. |

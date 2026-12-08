@@ -1,4 +1,4 @@
-.TH HD-BUILDSERVER 8 "November 2026" "hd-buildserver" "HyprDebian"
+.TH HD-BUILDSERVER 8 "December 2026" "hd-buildserver" "HyprDebian"
 .SH NAME
 hd-buildserver \- build HyprDebian and update a package repository with it
 .SH SYNOPSIS
@@ -13,9 +13,12 @@ A run:
 .IP 1. 4
 updates the checkout in
 .I /var/lib/hd-buildserver/checkout
-from the git repository, and clones it the first time; checks out the head of
-the branch and removes everything git does not track, also the downloads and
-compiled releases of earlier builds;
+from the git repository, and clones it the first time; stops unless the head of
+the branch is signed by a key of the allowed signers file and descends from the
+last build, see
+.BR "SIGNED COMMITS" ;
+then checks out the head and removes everything git does not track, also the
+downloads and compiled releases of earlier builds;
 .IP 2. 4
 asks
 .B make sources
@@ -112,6 +115,9 @@ moved since the last build, for example with:
 .RS
 sudo runuser \-u hd-buildserver \-\- hd-buildserver \-\-force
 .RE
+.IP
+The head is still checked, see
+.BR "SIGNED COMMITS" .
 .SH SETTINGS
 The settings are the key
 .B hd-buildserver
@@ -136,12 +142,81 @@ The default is
 The host name of the package repository.
 The default is
 .BR repo .
+.TP
+.B allowed_signers
+The allowed signers file with the ssh keys whose signed commits are built, an
+absolute path.
+The default is
+.IR /etc/hyprdebian/hd-buildserver/allowed_signers .
 .PP
 For example:
 .PP
 .RS
 sudo hd-config-update hd-buildserver '{"repo": "repo.example"}'
 .RE
+.SH SIGNED COMMITS
+What the build server builds is signed with the repository key and installed
+as root on every system, so it only builds a head the owner signed.
+Before it checks anything out, it checks the head of the branch:
+.IP \(bu 2
+it must be signed with an ssh key of the allowed signers file, checked with
+.BR "git verify\-commit" .
+The settings of the check are given on the command line of git,
+.BR "\-c gpg.format=ssh \-c gpg.ssh.allowedSignersFile=" \fIfile\fP
+.BR "\-c gpg.ssh.program=ssh\-keygen" ,
+and never read from the checkout, whose
+.I .git/config
+the build container can write.
+The signature of the head covers its tree and all commits before it;
+.IP \(bu 2
+it must be the commit of the last build or descend from it, so an older signed
+commit pushed in its place is not built.
+Without a last build, any signed head passes.
+.PP
+It fails closed: when the allowed signers file is missing, has no signers, does
+not belong to root or can be written by others, when the head is not signed by
+a key of the file, or when it does not descend from the last build, it stops
+with an error without building, uploading or changing the last build.
+.B \-\-force
+skips neither check, and a night on which only the kernel sources moved runs
+them too.
+An upgrade without the allowed signers file stops the nightly builds until it
+is there.
+.PP
+The owner signs every commit with an ssh key on the dev machine:
+.PP
+.RS
+.nf
+git config \-\-global gpg.format ssh
+git config \-\-global user.signingkey ~/.ssh/id_ed25519.pub
+git config \-\-global commit.gpgsign true
+.fi
+.RE
+.PP
+.B main
+only moves by fast-forwards pushed from the dev machine.
+A merge in the web UI of GitHub is signed by GitHub and fails the check.
+.PP
+The allowed signers file has the format of
+.B gpg.ssh.allowedSignersFile
+of git, see
+.B ALLOWED SIGNERS
+in
+.BR ssh-keygen (1):
+a line per key with the email address of the committer, then the public key.
+Lines that are empty or start with # are skipped.
+Write it as root, with the public key of the dev machine:
+.PP
+.RS
+.nf
+echo "owner@example.org $(cat id_ed25519.pub)" |
+    sudo tee /etc/hyprdebian/hd-buildserver/allowed_signers
+.fi
+.RE
+.PP
+The build container has the docker socket, so code in the checkout is root on
+the build server; the check of the signature is what keeps code the owner did
+not sign out of it.
 .SH THE SSH KEY
 The uploads log in as the user
 .B repo
@@ -172,6 +247,9 @@ A git repository that needs a login over ssh takes the same key.
 .I /etc/hyprdebian/config.json
 The settings, in the key
 .BR hd-buildserver .
+.TP
+.I /etc/hyprdebian/hd-buildserver/allowed_signers
+The ssh keys whose signed commits are built.
 .TP
 .I /usr/share/hd-buildserver/defaults.json
 The default settings.
@@ -215,4 +293,6 @@ Run hd-buildserver every night.
 .BR hd-kernel-server (7),
 .BR hd-kernel-vm (7),
 .BR hd-config-update (1),
+.BR git-verify-commit (1),
+.BR ssh-keygen (1),
 .BR hd-docker (7)

@@ -1,5 +1,6 @@
 {
     "git": "https://github.com/erikvanhamme/hyprdebian.git",
     "branch": "main",
-    "repo": "repo"
+    "repo": "repo",
+    "allowed_signers": "/etc/hyprdebian/hd-buildserver/allowed_signers"
 }
