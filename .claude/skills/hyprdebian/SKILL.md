@@ -69,7 +69,9 @@ R is read-only, U user-level, O owner-only. The man page of each command has its
 | `hd-mdview` | Shows a markdown file readably in the terminal, for any user. | R |
 
 Also read-only, and part of every check: `systemctl --failed`, `zpool status`, `zfs list`,
-`systemctl list-timers`, `journalctl -u <unit>`.
+`systemctl list-timers`, `journalctl -u <unit>`. `sudo -n ufw status` (also with `verbose` or
+`numbered`) is read-only too: since hd-base 1.130 the group `sudo` runs exactly these without a
+password; any other `ufw` command stays owner-only.
 
 ### hd-desktop, hd-laptop and hd-screensavers
 

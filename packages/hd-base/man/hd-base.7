@@ -105,6 +105,21 @@ interface and the syntax.
 .PP
 It also sets up the system:
 .TP
+.I /etc/sudoers.d/hd-base
+Lets the users in the group
+.B sudo
+run
+.BR "ufw status" ,
+.B ufw status verbose
+and
+.B ufw status numbered
+with
+.BR sudo (8)
+without a password, so they can see the state of the firewall.
+Only these command lines: sudo asks for the password for any other
+arguments of
+.BR ufw (8).
+.TP
 .I /etc/profile.d/local\-bin\-path.sh
 Adds
 .I ~/.local/bin

@@ -91,7 +91,9 @@
 #                                             work.py, the work lock
 #                 /etc/...                    the files in etc/, at the
 #                                             same path, 0755 when they are
-#                                             executable and 0644 when not,
+#                                             executable, 0440 for the
+#                                             sudoers rule of ufw status
+#                                             and 0644 for the others,
 #                                             conffiles: the files
 #                                             new users get in /etc/skel,
 #                                             the PATH of /etc/profile.d,
@@ -179,6 +181,8 @@ MDVIEW_SOURCES := mdview/build.sh $(wildcard mdview/src/*.cpp) $(wildcard mdview
 # The files of the system, by their path below etc/ and usr/.
 ETC := $(shell find etc -type f)
 USR := $(shell find usr -type f)
+# sudo only reads the files in /etc/sudoers.d with this mode.
+SUDOERS := etc/sudoers.d/hd-base
 # The commands, installed in /usr/bin.
 COMMANDS := hd-up hd-reboot-check hd-reboot hd-poweroff hd-sync-skel hd-config-update hd-config-remove
 # The compiled commands, installed in /usr/bin from build/<suite>/programs.
@@ -262,7 +266,8 @@ $(DEBS): $(BUILD)/%/$(DEB_NAME)_$(DEB_VERSION)_$(ARCH).deb: $(BUILD)/%/programs 
 	install -m 0644 lib/hd_network.py $(STAGE)$(NETWORK_LIB_DIR)/
 	install -m 0644 $(PYTHON_LIB) $(STAGE)$(PYTHON_LIB_DIR)/
 	for file in $(ETC); do \
-		if [ -x $$file ]; then mode=0755; else mode=0644; fi; \
+		if [ "$$file" = "$(SUDOERS)" ]; then mode=0440; \
+		elif [ -x $$file ]; then mode=0755; else mode=0644; fi; \
 		install -D -m $$mode $$file $(STAGE)/$$file; \
 		echo /$$file >> $(STAGE)/DEBIAN/conffiles; \
 	done
