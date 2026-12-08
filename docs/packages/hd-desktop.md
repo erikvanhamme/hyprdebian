@@ -55,6 +55,8 @@ packages/hd-desktop/hd-launcher-cache
 packages/hd-desktop/templates/greetd.toml.j2
 packages/hd-desktop/hd-ask-poweroff, hd-ask-reboot, hd-mode-select, hd-mount, hd-mount-helper,
 hd-unmount, hd-volume-down, hd-volume-mute, hd-volume-up
+packages/hd-desktop/lib/hd_mount.py
+packages/hd-desktop/tests/test_mount.py
 packages/hd-desktop/etc/...
 packages/hd-desktop/usr/lib/systemd/system/greetd.service.d/hd-desktop.conf
 packages/hd-desktop/usr/lib/systemd/system/hd-plymouth-handoff.service
@@ -71,6 +73,8 @@ packages/hd-desktop/man/hd-launcher-cache.1
 ```
 
 The files of the parts are listed on their pages.
+
+`make test` runs the tests in `packages/hd-desktop/tests`, which need Python only; see [Mount menus](#mount-menus).
 
 ## Booting into Hyprland
 greetd logs the user in to Hyprland on tty1 at the boot, without a password, with `uwsm start hyprland.desktop`. The output of Hyprland goes to `/var/log/hyprland.log`, which belongs to the user. greetd does this once per boot: after a logout from Hyprland, it starts the console on tty1 and stops.
@@ -127,12 +131,33 @@ The key bindings run these commands, in `/usr/bin`:
 | --- | --- |
 | `hd-ask-reboot`, `hd-ask-poweroff` | Ask with [hd-menu](hd-menu.md) whether to reboot or power off, then run `hd-reboot` or `hd-poweroff` of [hd-base](hd-base.md). |
 | `hd-mode-select` | Choose the resolution and refresh rate of a monitor with [hd-menu](hd-menu.md). |
-| `hd-mount`, `hd-unmount` | Mount a drive or an `/etc/fstab` entry, a drive on `/mnt/<user>/<n>`, and unmount it again, with [hd-menu](hd-menu.md). |
+| `hd-mount`, `hd-unmount` | Mount a drive that is plugged in or an `/etc/fstab` entry, and unmount it again, with [hd-menu](hd-menu.md); see [Mount menus](#mount-menus). |
 | `hd-volume-up`, `hd-volume-down`, `hd-volume-mute` | Change the volume of the default output and show it in a notification. |
 
 The menus above and the application launcher use [hd-menu](hd-menu.md), which has a lock of its own, so a second press of a key binding opens no second menu.
 
-`hd-mount` and `hd-unmount` run `/usr/libexec/hd-desktop/hd-mount-helper` with sudo. `/etc/sudoers.d/hd-desktop` lets the users in the group `sudo` run it, `mount`, `umount` and the `lsblk` of `hd-mount` without a password.
+## Mount menus
+`SUPER + M` runs `hd-mount` and `SUPER + U` `hd-unmount`. They offer two kinds of volumes, each with the least privilege it needs.
+
+**Drives that are plugged in.** `hd-mount` lists the partitions and whole disks that `/usr/libexec/hd-desktop/hd-mount-helper` accepts, read with `lsblk` as the user, and runs the helper with sudo to mount the one chosen. `/etc/sudoers.d/hd-desktop` lets the users in the group `sudo` run the helper, and only the helper, as root without a password; `mount` and `umount` still ask for one. The user is always `SUDO_USER`, never an argument, and the helper takes only:
+
+- `mount <device>`: a block device whose real path is under `/dev`, which `lsblk`, run by the helper itself, shows as `part` or `disk` with `HOTPLUG=1` or on a disk with `TRAN=usb`, not mounted, not in `/etc/fstab`, with vfat, exfat or ext4 and with a UUID that no other block device has. It refuses everything else: an option, a path outside `/dev`, a zvol, an internal disk, `zfs_member`, swap, LUKS, any other filesystem, one without a UUID. It mounts it on `/run/media/<user>/<UUID>` with `nosuid,nodev`, so a setuid binary on a stick does not run as root; vfat and exfat also get `uid=`, `gid=` of the user and `umask=077`, ext4 keeps its own owners.
+- `unmount <mount point>`: a directory directly under `/run/media/<user>/` that `findmnt` shows with a block device as its source. It unmounts it and removes the directory.
+
+The helper keeps no state: the mount point follows from the device, and what it mounted is what `findmnt` shows under `/run/media/<user>/`, which `hd-unmount` lists. It makes `/run/media` root:root 0755 and `/run/media/<user>` 0750, of root and the primary group of the user, so no directory on the path of a mount point belongs to the user and other users cannot read the drives. The kernel keeps the mount of a drive pulled without an unmount, and systemd leaves it, but its device is gone: `hd-unmount` does not list it, and each run of the helper unmounts it lazily and removes the empty mount points under `/run/media/<user>/` on which nothing is mounted.
+
+lsblk shows `HOTPLUG=1` only when the firmware says that the USB port is removable, which QEMU and some boards never do; `TRAN=usb` covers those. Internal disks, SATA data disks and card readers that are neither hotplug nor on USB are not offered; they belong in `/etc/fstab`. The checks are in `/usr/lib/hd-desktop/hd_mount.py`, which the helper and `hd-mount` share, and `make test` gives them made-up output of `lsblk` and `findmnt`.
+
+**Network volumes and other fstab entries** need no root at all, and the helper does not handle them:
+
+- An entry with `noauto,x-systemd.automount` is mounted by systemd when its path is first used, and unmounted after `x-systemd.idle-timeout`. The menus do not show it. CIFS reads its credentials from a file of root with mode 0600, given with `credentials=`. For example:
+  ```
+  technogea:/dpool /stor nfs noatime,noauto,nosuid,nodev,x-systemd.automount,x-systemd.idle-timeout=10min,x-systemd.mount-timeout=30s 0 0
+  ```
+- An entry with `user` or `users` is mounted by the setuid `mount(8)` for the user, with `nosuid,nodev,noexec` implied. `hd-mount` lists those that are not mounted and mounts them with `mount <target>`, and `hd-unmount` lists those that are mounted and unmounts them with `umount <target>`, both without sudo. With `user` only the user who mounted it can unmount it, with `users` anyone. For example:
+  ```
+  //nas/music /music cifs noauto,user,credentials=/etc/cifs-music 0 0
+  ```
 
 ## Reboot and power off
 In the desktop session, `hd-reboot` and `hd-poweroff` of [hd-base](hd-base.md#hd-reboot-and-hd-poweroff), and so `hd-ask-reboot` and `hd-ask-poweroff`, run `/usr/libexec/hd-desktop/hd-shutdown reboot` or `poweroff`. It asks every window to close, as `SUPER + W` does, and runs `systemctl reboot` or `systemctl poweroff` once all are gone.
@@ -267,10 +292,12 @@ Removing the package removes the greetd config of `hd-desktop-render` and puts b
 | `/etc/apt/apt.conf.d/90hd-launcher` | Runs `hd-launcher-cache --update-all` each time apt has run dpkg. |
 | `/var/log/hyprland.log` | The output of Hyprland. |
 | `/usr/bin/hd-*` | The commands of the key bindings. |
-| `/usr/libexec/hd-desktop/hd-mount-helper` | Mounts and unmounts for the mount menus, run with sudo. |
+| `/usr/libexec/hd-desktop/hd-mount-helper` | Mounts a drive that is plugged in on `/run/media/<user>/<UUID>` and unmounts it, for the mount menus, run with sudo. |
+| `/usr/lib/hd-desktop/hd_mount.py` | The checks of the mount menus. |
+| `/run/media/<user>/<UUID>` | The mount points of the drives. |
 | `/usr/libexec/hd-desktop/hd-reboot-notify`, `/usr/lib/systemd/user/hd-reboot-notify.*` | The notification of a pending reboot. |
 | `/usr/libexec/hd-desktop/hd-shutdown` | Closes the applications before a reboot or power off. |
-| `/etc/sudoers.d/hd-desktop` | Lets the group `sudo` mount without a password. |
+| `/etc/sudoers.d/hd-desktop` | Lets the group `sudo` run `hd-mount-helper` without a password. |
 | `/etc/dconf/profile/user`, `/etc/dconf/db/local.d/00-dark-theme`, `01-font` | The dark theme and the font for GTK applications. |
 | `/etc/gtk-3.0/settings.ini`, `/etc/gtk-4.0/settings.ini` | The same, for GTK applications on XWayland. |
 | `/usr/share/qt5ct/colors/hyprdebian.conf`, `/usr/share/qt6ct/colors/hyprdebian.conf` | The colours of Adwaita-dark for the Qt applications. |

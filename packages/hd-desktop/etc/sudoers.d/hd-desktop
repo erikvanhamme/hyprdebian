@@ -1,3 +1,4 @@
-# Lets the users in the group sudo mount and unmount drives from the mount menus of hd-desktop
-# without a password.
-%sudo ALL=(ALL) NOPASSWD: /usr/bin/mount, /usr/bin/umount, /usr/bin/lsblk -J -b -o NAME\,PATH\,FSTYPE\,LABEL\,UUID\,MOUNTPOINTS\,TYPE, /usr/libexec/hd-desktop/hd-mount-helper
+# Lets the users in the group sudo mount and unmount drives that are plugged in from the mount
+# menus of hd-desktop without a password. Only the helper, which picks the mount point itself and
+# mounts with nosuid,nodev; never mount or umount with arguments of one's own.
+%sudo ALL=(root) NOPASSWD: /usr/libexec/hd-desktop/hd-mount-helper

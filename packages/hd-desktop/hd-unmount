@@ -1,47 +1,73 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/usr/bin/python3
+"""The unmount menu of the HyprDebian desktop: chooses a mounted drive or /etc/fstab entry with
+hd-menu, unmounts it and shows the outcome in a notification.
 
-CURRENT_USER="$USER"
-STATE_FILE="/tmp/hd-mount_state_${CURRENT_USER}"
+The package hd-desktop installs this as /usr/bin/hd-unmount; SUPER + U runs it.
 
-if [[ ! -f "$STATE_FILE" || ! -s "$STATE_FILE" ]]; then
-    notify-send -a "Unmount Menu" -u low "Unmount Menu" "No active script-managed mounts found."
-    exit 0
-fi
+It offers the drives that /usr/libexec/hd-desktop/hd-mount-helper mounted for the user, as findmnt
+shows them under /run/media/<user>/, and unmounts the one chosen with the helper, run with sudo. It
+also offers the entries of /etc/fstab with the option user or users that are mounted, and unmounts
+those with umount(8) itself, without sudo. A drive that was pulled without an unmount is not in the
+menu: its device is gone, and the helper unmounts it on its next run.
+"""
 
-# Build the lines of the menu from the active state tracking file: the device,
-# a tab and where it is mounted
-MENU_ITEMS=""
-while IFS='|' read -r dev mp is_fstab; do
-    if [[ -n "$dev" ]]; then
-        if [[ "$is_fstab" -eq 1 ]]; then
-            MENU_ITEMS+="${dev}\t[fstab] -> ${mp}\n"
-        else
-            MENU_ITEMS+="${dev}\tmounted on ${mp}\n"
-        fi
-    fi
-done < "$STATE_FILE"
+import json
+import os
+import pwd
+import subprocess
+import sys
 
-MENU_ITEMS=$(echo -e "$MENU_ITEMS" | sed '/^$/d')
+LIB_DIR = "/usr/lib/hd-desktop"
+sys.dont_write_bytecode = True
+sys.path.insert(0, LIB_DIR)
+import hd_mount  # noqa: E402
 
-if [[ -z "$MENU_ITEMS" ]]; then
-    notify-send -a "Unmount Menu" -u low "Unmount Menu" "No active mounts recorded."
-    exit 0
-fi
+HELPER = "/usr/libexec/hd-desktop/hd-mount-helper"
+APP = "Unmount Menu"
 
-# Present them in hd-menu. The label shows the whole line; the value, which
-# hd-menu prints, is the device.
-MENU=$(jq -Rn --arg banner "Select device to unmount" \
-    '{banner: $banner, options: [inputs | select(. != "") | split("\t") | {label: "\(.[0])  \(.[1])", value: .[0]}]}' <<< "$MENU_ITEMS")
-TARGET_DEV=$(echo "$MENU" | hd-menu)
 
-if [[ -z "$TARGET_DEV" ]]; then
-    exit 0
-fi
+def notify(urgency, icon, summary, body):
+    subprocess.run(["notify-send", "-a", APP, "-u", urgency, "-i", icon, summary, body])
 
-# The result is tested in the if, so set -e does not end the script before a failure is shown.
-if RESULT=$(sudo /usr/libexec/hd-desktop/hd-mount-helper unmount "$TARGET_DEV" "$CURRENT_USER" 2>&1); then
-    notify-send -a "Unmount Menu" -u normal -i drive-harddisk "Unmount Successful" "$RESULT"
-else
-    notify-send -a "Unmount Menu" -u critical -i dialog-error "Unmount Failed" "$RESULT"
-fi
+
+def options():
+    """The options of the menu: the drives that the helper mounted for this user and the mounted
+    /etc/fstab entries with user or users."""
+    user = pwd.getpwuid(os.getuid()).pw_name
+    entries = hd_mount.fstab(hd_mount.run(hd_mount.FINDMNT_FSTAB).stdout)
+    all_mounts = hd_mount.mounts(hd_mount.run(hd_mount.FINDMNT).stdout)
+    result = []
+    for mount in hd_mount.user_mounts(user, all_mounts):
+        result.append({"label": f"{mount['source']}  mounted on {mount['target']}",
+                       "value": f"drive:{mount['target']}"})
+    for entry in hd_mount.user_entries(entries, all_mounts, mounted=True):
+        result.append({"label": f"{entry['target']}  [fstab] {entry.get('source', '')}",
+                       "value": f"fstab:{entry['target']}"})
+    return result
+
+
+def main():
+    choices = options()
+    if not choices:
+        notify("low", "drive-harddisk", APP, "No mounted drives or fstab entries.")
+        return
+    menu = json.dumps({"banner": "Select device to unmount", "options": choices})
+    choice = subprocess.run(["hd-menu"], input=menu, capture_output=True, text=True).stdout.strip()
+    kind, _, target = choice.partition(":")
+    if kind == "drive":
+        command = ["sudo", "-n", HELPER, "unmount", target]
+    elif kind == "fstab":
+        command = ["umount", target]
+    else:
+        return
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode == 0:
+        notify("normal", "drive-harddisk", "Unmount Successful",
+               result.stdout.strip() or f"Unmounted {target}")
+    else:
+        notify("critical", "dialog-error", "Unmount Failed",
+               result.stderr.strip() or f"{target} was not unmounted")
+
+
+if __name__ == "__main__":
+    main()

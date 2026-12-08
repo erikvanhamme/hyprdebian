@@ -3,3 +3,5 @@ test.json
 # The output of the steps of the tools.
 log/
 __pycache__/
+# The images of usb-test.py.
+usb/

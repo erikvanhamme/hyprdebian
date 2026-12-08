@@ -1,4 +1,4 @@
-.TH HD-DESKTOP 7 "October 2026" "hd-desktop" "HyprDebian"
+.TH HD-DESKTOP 7 "December 2026" "hd-desktop" "HyprDebian"
 .SH NAME
 hd-desktop \- the HyprDebian desktop
 .SH DESCRIPTION
@@ -155,18 +155,12 @@ Choose the resolution and refresh rate of a monitor with
 .BR hd-menu (1).
 .TP
 .BR hd-mount ,\  hd-unmount
-Mount a drive or an
+Mount a drive that is plugged in or an
 .I /etc/fstab
-entry, on
-.IR /mnt/<user>/<n> ,
-and unmount it again, with
-.BR hd-menu (1).
-They run
-.I /usr/libexec/hd-desktop/hd-mount-helper
-with sudo; the users in the group
-.B sudo
-may do so without a password, by
-.IR /etc/sudoers.d/hd-desktop .
+entry, and unmount it again, with
+.BR hd-menu (1);
+see
+.BR "MOUNT MENUS" .
 .TP
 .BR hd-volume-up ,\  hd-volume-down ,\  hd-volume-mute
 Change the volume of the default output and show it in a notification.
@@ -244,6 +238,158 @@ The menus above and the application launcher use
 .BR hd-menu (1),
 which has a lock of its own, so a second press of a key binding opens no
 second menu.
+.SH MOUNT MENUS
+.B SUPER + M
+runs
+.B hd-mount
+and
+.B SUPER + U
+.BR hd-unmount .
+They offer drives that are plugged in and entries of
+.IR /etc/fstab ,
+each with the least privilege it needs.
+.SS Drives that are plugged in
+.B hd-mount
+lists the partitions and whole disks that
+.I /usr/libexec/hd-desktop/hd-mount-helper
+accepts, read with
+.BR lsblk (8)
+as the user, and runs the helper with sudo to mount the one chosen.
+.I /etc/sudoers.d/hd-desktop
+lets the users in the group
+.B sudo
+run the helper, and only the helper, as root without a password;
+.B mount
+and
+.B umount
+still ask for one.
+The user is always
+.BR SUDO_USER ,
+never an argument, and the helper takes only:
+.TP
+.BI mount " device"
+A block device whose real path is under
+.IR /dev ,
+which
+.BR lsblk ,
+run by the helper itself, shows as
+.B part
+or
+.B disk
+with
+.B HOTPLUG=1
+or on a disk with
+.BR TRAN=usb ,
+not mounted, not in
+.IR /etc/fstab ,
+with vfat, exfat or ext4 and with a UUID that no other block device has.
+Everything else is refused: an option, a path outside
+.IR /dev ,
+a zvol, an internal disk,
+.BR zfs_member ,
+swap, LUKS, any other filesystem, one without a UUID.
+It is mounted on
+.I /run/media/<user>/<UUID>
+with
+.BR nosuid,nodev ,
+so a setuid binary on a stick does not run as root; vfat and exfat also get
+.BR uid= ,
+.B gid=
+of the user and
+.BR umask=077 ,
+ext4 keeps its own owners.
+.TP
+.BI unmount " mount-point"
+A directory directly under
+.I /run/media/<user>/
+that
+.BR findmnt (8)
+shows with a block device as its source.
+It is unmounted and removed.
+.PP
+The helper keeps no state: the mount point follows from the device, and what it
+mounted is what
+.B findmnt
+shows under
+.IR /run/media/<user>/ ,
+which
+.B hd-unmount
+lists.
+It makes
+.I /run/media
+root:root 0755 and
+.I /run/media/<user>
+0750, of root and the primary group of the user, so no directory on the path
+of a mount point belongs to the user and other users cannot read the drives.
+The kernel keeps the mount of a drive pulled without an unmount, and systemd
+leaves it, but its device is gone:
+.B hd-unmount
+does not list it, and each run of the helper unmounts it lazily and removes the
+empty mount points under
+.I /run/media/<user>/
+on which nothing is mounted.
+.PP
+.B lsblk
+shows
+.B HOTPLUG=1
+only when the firmware says that the USB port is removable, which QEMU and some
+boards never do;
+.B TRAN=usb
+covers those.
+Internal disks, SATA data disks and card readers that are neither hotplug nor
+on USB are not offered; they belong in
+.IR /etc/fstab .
+The checks are in
+.IR /usr/lib/hd-desktop/hd_mount.py ,
+which the helper and
+.B hd-mount
+share.
+.SS Network volumes and other fstab entries
+These need no root at all, and the helper does not handle them.
+An entry with
+.B noauto,x-systemd.automount
+is mounted by systemd when its path is first used, and unmounted after
+.BR x-systemd.idle-timeout ;
+the menus do not show it.
+CIFS reads its credentials from a file of root with mode 0600, given with
+.BR credentials= .
+For example:
+.PP
+.RS
+.EX
+technogea:/dpool /stor nfs noatime,noauto,nosuid,nodev,x\-systemd.automount,x\-systemd.idle\-timeout=10min,x\-systemd.mount\-timeout=30s 0 0
+.EE
+.RE
+.PP
+An entry with
+.B user
+or
+.B users
+is mounted by the setuid
+.BR mount (8)
+for the user, with
+.B nosuid,nodev,noexec
+implied.
+.B hd-mount
+lists those that are not mounted and mounts them with
+.BI "mount " target\fR,
+and
+.B hd-unmount
+lists those that are mounted and unmounts them with
+.BI "umount " target\fR,
+both without sudo.
+With
+.B user
+only the user who mounted it can unmount it, with
+.B users
+anyone.
+For example:
+.PP
+.RS
+.EX
+//nas/music /music cifs noauto,user,credentials=/etc/cifs\-music 0 0
+.EE
+.RE
 .SH APPLICATION LAUNCHER
 .BR hd-launcher-cache (1)
 writes the menu of the application launcher, the input of
@@ -428,6 +574,16 @@ The dark theme and the font of the GTK applications.
 .TQ
 .I /usr/share/qt6ct/colors/hyprdebian.conf
 The dark theme and the font of the Qt applications.
+.TP
+.I /etc/sudoers.d/hd-desktop
+Lets the users in the group
+.B sudo
+run
+.I /usr/libexec/hd-desktop/hd-mount-helper
+as root without a password.
+.TP
+.I /run/media/<user>/<UUID>
+The mount points of the drives of the mount menus.
 .TP
 .I ~/.config/hypr/hyprtoolkit.conf
 The colours and the font of the dialogs of Hyprland.

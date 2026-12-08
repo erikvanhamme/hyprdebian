@@ -40,6 +40,7 @@ step.
 | `update-installer-vm.py` | `make all`, the local repository on the installer system, and `hd-installer` from it. |
 | `test-snapshot.py save\|rollback\|list <name>` | Snapshots of the pool inside the test system, from the installer system; slower than `zvol-snapshot.py`. |
 | `type-test-password.py` | Types the password and Enter on the console, as for hyprlock. |
+| `usb-test.py attach vfat\|exfat\|ext4`, `detach`, `status` | Attaches a 64 MiB image with one partition labelled `HDTEST` to the running vm as a USB stick (`/dev/sdX`, `TRAN=usb`; QEMU never gives `HOTPLUG=1`); `detach` pulls it, as without an unmount. ext4 has `/suid-id`, a setuid-root copy of `id`, to show that a mount ignores setuid. |
 | `dep-weights.py`, `missing-recommends.py` | On `test`: what each dependency costs; the recommends that are not installed. |
 
 `ssh-test` options, before the command:

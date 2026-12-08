@@ -1,118 +1,153 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/usr/bin/python3 -I
+"""Mounts and unmounts the drives of the mount menus of the HyprDebian desktop, as root.
 
-ACTION="${1:-}"
-TARGET_ENTRY="${2:-}"
-CALLING_USER="${3:-${SUDO_USER:-$USER}}"
+The package hd-desktop installs this as /usr/libexec/hd-desktop/hd-mount-helper. hd-mount and
+hd-unmount run it with sudo, which /etc/sudoers.d/hd-desktop lets the users in the group sudo do
+without a password:
 
-STATE_FILE="/tmp/hd-mount_state_${CALLING_USER}"
-COUNTER_FILE="/tmp/hd-mount_counter_${CALLING_USER}"
+    hd-mount-helper mount DEVICE           mount a drive that is plugged in
+    hd-mount-helper unmount MOUNT_POINT    unmount a drive that it mounted
 
-if [[ -z "$ACTION" || -z "$TARGET_ENTRY" ]]; then
-    echo "Usage: $0 <mount|unmount> <target> [username]" >&2
-    exit 1
-fi
+The user is always SUDO_USER, never an argument. mount takes only a partition or a whole disk under
+/dev that lsblk shows with HOTPLUG=1 or on a disk with TRAN=usb, not mounted, not in /etc/fstab, with
+vfat, exfat or ext4 and a UUID that no other block device has, and mounts it on /run/media/<user>/<UUID> with nosuid,nodev;
+vfat and exfat belong to the user, with umask=077, ext4 keeps its own owners. unmount takes only a
+mount point directly under /run/media/<user>/ that findmnt shows with a block device as its source,
+and removes it after the unmount.
 
-# Drops the entry of the given target from the state file.
-remove_state_entry() {
-    local tmp_state
-    tmp_state=$(mktemp)
-    awk -F'|' -v target="$1" '$1 != target' "$STATE_FILE" > "$tmp_state"
-    mv "$tmp_state" "$STATE_FILE"
-    chmod 644 "$STATE_FILE"
-}
+It keeps no state: the mount point follows from the device, and what it mounted is what findmnt
+shows under /run/media/<user>/. /run/media is root:root 0755 and /run/media/<user> root:<primary
+group of the user> 0750, so the user cannot swap a directory of the path for a link and other users
+cannot read the drives. Each run unmounts the drives that were pulled without an unmount, whose
+device is gone but whose mount the kernel keeps, and removes the empty mount points. The checks are in /usr/lib/hd-desktop/hd_mount.py, which hd-mount shares.
+"""
 
-if [[ "$ACTION" == "mount" ]]; then
-    IS_FSTAB=0
-    MOUNT_POINT=""
+import argparse
+import os
+import pwd
+import stat
+import sys
 
-    if findmnt --fstab --source "$TARGET_ENTRY" >/dev/null 2>&1 || \
-       findmnt --fstab --verify --tab-file /etc/fstab | grep -q "$TARGET_ENTRY"; then
-        IS_FSTAB=1
-        MOUNT_POINT=$(findmnt --fstab --source "$TARGET_ENTRY" -no TARGET 2>/dev/null || true)
-    fi
+LIB_DIR = "/usr/lib/hd-desktop"
+sys.dont_write_bytecode = True
+sys.path.insert(0, LIB_DIR)
+import hd_mount  # noqa: E402
 
-    if [[ $IS_FSTAB -eq 1 ]]; then
-        if mount "$TARGET_ENTRY"; then
-            echo "${TARGET_ENTRY}|${MOUNT_POINT}|1" >> "$STATE_FILE"
-            echo "Successfully mounted fstab entry $TARGET_ENTRY"
-            exit 0
-        else
-            echo "Failed to mount fstab entry $TARGET_ENTRY" >&2
-            exit 1
-        fi
-    else
-        COUNTER=1
-        if [[ -f "$COUNTER_FILE" ]]; then
-            COUNTER=$(cat "$COUNTER_FILE")
-        fi
+# sudo already resets PATH; the commands come from the system directories only.
+PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 
-        MOUNT_POINT="/mnt/${CALLING_USER}/${COUNTER}"
 
-        mkdir -p "$MOUNT_POINT"
-        chown "${CALLING_USER}:" "/mnt/${CALLING_USER}" "$MOUNT_POINT"
+class Stop(Exception):
+    """An error that ends the helper, with the message to print."""
 
-        # Filesystems without Unix owners are owned by whoever mounts them, which is root here.
-        # Hand them to the calling user, so the user can write to them.
-        MOUNT_OPTS=()
-        FSTYPE=$(blkid -o value -s TYPE "$TARGET_ENTRY" 2>/dev/null || true)
-        case "$FSTYPE" in
-            vfat|exfat|ntfs|ntfs3)
-                MOUNT_OPTS=(-o "uid=$(id -u "$CALLING_USER"),gid=$(id -g "$CALLING_USER")")
-                ;;
-        esac
 
-        if mount "${MOUNT_OPTS[@]}" "$TARGET_ENTRY" "$MOUNT_POINT"; then
-            echo $((COUNTER + 1)) > "$COUNTER_FILE"
-            echo "${TARGET_ENTRY}|${MOUNT_POINT}|0" >> "$STATE_FILE"
-            echo "Successfully mounted $TARGET_ENTRY on $MOUNT_POINT"
-            exit 0
-        else
-            echo "Failed to mount $TARGET_ENTRY on $MOUNT_POINT" >&2
-            exit 1
-        fi
-    fi
+def output(args):
+    """The output of a command, or raises Stop when it fails."""
+    result = hd_mount.run(args)
+    if result.returncode != 0:
+        raise Stop(f"{args[0]} failed: {result.stderr.strip()}")
+    return result.stdout
 
-elif [[ "$ACTION" == "unmount" ]]; then
-    if [[ ! -f "$STATE_FILE" ]]; then
-        echo "No state file found." >&2
-        exit 1
-    fi
 
-    # Retrieve match from state file (exact string match on first column)
-    MATCH=$(awk -F'|' -v target="$TARGET_ENTRY" '$1 == target {print $0; exit}' "$STATE_FILE")
+def fstab():
+    """The entries of /etc/fstab. findmnt --fstab fails when it finds none, and prints nothing."""
+    return hd_mount.fstab(hd_mount.run(hd_mount.FINDMNT_FSTAB).stdout)
 
-    if [[ -z "$MATCH" ]]; then
-        MOUNT_POINT="$TARGET_ENTRY"
-        IS_FSTAB=1
-    else
-        IFS='|' read -r DEV MP IS_FSTAB <<< "$MATCH"
-        MOUNT_POINT="$MP"
-    fi
 
-    # The entry was unmounted elsewhere, e.g. by pulling the drive. Drop it, or it stays forever.
-    if [[ -n "$MATCH" && -n "$MOUNT_POINT" ]] && ! findmnt --mountpoint "$MOUNT_POINT" >/dev/null 2>&1; then
-        if [[ "$IS_FSTAB" -eq 0 && -d "$MOUNT_POINT" ]]; then
-            rmdir "$MOUNT_POINT" 2>/dev/null || true
-        fi
+def ensure_dir(path, uid, gid, mode):
+    """Makes the directory path when it is missing, and gives it the owner and mode. Its parent
+    belongs to root, so nobody else can have put a link or a file there; it is opened without
+    following a link all the same."""
+    try:
+        os.mkdir(path, mode)
+    except FileExistsError:
+        pass
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        raise Stop(f"{path} is not a directory: {error.strerror}")
+    try:
+        os.fchown(fd, uid, gid)
+        os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
 
-        remove_state_entry "$TARGET_ENTRY"
 
-        echo "$TARGET_ENTRY was no longer mounted, removed it from the list"
-        exit 0
-    fi
+def remove_stale(user):
+    """Unmounts the drives under /run/media/<user>/ that were pulled without an unmount, and
+    removes the empty mount points on which nothing is mounted. The kernel keeps the mount of a
+    pulled drive and systemd leaves it, so it is unmounted here, lazily, as its device is gone.
+    rmdir leaves a directory that is not empty."""
+    directory = hd_mount.user_dir(user)
+    for point in hd_mount.pulled(user, hd_mount.mounts(output(hd_mount.FINDMNT))):
+        hd_mount.run(["umount", "--lazy", "--", point])
+    targets = hd_mount.mounted_targets(hd_mount.mounts(output(hd_mount.FINDMNT)))
+    for name in os.listdir(directory):
+        path = os.path.join(directory, name)
+        if path in targets or not stat.S_ISDIR(os.lstat(path).st_mode):
+            continue
+        try:
+            os.rmdir(path)
+        except OSError:
+            pass
 
-    if umount "$TARGET_ENTRY" || umount "$MOUNT_POINT"; then
-        if [[ "$IS_FSTAB" -eq 0 && -d "$MOUNT_POINT" ]]; then
-            rmdir "$MOUNT_POINT" 2>/dev/null || true
-        fi
 
-        remove_state_entry "$TARGET_ENTRY"
+def mount(argument, user, account):
+    devices = hd_mount.devices(output(hd_mount.LSBLK))
+    device = hd_mount.find_device(argument, devices, fstab())
+    point = hd_mount.mount_point(user, device)
+    try:
+        os.mkdir(point, 0o700)
+    except FileExistsError:
+        raise Stop(f"{point} is in use")
+    result = hd_mount.run(hd_mount.mount_command(device, user, account.pw_uid, account.pw_gid))
+    if result.returncode != 0:
+        os.rmdir(point)
+        raise Stop(f"cannot mount {device['path']}: {result.stderr.strip()}")
+    print(f"Mounted {device['path']} on {point}")
 
-        echo "Successfully unmounted $TARGET_ENTRY"
-        exit 0
-    else
-        echo "Failed to unmount $TARGET_ENTRY" >&2
-        exit 1
-    fi
-fi
+
+def unmount(argument, user):
+    point = hd_mount.check_unmount(argument, user, hd_mount.mounts(output(hd_mount.FINDMNT)))
+    result = hd_mount.run(["umount", "--", point])
+    if result.returncode != 0:
+        raise Stop(f"cannot unmount {point}: {result.stderr.strip()}")
+    os.rmdir(point)
+    print(f"Unmounted {point}")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="hd-mount-helper",
+        description="Mount and unmount the drives of the mount menus, for the user who runs it "
+                    "with sudo.")
+    actions = parser.add_subparsers(dest="action", required=True)
+    mount_parser = actions.add_parser("mount", help="mount a drive that is plugged in")
+    mount_parser.add_argument("device", help="the device under /dev")
+    unmount_parser = actions.add_parser("unmount", help="unmount a drive that this mounted")
+    unmount_parser.add_argument("mount_point", help="the mount point under /run/media/<user>/")
+    args = parser.parse_args()
+
+    os.environ["PATH"] = PATH
+    try:
+        if os.geteuid() != 0:
+            raise Stop("hd-mount-helper must run as root, with sudo")
+        user = os.environ.get("SUDO_USER", "")
+        try:
+            account = pwd.getpwnam(user)
+        except KeyError:
+            raise Stop("hd-mount-helper must run with sudo, which sets SUDO_USER")
+        ensure_dir(hd_mount.MEDIA, 0, 0, 0o755)
+        ensure_dir(hd_mount.user_dir(user), 0, account.pw_gid, 0o750)
+        remove_stale(user)
+        if args.action == "mount":
+            mount(args.device, user, account)
+        else:
+            unmount(args.mount_point, user)
+    except (Stop, hd_mount.Refused) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,48 +1,82 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/usr/bin/python3
+"""The mount menu of the HyprDebian desktop: chooses a drive or an /etc/fstab entry with hd-menu,
+mounts it and shows the outcome in a notification.
 
-CURRENT_USER="$USER"
+The package hd-desktop installs this as /usr/bin/hd-mount; SUPER + M runs it.
 
-# Fetch unmounted physical block devices (excluding swap, optical drives, active mounts)
-UNMOUNTED_DEVS=$(sudo lsblk -J -b -o NAME,PATH,FSTYPE,LABEL,UUID,MOUNTPOINTS,TYPE | jq -r '
-    .blockdevices[]? | 
-    recurse(.children[]?) | 
-    select(.type == "part" or .type == "disk") | 
-    select(.fstype != null and .fstype != "" and .fstype != "swap") | 
-    select((.mountpoints | map(select(. != null)) | length) == 0) | 
-    "\(.path)\t[\(.fstype)] \(.label // "No-Label") (\(.uuid // "No-UUID"))"
-' 2>/dev/null || true)
+It offers the drives that /usr/libexec/hd-desktop/hd-mount-helper accepts, read with lsblk as the
+user: partitions and whole disks that are plugged in or attached by USB, with vfat, exfat or ext4, not mounted and not
+in /etc/fstab. The helper mounts the one chosen, run with sudo, on /run/media/<user>/<UUID>. It also
+offers the entries of /etc/fstab with the option user or users that are not mounted, and mounts
+those with mount(8) itself, without sudo.
+"""
 
-# Fetch unmounted targets defined in /etc/fstab
-UNMOUNTED_FSTAB=$(findmnt --fstab --real --noheadings -o SOURCE,TARGET | while read -r src tgt; do
-    if ! findmnt --mountpoint "$tgt" >/dev/null 2>&1; then
-        echo -e "${src}\t[fstab] -> ${tgt}"
-    fi
-done || true)
+import json
+import subprocess
+import sys
 
-# Combine and deduplicate menu choices
-COMBINED_LIST=$(echo -e "${UNMOUNTED_DEVS}\n${UNMOUNTED_FSTAB}" | sed '/^$/d' | sort -u)
+LIB_DIR = "/usr/lib/hd-desktop"
+sys.dont_write_bytecode = True
+sys.path.insert(0, LIB_DIR)
+import hd_mount  # noqa: E402
 
-if [[ -z "$COMBINED_LIST" ]]; then
-    notify-send -a "Mount Menu" -u low "Mount Menu" "No unmounted block devices or fstab targets found."
-    exit 0
-fi
+HELPER = "/usr/libexec/hd-desktop/hd-mount-helper"
+APP = "Mount Menu"
 
-# Present options in hd-menu: each line is the device path/source string, a
-# tab and its description. The label shows both; the value, which hd-menu
-# prints, is the device.
-MENU=$(jq -Rn --arg banner "Select device to mount" \
-    '{banner: $banner, options: [inputs | select(. != "") | split("\t") | {label: "\(.[0])  \(.[1])", value: .[0]}]}' <<< "$COMBINED_LIST")
-TARGET_DEV=$(echo "$MENU" | hd-menu)
 
-if [[ -z "$TARGET_DEV" ]]; then
-    exit 0
-fi
+def notify(urgency, icon, summary, body):
+    subprocess.run(["notify-send", "-a", APP, "-u", urgency, "-i", icon, summary, body])
 
-# Execute mount helper with elevated privileges, and dispatch the outcome via mako.
-# The result is tested in the if, so set -e does not end the script before a failure is shown.
-if RESULT=$(sudo /usr/libexec/hd-desktop/hd-mount-helper mount "$TARGET_DEV" "$CURRENT_USER" 2>&1); then
-    notify-send -a "Mount Menu" -u normal -i drive-harddisk "Mount Successful" "$RESULT"
-else
-    notify-send -a "Mount Menu" -u critical -i dialog-error "Mount Failed" "$RESULT"
-fi
+
+def size(device):
+    """The size of a device for the menu, such as 15.6G."""
+    value = float(device.get("size") or 0)
+    for unit in ("B", "K", "M", "G", "T"):
+        if value < 1024 or unit == "T":
+            return f"{value:.0f}{unit}" if unit == "B" else f"{value:.1f}{unit}"
+        value /= 1024
+    return ""
+
+
+def options():
+    """The options of the menu: the drives that the helper accepts and the /etc/fstab entries with
+    user or users that are not mounted."""
+    devices = hd_mount.devices(hd_mount.run(hd_mount.LSBLK).stdout)
+    entries = hd_mount.fstab(hd_mount.run(hd_mount.FINDMNT_FSTAB).stdout)
+    all_mounts = hd_mount.mounts(hd_mount.run(hd_mount.FINDMNT).stdout)
+    result = []
+    for device in hd_mount.accepted(devices, entries):
+        label = device.get("label") or "no label"
+        result.append({"label": f"{device['path']}  [{device['fstype']}] {label} ({size(device)})",
+                       "value": f"drive:{device['path']}"})
+    for entry in hd_mount.user_entries(entries, all_mounts, mounted=False):
+        result.append({"label": f"{entry['target']}  [fstab] {entry.get('source', '')}",
+                       "value": f"fstab:{entry['target']}"})
+    return result
+
+
+def main():
+    choices = options()
+    if not choices:
+        notify("low", "drive-harddisk", APP, "No drives or fstab entries to mount.")
+        return
+    menu = json.dumps({"banner": "Select device to mount", "options": choices})
+    choice = subprocess.run(["hd-menu"], input=menu, capture_output=True, text=True).stdout.strip()
+    kind, _, target = choice.partition(":")
+    if kind == "drive":
+        command = ["sudo", "-n", HELPER, "mount", target]
+    elif kind == "fstab":
+        command = ["mount", target]
+    else:
+        return
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode == 0:
+        notify("normal", "drive-harddisk", "Mount Successful",
+               result.stdout.strip() or f"Mounted {target}")
+    else:
+        notify("critical", "dialog-error", "Mount Failed",
+               result.stderr.strip() or f"{target} was not mounted")
+
+
+if __name__ == "__main__":
+    main()

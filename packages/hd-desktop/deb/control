@@ -47,8 +47,13 @@ Description: HyprDebian desktop
  qt6ct, and the
  commands that the key bindings run: the reboot and power off questions, the
  monitor mode menu, the mount menus and the volume keys. The users in the
- group sudo mount and unmount drives from the mount menus without a
- password. A notification in the desktop session says when a reboot is
+ group sudo mount and unmount drives that are plugged in from the mount
+ menus without a password, through a helper that takes only a hotplug or
+ USB drive with vfat, exfat or ext4 and mounts it on /run/media/<user>/<UUID>
+ with nosuid,nodev; mount and umount themselves still ask for one. The
+ menus also mount and unmount the entries of /etc/fstab with the option
+ user or users, without sudo; network volumes are best fstab entries with
+ x-systemd.automount. A notification in the desktop session says when a reboot is
  needed, as after a new kernel.
  .
  It holds the parts of the desktop:

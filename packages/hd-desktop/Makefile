@@ -28,8 +28,13 @@
 #                                             changes or make clean removes
 #                                             them
 #                 /usr/libexec/hd-desktop/hd-mount-helper
-#                                             mounts and unmounts for the
-#                                             mount menus, run with sudo
+#                                             mounts a drive that is
+#                                             plugged in on
+#                                             /run/media/<user>/<UUID>
+#                                             with nosuid,nodev, and
+#                                             unmounts what it mounted,
+#                                             for the mount menus, run
+#                                             with sudo
 #                 /usr/libexec/hd-desktop/hd-reboot-notify
 #                                             shows that a reboot is
 #                                             needed, run by
@@ -54,6 +59,11 @@
 #                                             of the theme on the monitor,
 #                                             shared by hd-theme and
 #                                             hd-launcher-cache
+#                 /usr/lib/hd-desktop/hd_mount.py
+#                                             lib/hd_mount.py, the checks
+#                                             of the mount menus, shared
+#                                             by hd-mount, hd-unmount and
+#                                             hd-mount-helper
 #                 /usr/sbin/hd-desktop-render writes /etc/greetd/config.toml
 #                 /usr/sbin/hd-plymouth-render
 #                                             renders the boot splash in the
@@ -114,8 +124,10 @@
 #                                             the settings.ini of GTK 3
 #                                             and GTK 4, the
 #                                             sudoers rule of the mount
-#                                             menus and the apt hook that
-#                                             runs hd-launcher-cache
+#                                             menus, which allows only
+#                                             hd-mount-helper without a
+#                                             password, and the apt hook
+#                                             that runs hd-launcher-cache
 #                 /etc/skel/.icons
 #                 /etc/skel/Pictures/Screenshots
 #                                             empty directories for new
@@ -173,6 +185,9 @@
 #   make deb-path
 #               print the path of the package that make deb builds,
 #               relative to this directory, for the Makefile in the root
+#   make test   run the unittest tests in tests/, which need Python only:
+#               they give the checks of the mount menus in lib/hd_mount.py
+#               made-up output of lsblk and findmnt
 #   make clean  remove build/, also the compiled hd-menu and hd-message and
 #               the downloaded zips of the fonts, and menu/build/ and
 #               message/build/ of make all in menu/ and message/
@@ -268,7 +283,7 @@ PROGRAM_SOURCES := common/build.sh common/program.mk $(wildcard common/src/*) \
 
 include ../../buildenv/buildenv.mk
 
-.PHONY: deb deb-path clean
+.PHONY: deb deb-path test clean
 
 deb: $(DEB)
 
@@ -311,7 +326,7 @@ $(ZIP) $(SCP_ZIP): | $(BUILD)
 
 # The package is built from a staged root in build/deb. dpkg-deb makes all
 # files owned by root.
-$(DEB): $(VERSION_FILE) $(PROGRAMS) $(ZIP) $(SCP_ZIP) $(COMMANDS) hd-mount-helper hd-reboot-notify hd-plymouth-handoff hd-shutdown lib/hd_display.py $(SBIN_COMMANDS) $(TEMPLATES) \
+$(DEB): $(VERSION_FILE) $(PROGRAMS) $(ZIP) $(SCP_ZIP) $(COMMANDS) hd-mount-helper hd-reboot-notify hd-plymouth-handoff hd-shutdown lib/hd_display.py lib/hd_mount.py $(SBIN_COMMANDS) $(TEMPLATES) \
 		$(THEME_TEMPLATES) $(THEMES) screensaver.txt $(WALLPAPERS) $(PLYMOUTH_THEME) $(PLYMOUTH_TEMPLATES) \
 		plymouth/plymouthd.conf plymouth/initramfs/hd-plymouth $(ETC) $(USR) deb/control \
 		deb/copyright deb/triggers deb/preinst deb/postinst deb/postrm $(MANPAGES) | $(BUILD)
@@ -325,7 +340,7 @@ $(DEB): $(VERSION_FILE) $(PROGRAMS) $(ZIP) $(SCP_ZIP) $(COMMANDS) hd-mount-helpe
 	install -m 0755 $(COMMANDS) $(STAGE)/usr/bin/
 	install -s -m 0755 $(PROGRAMS)/hd-menu $(PROGRAMS)/hd-message $(STAGE)/usr/bin/
 	install -m 0755 hd-mount-helper hd-reboot-notify hd-plymouth-handoff hd-shutdown $(STAGE)$(LIBEXEC_DIR)/
-	install -m 0644 lib/hd_display.py $(STAGE)$(LIB_DIR)/
+	install -m 0644 lib/hd_display.py lib/hd_mount.py $(STAGE)$(LIB_DIR)/
 	install -m 0755 $(SBIN_COMMANDS) $(STAGE)/usr/sbin/
 	install -m 0644 $(TEMPLATES) $(STAGE)$(TEMPLATE_DIR)/
 	install -m 0644 $(THEME_TEMPLATES) $(STAGE)$(THEME_TEMPLATE_DIR)/
@@ -369,6 +384,10 @@ $(DEB): $(VERSION_FILE) $(PROGRAMS) $(ZIP) $(SCP_ZIP) $(COMMANDS) hd-mount-helpe
 	install -m 0644 deb/triggers $(STAGE)/DEBIAN/
 	install -m 0755 deb/preinst deb/postinst deb/postrm $(STAGE)/DEBIAN/
 	dpkg-deb --root-owner-group --build $(STAGE) $@
+
+# The tests write no bytecode, so they leave nothing behind in tests/.
+test:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s tests -p 'test_*.py'
 
 clean:
 	rm -rf $(BUILD)
