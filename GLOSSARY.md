@@ -99,3 +99,13 @@ _Avoid_: Update (which in apt only refreshes the package lists)
 **Reboot**:
 The command that restarts a managed system, whether or not it needs it, once no upgrade, backup or restore runs on it. A restart of the system after the time of the job, whoever asked for it, counts as that reboot.
 _Avoid_: Restart (for the command)
+
+### Backups
+
+**Backup folder**:
+The folder `<dir>/<vm>` that holds the backup of one VM, which `hd-restore-vm` reads from wherever it is, also from another system over NFS. Its content is never trusted: anyone who can write it may have changed it.
+_Avoid_: Backup dir, backup directory
+
+**Backup user**:
+The user who gets the files of a VM backup, named by the key `owner` of its entry in `hd-backup`; not the owner of the systems.
+_Avoid_: Owner (for this user), backup owner

@@ -25,27 +25,25 @@ Neither
 nor any folder on the way to it, nor
 .IR dir / vm ,
 may be a symlink: give the real path.
+.I owner
+is the backup user, who gets the files of the backup.
 An existing
 .IR dir / vm
-must belong to
-.I owner
-or to root.
+must belong to the backup user or to root.
 .PP
-.I owner
-can change everything in
+The backup user can change everything in
 .IR dir / vm ,
 also while a run works there, so
 .B hd\-backup\-vm
 works through an open file descriptor of that folder and never follows a
 symlink in it.
-Every file of a run is written to a new temporary file, given to
-.I owner
-with mode 0644, and renamed into place at the end, the sequence file last.
+Every file of a run is written to a new temporary file, given to the backup
+user with mode 0644, and renamed into place at the end, the sequence file
+last.
 A symlink at the name of a file of the run fails the backup; a regular file
 there, like a stream of a run that was killed, is replaced.
-The folder and the files of the run are given to
-.IR owner ;
-the files of earlier runs keep their owner.
+The folder and the files of the run are given to the backup user; the files
+of earlier runs keep their owner.
 A sequence file that cannot be read is an error.
 .PP
 A run:

@@ -14,7 +14,7 @@ import unittest
 from unittest import mock
 
 from helpers import CliTestCase, PACKAGE, RUN_TOOL, snapshot, write_file, write_stub
-from test_vm import FakeSystem, work
+from test_vm import RESTORE_XML, FakeSystem, work
 
 # A program that says it runs, and hangs.
 HANG = '#!/bin/sh\ntouch "$FAKE_STATE/hanging"\nexec sleep 60\n'
@@ -137,8 +137,10 @@ class TestBackupVms(VmWorkLockTests, unittest.TestCase):
 class TestRestoreVm(VmWorkLockTests, unittest.TestCase):
     def setUp(self):
         super().setUp()
+        self.system.set_xml(RESTORE_XML.format(nvram=self.system.nvram))
         self.assertEqual(self.system.backup()[0], 0)
-        self.set_command('hd-restore-vm', os.path.join(self.system.backups, 'git'))
+        self.set_command('hd-restore-vm', os.path.join(self.system.backups, 'git'),
+                         NVRAM_DIR=os.path.join(self.root, 'libvirt-nvram'))
 
     def hang(self):
         self.hang_call('zfs', 'receive')

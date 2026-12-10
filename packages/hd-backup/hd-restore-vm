@@ -6,14 +6,23 @@ The package hd-backup installs this as /usr/sbin/hd-restore-vm. Run it as root.
     hd-restore-vm <backup_dir> [<new_name>]
 
 <backup_dir> is the backup folder of a VM, <dir>/<vm> of hd-backup-vm; its name is the name of the
-VM. The streams of every disk in the XML of the backup are received in order into a ZFS dataset,
+VM. The streams of every disk in the XML of the backup are received in order into a new ZFS volume,
 the one of the original VM or another one, asked for each disk. The VM is then defined in libvirt,
 under <new_name> when given, with its NVRAM. It asks whether the network interfaces get new MAC
 addresses.
 
-<backup_dir> belongs to the owner of the backup, who can change it at any time, so it is opened
-without following a symlink anywhere in its path, and the XML, the NVRAM and the streams are opened
-through the fd of that folder, never through a symlink.
+The backup user, or malware that runs as that user, can change <backup_dir> at any time, and it may
+come from another system, over NFS for a migration. So nothing in it is trusted, and who owns it is
+never looked at:
+- The folder is opened without following a symlink anywhere in its path, and the XML, the NVRAM,
+  the sequence file and the streams are opened through its fd, never through a symlink.
+- Only the streams of finished backups, below the number in <vm>.sequence, are received, without
+  gaps, and only volumes.
+- The XML must name the VM of the folder and pass an allowlist that keeps out everything that runs
+  a program or touches a host file or device; passthrough devices are removed, media ejected.
+- The NVRAM goes to the folder of libvirt under the name of the restored VM.
+- Nothing that exists is overwritten: no dataset, no VM and no NVRAM file.
+All of it is checked before anything is changed. See ADR 0004.
 """
 
 import argparse
@@ -34,14 +43,85 @@ from hyprdebian import work
 ZVOL_PREFIX = "/dev/zvol/"
 # The stream files: <dataset with underscores>.<sequence of 4 digits>.zst.
 STREAM = re.compile(r"^(?P<name>.+)\.(?P<seq>[0-9]{4})\.zst$")
+# The snapshot a backup ended at, in the sequence file.
+SNAPSHOT = re.compile(r"^backup-[0-9]{8}_[0-9]{6}$")
+# A ZFS volume: a pool and at least one dataset below it.
+DATASET = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]*(/[A-Za-z0-9_.:-]+)+$")
 # A folder on the way to the backup folder, and the backup folder itself, are never a symlink.
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 # A file of the backup folder. O_NONBLOCK keeps a FIFO from blocking the open.
 READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+# The NVRAM of the restored VM is a new file.
+NVRAM_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+# The sequence file holds two short fields; the XML of a VM is a few KiB.
+SEQUENCE_MAX = 4096
+XML_MAX = 1024 * 1024
+
+# Where the NVRAM of the restored VM goes, whatever the XML of the backup says.
+NVRAM_DIR = "/var/lib/libvirt/qemu/nvram"
+EMULATOR = "/usr/bin/qemu-system-x86_64"
+FIRMWARE_DIR = "/usr/share/OVMF/"
+
+# The allowlist of the XML. The elements of <domain>; <metadata> is not looked into.
+DOMAIN_ELEMENTS = {
+    "name", "uuid", "genid", "title", "description", "metadata", "maxMemory", "memory",
+    "currentMemory", "memtune", "memoryBacking", "vcpu", "vcpus", "iothreads", "iothreadids",
+    "defaultiothread", "cputune", "numatune", "resource", "cpu", "sysinfo", "os", "features",
+    "clock", "on_poweroff", "on_reboot", "on_crash", "on_lockfailure", "pm", "perf", "devices",
+    "keywrap",
+}
+# The elements of <os>: no <kernel>, <initrd>, <dtb>, <acpi> or <shim>, which are host files.
+OS_ELEMENTS = {"type", "loader", "nvram", "boot", "bootmenu", "smbios", "bios", "firmware"}
+# The devices; <hostdev> and <redirdev> are removed, anything else is refused.
+DEVICE_ELEMENTS = {
+    "emulator", "disk", "controller", "interface", "input", "graphics", "video", "sound", "audio",
+    "watchdog", "memballoon", "rng", "serial", "parallel", "console", "channel", "tpm", "hub",
+    "panic", "iommu", "vsock", "redirfilter",
+}
+REMOVED_DEVICES = {"hostdev", "redirdev"}
+CHARDEVS = {"serial", "parallel", "console", "channel"}
+# The types of the devices that have one. They keep out host devices, files, programs and
+# connections.
+DEVICE_TYPES = {
+    "interface": {"network", "bridge"},
+    "serial": {"pty", "unix", "spicevmc", "qemu-vdagent"},
+    "parallel": {"pty", "unix", "spicevmc", "qemu-vdagent"},
+    "console": {"pty", "unix", "spicevmc", "qemu-vdagent"},
+    "channel": {"pty", "unix", "spicevmc", "qemu-vdagent"},
+    "graphics": {"vnc", "spice"},
+    "input": {"mouse", "tablet", "keyboard"},
+    "audio": {"none", "spice"},
+}
+# Elements that are refused wherever they are.
+NEVER = {"seclabel"}
+# The only places, below <domain>, where an attribute (or the text, None) may hold a path. Each of
+# them is checked on its own.
+PATHS = {
+    (("os", "loader"), None),
+    (("os", "nvram"), None),
+    (("os", "nvram"), "template"),
+    (("devices", "emulator"), None),
+    (("devices", "disk", "source"), "dev"),
+    (("devices", "rng", "backend"), None),
+    (("resource", "partition"), None),
+}
+RNG_MODELS = {"random", "builtin"}
+RNG_DEVICES = {"", "/dev/random", "/dev/urandom"}
 
 
 class RestoreError(Exception):
     pass
+
+
+class Refused(Exception):
+    """The XML does not pass the allowlist; the message names what."""
+
+
+def shown(text):
+    """Text from the backup folder, as it may be printed: control characters are escaped, so a
+    name in the folder cannot send escape sequences to the terminal."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii")
+                   for c in text)
 
 
 def is_symlink(error, name, dir_fd):
@@ -110,31 +190,229 @@ def open_file(folder, name, path):
     return fd
 
 
-def parse_xml(fd):
-    """Parses the XML of a VM from the file open at fd, and closes it. The namespaces in it, like
-    the one of qemu:commandline, are registered, so the XML that is written keeps their
-    prefixes."""
+def read_limited(fd, limit, path):
+    """Reads the file open at fd, and closes it. A file larger than limit is an error."""
     with os.fdopen(fd, "rb") as f:
-        data = f.read()
+        data = f.read(limit + 1)
 
+    if len(data) > limit:
+        raise RestoreError(f"{path} is larger than {limit} bytes.")
+
+    return data
+
+
+def parse_sequence(data, path):
+    """Returns the next sequence number in the sequence file of hd-backup-vm, which also holds the
+    snapshot the last backup ended at; older sequence files only hold the number."""
+    try:
+        fields = data.decode("ascii").split()
+    except UnicodeDecodeError:
+        fields = []
+
+    if (not 1 <= len(fields) <= 2 or not fields[0].isdigit()
+            or (len(fields) == 2 and not SNAPSHOT.match(fields[1]))):
+        raise RestoreError(f"{path} cannot be read: it holds no sequence number and "
+                           "backup-YYYYMMDD_HHMMSS snapshot.")
+
+    return int(fields[0])
+
+
+def parse_xml(data):
+    """Parses the XML of a VM. The prefixes of the namespaces in it, which only <metadata> may use,
+    are kept for the XML that is defined."""
     for _, (prefix, uri) in ET.iterparse(io.BytesIO(data), events=("start-ns",)):
-        ET.register_namespace(prefix, uri)
+        try:
+            ET.register_namespace(prefix, uri)
+        except ValueError:
+            pass
 
     return ET.ElementTree(ET.fromstring(data))
 
 
-def zvol_sources(root):
-    """Returns the source elements of the disks of a VM that are ZFS volumes. CD-ROM and floppy
-    drives hold no VM data; a disk without a device attribute is a disk."""
+def is_vm_name(name):
+    return name not in ("", ".", "..") and "/" not in name and name.isprintable()
+
+
+def is_dataset(name):
+    """Returns whether name is a ZFS dataset below a pool, without . or .. in it."""
+    return bool(DATASET.match(name)) and not any(part in (".", "..") for part in name.split("/"))
+
+
+def in_firmware_dir(path):
+    return path == os.path.normpath(path) and path.startswith(FIRMWARE_DIR)
+
+
+def xpath(chain):
+    return "/" + "/".join(chain)
+
+
+def check_os(os_elem):
+    for child in os_elem:
+        if child.tag not in OS_ELEMENTS:
+            raise Refused(f"{xpath(['domain', 'os', child.tag])} is not allowed")
+
+    for loader in os_elem.findall("loader"):
+        path = (loader.text or "").strip()
+        if path and not in_firmware_dir(path):
+            raise Refused(f"/domain/os/loader {path} is not in {FIRMWARE_DIR}")
+
+    for nvram in os_elem.findall("nvram"):
+        template = nvram.get("template")
+        if template is not None and not in_firmware_dir(template):
+            raise Refused(f"the template {template} of /domain/os/nvram is not in {FIRMWARE_DIR}")
+
+
+def check_disk(disk):
+    """Checks a disk. Returns its <source> when it is a ZFS volume, None for a CD-ROM or floppy
+    drive, whose media is ejected."""
+    device = disk.get("device", "disk")
+    target = disk.find("target")
+    target_dev = target.get("dev", "") if target is not None else ""
+
+    if device in ("cdrom", "floppy"):
+        media = ""
+        for child in list(disk):
+            if child.tag == "source":
+                media = child.get("file") or child.get("dev") or child.get("name") or ""
+            if child.tag in ("source", "backingStore"):
+                disk.remove(child)
+        if media:
+            print(f"Ejecting {shown(media)} from the {device} drive {shown(target_dev)}.")
+        disk.set("type", "file")
+        return None
+
+    if device != "disk":
+        raise Refused(f"/domain/devices/disk with device {device!r} is not allowed")
+
+    sources = disk.findall("source")
+    dev = sources[0].get("dev", "") if len(sources) == 1 else ""
+    if (disk.get("type") != "block" or not dev.startswith(ZVOL_PREFIX)
+            or not is_dataset(dev[len(ZVOL_PREFIX):])):
+        raise Refused(f"the disk {target_dev or dev} in /domain/devices is not a ZFS volume")
+
+    return sources[0]
+
+
+def check_device(device):
+    """Checks a device other than a disk."""
+    tag = device.tag
+    where = xpath(["domain", "devices", tag])
+
+    if tag in DEVICE_TYPES and device.get("type") not in DEVICE_TYPES[tag]:
+        raise Refused(f"{where} of type {device.get('type')!r} is not allowed")
+
+    if tag == "emulator" and (device.text or "").strip() != EMULATOR:
+        raise Refused(f"{where} {(device.text or '').strip()} is not {EMULATOR}")
+
+    if tag == "interface":
+        for child in ("script", "downscript"):
+            if device.find(child) is not None:
+                raise Refused(f"{where}/{child} is not allowed")
+
+    if tag in CHARDEVS and device.get("type") == "pty":
+        # The pty of a running VM; libvirt gives the restored VM one of its own.
+        device.attrib.pop("tty", None)
+        for source in device.findall("source"):
+            source.attrib.pop("path", None)
+
+    if tag in CHARDEVS and device.get("type") == "unix":
+        for source in device.findall("source"):
+            if "path" in source.attrib:
+                raise Refused(f"{where} of type 'unix' with a path is not allowed")
+
+    if tag == "rng":
+        backend = device.find("backend")
+        model = backend.get("model") if backend is not None else None
+        if model not in RNG_MODELS:
+            raise Refused(f"{where} with backend {model!r} is not allowed")
+        if model == "random" and (backend.text or "").strip() not in RNG_DEVICES:
+            raise Refused(f"{where} with backend {(backend.text or '').strip()} is not allowed")
+
+    if tag == "tpm":
+        backend = device.find("backend")
+        backend_type = backend.get("type") if backend is not None else None
+        if backend_type != "emulator":
+            raise Refused(f"{where} with backend {backend_type!r} is not allowed")
+
+
+def check_devices(devices):
+    """Checks the devices and removes the passthrough devices. Returns the <source> elements of the
+    disks that are ZFS volumes."""
     sources = []
 
-    for disk in root.findall("./devices/disk"):
-        if disk.get("type") != "block" or disk.get("device", "disk") != "disk":
+    for device in list(devices):
+        tag = device.tag
+        if tag in REMOVED_DEVICES:
+            devices.remove(device)
+            text = " ".join(ET.tostring(device, encoding="unicode").split())
+            print(f"Removing the passthrough device {shown(text)}; add it again with virsh edit.")
             continue
 
-        source = disk.find("source")
-        if source is not None and source.get("dev", "").startswith(ZVOL_PREFIX):
-            sources.append(source)
+        if tag not in DEVICE_ELEMENTS:
+            raise Refused(f"{xpath(['domain', 'devices', tag])} is not allowed")
+
+        if tag == "disk":
+            source = check_disk(device)
+            if source is not None:
+                sources.append(source)
+        else:
+            check_device(device)
+
+    return sources
+
+
+def check_tree(root):
+    """Walks the whole XML but <metadata>: no namespaces, no element of NEVER, and no path but
+    those of PATHS, which are checked on their own."""
+    stack = [(root, ("domain",))]
+
+    while stack:
+        elem, chain = stack.pop()
+        if chain == ("domain", "metadata"):
+            continue
+
+        if elem.tag.startswith("{") or elem.tag in NEVER:
+            raise Refused(f"{xpath(chain)} is not allowed")
+
+        for attr, value in elem.attrib.items():
+            if attr.startswith("{"):
+                raise Refused(f"the attribute {attr} of {xpath(chain)} is not allowed")
+            if value.strip().startswith("/") and (chain[1:], attr) not in PATHS:
+                raise Refused(f"the attribute {attr} of {xpath(chain)} holds the path "
+                              f"{value.strip()}")
+
+        text = (elem.text or "").strip()
+        if text.startswith("/") and (chain[1:], None) not in PATHS:
+            raise Refused(f"{xpath(chain)} holds the path {text}")
+
+        for child in elem:
+            stack.append((child, chain + (child.tag,)))
+
+
+def check_xml(root, name):
+    """Checks the XML of the backup against the allowlist, removes the passthrough devices and ejects
+    the media. Returns the <source> elements of the disks that are ZFS volumes."""
+    if root.tag != "domain":
+        raise Refused(f"the root element is {root.tag}, not domain")
+    if root.get("type") != "kvm":
+        raise Refused(f"/domain has type {root.get('type')!r}, not 'kvm'")
+
+    names = root.findall("name")
+    found = (names[0].text or "").strip() if len(names) == 1 else ""
+    if found != name:
+        raise Refused(f"/domain/name is {found!r}, not {name!r}, the name of the backup folder")
+
+    for child in root:
+        if child.tag not in DOMAIN_ELEMENTS:
+            raise Refused(f"{xpath(['domain', child.tag])} is not allowed")
+
+    os_elem = root.find("os")
+    if os_elem is not None:
+        check_os(os_elem)
+
+    devices = root.find("devices")
+    sources = check_devices(devices) if devices is not None else []
+    check_tree(root)
 
     return sources
 
@@ -143,17 +421,42 @@ def clean_name(dataset):
     return dataset.replace("/", "_")
 
 
-def find_streams(folder):
-    """Returns the names of the stream files in the backup folder open at fd folder, per cleaned
-    dataset name, in sequence order."""
-    streams = {}
+def plan_streams(folder, backup_dir, name, datasets, next_seq):
+    """Returns the stream files to receive per dataset, in order: those below next_seq, without a
+    gap, up to the one of the last finished backup. Other stream files are skipped."""
+    found = {}
 
-    for entry in os.listdir(folder):
+    for entry in sorted(os.listdir(folder)):
         match = STREAM.match(entry)
-        if match:
-            streams.setdefault(match.group("name"), []).append((int(match.group("seq")), entry))
+        if not match:
+            continue
 
-    return {name: [entry for _, entry in sorted(files)] for name, files in streams.items()}
+        seq = int(match.group("seq"))
+        if seq >= next_seq:
+            print(f"Skipping {shown(entry)}: no finished backup wrote it, the next sequence number "
+                  f"is {next_seq:04d}.")
+            continue
+
+        found.setdefault(match.group("name"), {})[seq] = entry
+
+    wanted = {clean_name(dataset) for dataset in datasets}
+    for stream_name in sorted(set(found) - wanted):
+        print(f"Skipping the streams of {shown(stream_name)}: it is not a disk of {name}.")
+
+    plan = {}
+    for dataset in datasets:
+        files = found.get(clean_name(dataset))
+        if not files:
+            raise RestoreError(f"No stream files found for {dataset} in {backup_dir}")
+
+        missing = [seq for seq in range(min(files), next_seq) if seq not in files]
+        if missing:
+            raise RestoreError(f"the streams of {dataset} in {backup_dir} have a gap: "
+                               f"{clean_name(dataset)}.{missing[0]:04d}.zst is missing.")
+
+        plan[dataset] = [files[seq] for seq in range(min(files), next_seq)]
+
+    return plan
 
 
 def ask(prompt, default=""):
@@ -162,18 +465,46 @@ def ask(prompt, default=""):
     return answer or default
 
 
-def receive_stream(folder, name, path, dataset):
-    """Receives the zstd compressed stream name of the backup folder into a dataset. zstd reads it
-    from the fd that was opened, not from its path."""
+def output(*args):
+    return subprocess.run(args, check=True, text=True, stdout=subprocess.PIPE).stdout
+
+
+def check_nothing_exists(targets, name, uuid, nvram_target):
+    """Nothing the restore makes may exist yet: no dataset, no VM of the name or UUID, no NVRAM
+    file."""
+    datasets = set(output("zfs", "list", "-H", "-o", "name", "-t", "filesystem,volume").split())
+    for target in targets:
+        if target in datasets:
+            raise RestoreError(f"the dataset {target} exists; destroy it first with "
+                               f"zfs destroy -r {target}, or restore into another one.")
+
+    if name in output("virsh", "list", "--all", "--name").split():
+        raise RestoreError(f"a VM {name} is defined; undefine it first with "
+                           f"virsh undefine --nvram {name}, or restore under another name.")
+
+    if uuid and uuid.lower() in output("virsh", "list", "--all", "--uuid").lower().split():
+        raise RestoreError(f"a VM with the UUID {uuid} of the backup is defined; restore under "
+                           "another name.")
+
+    if nvram_target and os.path.lexists(nvram_target):
+        raise RestoreError(f"{nvram_target} exists; remove it first, or restore under another "
+                           "name.")
+
+
+def receive_stream(folder, name, path, dataset, first):
+    """Receives the zstd compressed stream name of the backup folder into a dataset, never mounted.
+    The first stream is received without -F, so it never overwrites a dataset. zstd reads it from
+    the fd that was opened, not from its path."""
     fd = open_file(folder, name, path)
     if fd is None:
         raise RestoreError(f"{path} is gone.")
 
+    receive_args = ["zfs", "receive", "-u"] + ([] if first else ["-F"]) + [dataset]
     try:
         zstd = subprocess.Popen(["zstd", "-q", "-dc"], stdin=fd, stdout=subprocess.PIPE)
     finally:
         os.close(fd)
-    receive = subprocess.Popen(["zfs", "receive", "-F", dataset], stdin=zstd.stdout)
+    receive = subprocess.Popen(receive_args, stdin=zstd.stdout)
     # Only zfs receive reads the stream, so zstd stops when zfs receive fails.
     zstd.stdout.close()
     receive_status = receive.wait()
@@ -183,19 +514,40 @@ def receive_stream(folder, name, path, dataset):
         raise RestoreError(f"receiving {path} into {dataset} failed.")
 
 
+def check_volume(dataset, path):
+    """A stream must make a volume: a filesystem could have a mountpoint anywhere. Anything else
+    is destroyed again."""
+    kind = output("zfs", "get", "-H", "-o", "value", "type", dataset).strip()
+    if kind == "volume":
+        return
+
+    destroyed = subprocess.run(["zfs", "destroy", "-r", dataset]).returncode == 0
+    if destroyed:
+        raise RestoreError(f"{path} is a stream of a {shown(kind)}, not of a volume; {dataset} was "
+                           "destroyed again.")
+    raise RestoreError(f"{path} is a stream of a {shown(kind)}, not of a volume, and destroying "
+                       f"{dataset} failed: destroy it with zfs destroy -r {dataset}.")
+
+
 def rename_vm(root, new_name):
-    """Gives the VM a new name. The UUID is removed, so libvirt generates a new one, and the NVRAM
-    gets its own file, otherwise the restore would overwrite the one of the original VM and both
-    would share it."""
+    """Gives the VM a new name. The UUID is removed, so libvirt generates a new one."""
     root.find("name").text = new_name
 
     uuid = root.find("uuid")
     if uuid is not None:
         root.remove(uuid)
 
-    nvram = root.find("./os/nvram")
-    if nvram is not None and nvram.text and nvram.text.strip():
-        nvram.text = os.path.join(os.path.dirname(nvram.text.strip()), f"{new_name}_VARS.fd")
+
+def set_nvram(nvram, path):
+    """Points the NVRAM of the VM at path. Only the template, which is checked, and the formats
+    stay; the NVRAM is a file."""
+    keep = {key: value for key, value in nvram.attrib.items()
+            if key in ("template", "templateFormat", "format")}
+    tail = nvram.tail
+    nvram.clear()
+    nvram.attrib.update(keep)
+    nvram.text = path
+    nvram.tail = tail
 
 
 def remove_macs(root):
@@ -205,25 +557,46 @@ def remove_macs(root):
             interface.remove(mac)
 
 
+def write_nvram(vars_file, path):
+    """Copies the NVRAM of the backup to a new file, which may not exist."""
+    os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+    try:
+        fd = os.open(path, NVRAM_FLAGS, 0o600)
+    except FileExistsError:
+        raise RestoreError(f"{path} exists; remove it first, or restore under another name.")
+
+    with open(fd, "wb") as dst:
+        shutil.copyfileobj(vars_file, dst)
+
+
 def restore(backup_dir, new_name):
-    """Opens the backup folder, its XML and its NVRAM, before anything is changed, and restores
-    the VM from them."""
+    """Opens the backup folder, reads its XML, its sequence file and opens its NVRAM, before
+    anything is changed, and restores the VM from them."""
     backup_dir = os.path.abspath(backup_dir)
-    old_name = os.path.basename(backup_dir)
-    xml_src = os.path.join(backup_dir, f"{old_name}.xml")
-    vars_src = os.path.join(backup_dir, f"{old_name}_VARS.fd")
+    name = os.path.basename(backup_dir)
+    if not is_vm_name(name):
+        raise RestoreError(f"{backup_dir} is not the backup folder of a VM.")
 
     folder = open_dir_path(backup_dir)
     try:
-        xml_fd = open_file(folder, f"{old_name}.xml", xml_src)
+        xml_src = os.path.join(backup_dir, f"{name}.xml")
+        xml_fd = open_file(folder, f"{name}.xml", xml_src)
         if xml_fd is None:
             raise RestoreError(f"XML config file not found at {xml_src}")
-        tree = parse_xml(xml_fd)
+        tree = parse_xml(read_limited(xml_fd, XML_MAX, xml_src))
 
-        vars_fd = open_file(folder, f"{old_name}_VARS.fd", vars_src)
+        seq_src = os.path.join(backup_dir, f"{name}.sequence")
+        seq_fd = open_file(folder, f"{name}.sequence", seq_src)
+        if seq_fd is None:
+            raise RestoreError(f"{seq_src} does not exist, so it is not known which backups "
+                               "finished.")
+        next_seq = parse_sequence(read_limited(seq_fd, SEQUENCE_MAX, seq_src), seq_src)
+
+        vars_src = os.path.join(backup_dir, f"{name}_VARS.fd")
+        vars_fd = open_file(folder, f"{name}_VARS.fd", vars_src)
         vars_file = os.fdopen(vars_fd, "rb") if vars_fd is not None else None
         try:
-            restore_from(folder, backup_dir, tree, vars_file, new_name)
+            restore_from(folder, backup_dir, tree, next_seq, vars_file, new_name)
         finally:
             if vars_file is not None:
                 vars_file.close()
@@ -231,9 +604,9 @@ def restore(backup_dir, new_name):
         os.close(folder)
 
 
-def restore_from(folder, backup_dir, tree, vars_file, new_name):
-    """Restores the VM from the backup folder backup_dir, open at fd folder, with its XML tree and
-    its NVRAM vars_file, None when it has none."""
+def restore_from(folder, backup_dir, tree, next_seq, vars_file, new_name):
+    """Restores the VM from the backup folder backup_dir, open at fd folder, with its XML tree, the
+    next sequence number of its sequence file and its NVRAM vars_file, None when it has none."""
     old_name = os.path.basename(backup_dir)
     new_name = new_name or old_name
     xml_src = os.path.join(backup_dir, f"{old_name}.xml")
@@ -243,33 +616,46 @@ def restore_from(folder, backup_dir, tree, vars_file, new_name):
     print(f" Target VM Name:      {new_name}")
     print("==========================================")
 
-    # 1. The datasets to restore are the disks in the XML of the last finished backup.
+    # 1. The XML of the backup, against the allowlist. The datasets to restore are its disks.
     root = tree.getroot()
-    sources = zvol_sources(root)
+    try:
+        sources = check_xml(root, old_name)
+    except Refused as error:
+        raise RestoreError(f"{xml_src} is refused: {shown(str(error))}.")
     if not sources:
         raise RestoreError(f"No ZFS volumes found in {xml_src}")
 
     datasets = [source.get("dev")[len(ZVOL_PREFIX):] for source in sources]
-    streams = find_streams(folder)
+    if len(set(datasets)) != len(datasets):
+        raise RestoreError(f"{xml_src} is refused: a ZFS volume is more than one disk.")
 
-    for dataset in datasets:
-        if clean_name(dataset) not in streams:
-            raise RestoreError(f"No stream files found for {dataset} in {backup_dir}")
+    # 2. The streams of the finished backups.
+    plan = plan_streams(folder, backup_dir, old_name, datasets, next_seq)
 
-    # Streams of disks that were removed from the VM are left alone.
-    for name in sorted(set(streams) - {clean_name(dataset) for dataset in datasets}):
-        print(f"Skipping {name}: it is not a disk of {old_name} in {xml_src}.")
+    # 3. The NVRAM goes to the folder of libvirt under the name of the restored VM, whatever the
+    # XML says.
+    nvram = root.find("./os/nvram")
+    nvram_target = ""
+    if nvram is not None:
+        nvram_target = os.path.join(NVRAM_DIR, f"{new_name}_VARS.fd")
+    elif vars_file is not None:
+        print(f"Skipping {old_name}_VARS.fd: the VM in {xml_src} has no NVRAM.")
 
-    # 2. The dataset to restore each disk into.
+    # 4. The dataset to restore each disk into.
     print("")
     print("--- ZVOL Path Remapping ---")
     print("Configure destination ZFS dataset paths for each ZVOL.")
 
     targets = {}
     for dataset in datasets:
-        targets[dataset] = ask(f"Target dataset for [{dataset}] (Default: {dataset}): ", dataset)
+        target = ask(f"Target dataset for [{dataset}] (Default: {dataset}): ", dataset)
+        if not is_dataset(target):
+            raise RestoreError(f"{shown(target)} is not the name of a ZFS volume.")
+        if target in targets.values():
+            raise RestoreError(f"{target} is the target of more than one disk.")
+        targets[dataset] = target
 
-    # 3. New MAC addresses keep a copy from clashing on the network with the original VM, but the
+    # 5. New MAC addresses keep a copy from clashing on the network with the original VM, but the
     # guest then sees new network cards. The choice is left to the user; the default keeps them.
     new_macs = False
     if root.findall("./devices/interface/mac"):
@@ -278,7 +664,13 @@ def restore_from(folder, backup_dir, tree, vars_file, new_name):
         answer = ask("Give the network interfaces new MAC addresses? [y/N]: ")
         new_macs = answer.lower().startswith("y")
 
-    # 4. The streams of each disk, in order.
+    # 6. Nothing is overwritten.
+    uuid = ""
+    if new_name == old_name and root.find("uuid") is not None:
+        uuid = (root.find("uuid").text or "").strip()
+    check_nothing_exists(targets.values(), new_name, uuid, nvram_target)
+
+    # 7. The streams of each disk, in order, the first one without -F. Only volumes.
     print("")
     print("--- Replaying Snapshot Streams ---")
 
@@ -286,15 +678,17 @@ def restore_from(folder, backup_dir, tree, vars_file, new_name):
         target = targets[dataset]
         print(f"Restoring to target dataset: {target}")
 
-        for stream in streams[clean_name(dataset)]:
+        for index, stream in enumerate(plan[dataset]):
             seq = STREAM.match(stream).group("seq")
             path = os.path.join(backup_dir, stream)
             print(f"  -> Applying stream chunk #{seq} ({path})...", flush=True)
-            receive_stream(folder, stream, path, target)
+            receive_stream(folder, stream, path, target, index == 0)
+            if index == 0:
+                check_volume(target, path)
 
         print(f"Successfully restored {target}")
 
-    # 5. The XML of the restored VM.
+    # 8. The XML of the restored VM.
     if new_name != old_name:
         rename_vm(root, new_name)
 
@@ -308,16 +702,14 @@ def restore_from(folder, backup_dir, tree, vars_file, new_name):
             print(f"Remapping XML device path: {old_dev} -> {new_dev}")
             source.set("dev", new_dev)
 
-    # 6. The NVRAM of a VM that boots with UEFI.
-    nvram = root.find("./os/nvram")
-    nvram_target = nvram.text.strip() if nvram is not None and nvram.text else ""
-    if vars_file is not None and nvram_target:
-        print(f"Restoring UEFI NVRAM VARS file to {nvram_target}...")
-        os.makedirs(os.path.dirname(nvram_target), exist_ok=True)
-        with open(nvram_target, "wb") as dst:
-            shutil.copyfileobj(vars_file, dst)
+    # 9. The NVRAM of a VM that boots with UEFI.
+    if nvram is not None:
+        set_nvram(nvram, nvram_target)
+        if vars_file is not None:
+            print(f"Restoring UEFI NVRAM VARS file to {nvram_target}...")
+            write_nvram(vars_file, nvram_target)
 
-    # 7. The VM in libvirt.
+    # 10. The VM in libvirt.
     print("Registering VM definition with libvirt...")
     fd, xml_tmp = tempfile.mkstemp(prefix="hd-restore-vm-", suffix=".xml")
     try:
@@ -342,6 +734,10 @@ def main(argv=None):
                         help="the name of the restored VM; the default is the name of the backup "
                         "folder")
     args = parser.parse_args(argv)
+
+    if args.new_name is not None and not is_vm_name(args.new_name):
+        print(f"Error: {shown(args.new_name)} is not the name of a VM.", file=sys.stderr)
+        return 1
 
     try:
         with work.hold():

@@ -1,4 +1,4 @@
-.TH HD-RESTORE-VM 8 "October 2026" "hd-backup" "HyprDebian"
+.TH HD-RESTORE-VM 8 "December 2026" "hd-backup" "HyprDebian"
 .SH NAME
 hd-restore-vm \- restore a virtual machine from a backup of hd-backup-vm
 .SH SYNOPSIS
@@ -16,32 +16,184 @@ of
 The name of the folder is the name of the VM in the backup.
 Run it as root.
 .PP
+The backup user, who gets the files of the backup, or a program that runs as
+that user, can change everything in the backup folder, and the folder may come
+from another system, for example over NFS to migrate a VM.
+So
+.B hd\-restore\-vm
+trusts nothing in it and never looks at who owns it: it checks the content.
+Everything below is checked before anything is changed; a check that fails
+stops the restore with a message that names what failed, and leaves the
+system as it was.
+.SS The folder
 Neither
 .I backup_dir
 nor any folder on the way to it may be a symlink: give the real path.
-The XML, the NVRAM and the streams are opened through an open file
-descriptor of the folder, and a symlink at their names is an error; the XML
-and the NVRAM are opened before anything is changed.
+The XML, the NVRAM, the sequence file and the streams are opened through an
+open file descriptor of the folder, and a symlink at their names is an error.
+.SS The streams
+.IB vm .sequence
+must exist and hold a sequence number; a missing or malformed one is an
+error.
+Only the streams numbered below that number, written by backups that
+finished, are received; other stream files are skipped with a message.
+The disks are those in the XML of the backup; streams of disks that were
+removed from the VM are skipped too.
+The streams of each disk must have no gap, up to the one of the last
+backup.
+.SS The XML
+The
+.B <name>
+of the XML must be the name of the backup folder.
+The XML is refused, with the element that is not allowed, unless:
+.IP \(bu 2
+the root is
+.BR "<domain type=\(dqkvm\(dq>" ,
+and no element or attribute has a namespace, like
+.BR qemu:commandline ;
+only
+.B <metadata>
+may hold other namespaces, and is not looked into;
+.IP \(bu 2
+the elements of
+.B <domain>
+are those of the name, the memory, the CPUs and their tuning,
+.BR <resource> ,
+.BR <sysinfo> ,
+.BR <os> ,
+.BR <features> ,
+.BR <clock> ,
+the
+.B on_*
+actions,
+.BR <pm> ,
+.BR <perf> ,
+.B <keywrap>
+and
+.BR <devices> ;
+.IP \(bu 2
+.B <os>
+holds no
+.BR <kernel> ,
+.BR <initrd> ,
+.BR <dtb> ,
+.B <acpi>
+or
+.BR <shim> ,
+and its
+.B <loader>
+and the template of its
+.BR <nvram> ,
+when given, are files in
+.IR /usr/share/OVMF/ ;
+.IP \(bu 2
+.B <emulator>
+is absent or exactly
+.IR /usr/bin/qemu\-system\-x86_64 ;
+.IP \(bu 2
+the disks are ZFS volumes,
+.B type=\(dqblock\(dq
+on
+.IR /dev/zvol/ dataset,
+and CD-ROM and floppy drives, whose media is ejected with a message;
+.IP \(bu 2
+interfaces are of type
+.B network
+or
+.BR bridge ,
+without
+.B <script>
+or
+.BR <downscript> ;
+.IP \(bu 2
+serial, parallel, console and channel devices are of type
+.BR pty ,
+.B unix
+without a path,
+.B spicevmc
+or
+.BR qemu\-vdagent ;
+.IP \(bu 2
+graphics are
+.B vnc
+or
+.BR spice ,
+input devices a mouse, tablet or keyboard, audio
+.B none
+or
+.BR spice ,
+a random number generator reads
+.I /dev/random
+or
+.IR /dev/urandom ,
+or is
+.BR builtin ,
+and a TPM is emulated;
+.IP \(bu 2
+the other devices are controllers, video, sound, a watchdog, a memory
+balloon, hubs, panic, IOMMU and vsock devices and USB redirection filters:
+no
+.BR <filesystem> ,
+.BR <smartcard> ,
+.B <shmem>
+or any other;
+.IP \(bu 2
+there is no
+.B <seclabel>
+anywhere, and no attribute or text holds a path, but for those named above
+and the cgroup partition of
+.BR <resource> .
 .PP
-It restores the disks in the XML of the last finished backup; streams of
-disks that were removed from the VM are left alone.
-For each disk, it asks for the ZFS dataset to restore into; the default is
-the dataset of the original VM.
-Each stream of the disk is received in order with
-.BR "zfs receive \-F" ,
-which overwrites a dataset that already exists.
+.B <hostdev>
+and
+.B <redirdev>
+are not refused but removed with a message: a passthrough device of another
+system means nothing after a migration.
+Add it again with
+.BR "virsh edit" .
+The pty of a serial port or console is left out, so libvirt gives the VM a
+new one.
+There is no option to define the XML as it is.
+.SS Nothing is overwritten
+For each disk,
+.B hd\-restore\-vm
+asks for the ZFS dataset to restore into; the default is the dataset of the
+original VM.
+No such dataset may exist, no VM of the target name or, for a restore under
+the same name, of the UUID of the backup may be defined in libvirt, and its
+NVRAM file may not exist.
+To restore a VM in place, remove it first:
+.PP
+.RS
+.nf
+virsh undefine \-\-nvram <vm>
+zfs destroy \-r <dataset>
+.fi
+.RE
 .PP
 It asks whether the network interfaces get new MAC addresses, so a copy does
 not clash with the original VM on the network; the default keeps them.
+.SS The restore
+The first stream of each disk, the full one, is received with
+.BR "zfs receive \-u" ,
+without
+.BR \-F ;
+the following ones with
+.BR "zfs receive \-u \-F" .
+After the first stream of a disk, the dataset must be a volume: anything
+else, like a filesystem with a mountpoint, is destroyed again and the
+restore stops before the next disk.
 .PP
-The VM is defined in libvirt with the XML of the backup, with the disks
-pointing at the datasets they were restored into, and the NVRAM of the backup
-copied in place.
+The NVRAM of the backup goes to
+.IR /var/lib/libvirt/qemu/nvram/ new_name _VARS.fd ,
+with the name of the restored VM, whatever path the XML of the backup holds;
+it is created as a new file with mode 0600.
+.PP
+The VM is defined in libvirt with the checked XML, with the disks pointing
+at the datasets they were restored into and that NVRAM path.
 With
 .IR new_name ,
-the VM gets that name, a new UUID, and an NVRAM file of its own,
-.IB new_name _VARS.fd
-next to the one of the original VM.
+the VM gets that name and a new UUID.
 The VM is not started.
 .PP
 It holds the work lock while it runs, so a reboot job waits for it, and stops
@@ -50,6 +202,9 @@ with an error when a reboot job has the lock: the system is about to reboot.
 0 when the VM was restored, 1 on an error, 2 on wrong arguments, 130 when it
 was interrupted.
 .SH FILES
+.TP
+.I /var/lib/libvirt/qemu/nvram/
+The NVRAM of the restored VM.
 .TP
 .I /run/hd\-work.lock
 The work lock, of

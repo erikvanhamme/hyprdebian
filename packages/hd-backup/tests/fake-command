@@ -1,7 +1,9 @@
 #!/usr/bin/python3
 """A fake of virsh, zfs and zstd for the tests, called through symlinks with those names. It logs
 every call to $FAKE_STATE/log and keeps the snapshots in $FAKE_STATE/snapshots. The VM is
-running, unless $FAKE_STATE/domstate holds another state. A file
+running, unless $FAKE_STATE/domstate holds another state. $FAKE_STATE/domains holds the defined
+VMs, a line "<name> <uuid>" each, and $FAKE_STATE/datasets the datasets, to which zfs receive adds
+the one it makes; a stream with "filesystem" in it makes a filesystem, any other a volume. A file
 $FAKE_STATE/fail-<command>-<subcommand> makes that call fail, and a file $FAKE_STATE/hang-<command>-<subcommand> makes it
 hang."""
 
@@ -34,6 +36,19 @@ def snapshots():
         return f.read().split()
 
 
+def lines(name):
+    path = os.path.join(state, name)
+    if not os.path.exists(path):
+        return []
+    with open(path) as f:
+        return f.read().splitlines()
+
+
+def save_lines(name, values):
+    with open(os.path.join(state, name), "w") as f:
+        f.write("".join(value + "\n" for value in values))
+
+
 def save(names):
     with open(snapshots_file, "w") as f:
         f.write("".join(name + "\n" for name in names))
@@ -48,11 +63,23 @@ if command == "virsh":
             sys.stdout.write(f.read())
     elif args[0] == "define":
         shutil.copyfile(args[1], os.path.join(state, "defined.xml"))
+    elif args[0] == "list":
+        column = 1 if "--uuid" in args else 0
+        print("\n".join(line.split()[column] for line in lines("domains")))
 elif command == "zfs":
     if args[0] == "snapshot":
         save(snapshots() + args[1:])
+    elif args[0] == "destroy" and "@" not in args[-1]:
+        save_lines("datasets", [name for name in lines("datasets")
+                                if name != args[-1] and not name.startswith(args[-1] + "/")])
+        save_lines("types", [line for line in lines("types") if line.split()[0] != args[-1]])
     elif args[0] == "destroy":
-        save([name for name in snapshots() if name != args[1]])
+        save([name for name in snapshots() if name != args[-1]])
+    elif args[0] == "list" and "filesystem,volume" in args:
+        print("\n".join(lines("datasets")))
+    elif args[0] == "get":
+        types = dict(line.split() for line in lines("types"))
+        print(types.get(args[-1], ""))
     elif args[0] == "list" and "snapshot" in args:
         dataset = args[-1]
         print("\n".join(name for name in snapshots() if name.startswith(dataset + "@")))
@@ -61,8 +88,16 @@ elif command == "zfs":
     elif args[0] == "send":
         sys.stdout.write(" ".join(args) + "\n")
     elif args[0] == "receive":
-        with open(os.path.join(state, "received-" + args[-1].replace("/", "_")), "a") as f:
-            f.write(sys.stdin.read())
+        dataset = args[-1]
+        if "-F" not in args and dataset in lines("datasets"):
+            sys.exit(1)
+        stream = sys.stdin.read()
+        with open(os.path.join(state, "received-" + dataset.replace("/", "_")), "a") as f:
+            f.write(stream)
+        if dataset not in lines("datasets"):
+            save_lines("datasets", lines("datasets") + [dataset])
+            kind = "filesystem" if "filesystem" in stream else "volume"
+            save_lines("types", lines("types") + [f"{dataset} {kind}"])
 elif command == "zstd":
     if "-dc" in args and not args[-1].startswith("-"):
         with open(args[-1]) as f:

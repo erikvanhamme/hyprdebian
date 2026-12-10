@@ -120,11 +120,11 @@ sudo hd-backup-vm <vm> <dir> <owner>
 
 The streams and the sequence file are on disk before the old snapshots are destroyed. When a run does not finish, also on a signal, the guest is thawed and the snapshots and files of the run are removed again, so the next run continues from the last backup that did finish. Only one backup of a VM runs at a time, with the lock `/run/hd-backup-vm/<vm>.lock` in a folder only root can write; a second one is refused. When the snapshot of the last backup is gone, the backup cannot be continued: move the folder away, and the next run starts with full streams again.
 
-`<dir>` must exist, so a backup never lands on the root filesystem when the pool of the backups is not mounted; only `<vm>` in it is created, with mode 0755. Neither `<dir>`, nor a folder on the way to it, nor `<dir>/<vm>` may be a symlink: configure the real path. An existing `<dir>/<vm>` must belong to `<owner>` or to root; a folder of another user is refused.
+`<dir>` must exist, so a backup never lands on the root filesystem when the pool of the backups is not mounted; only `<vm>` in it is created, with mode 0755. Neither `<dir>`, nor a folder on the way to it, nor `<dir>/<vm>` may be a symlink: configure the real path. `<owner>` is the backup user, who gets the files of the backup. An existing `<dir>/<vm>` must belong to the backup user or to root; a folder of another user is refused.
 
-`<owner>` can change everything in `<dir>/<vm>`, also while a run works there, and `hd-backup-vm` runs as root, so it opens the folder once and does everything in it through that open folder, never following a symlink:
-- Every file of the run, the streams, the XML, the NVRAM and the sequence file, is written to a new temporary file, given to `<owner>` with mode 0644 through the file it was written with, and renamed into place at the end, the sequence file last. A symlink at one of those names fails the backup; a regular file there, like a stream of a run that was killed, is replaced.
-- The folder and the files of the run are given to `<owner>`; nothing else is changed. When the `owner` of a VM changes, the files of earlier runs keep their owner.
+The backup user can change everything in `<dir>/<vm>`, also while a run works there, and `hd-backup-vm` runs as root, so it opens the folder once and does everything in it through that open folder, never following a symlink:
+- Every file of the run, the streams, the XML, the NVRAM and the sequence file, is written to a new temporary file, given to the backup user with mode 0644 through the file it was written with, and renamed into place at the end, the sequence file last. A symlink at one of those names fails the backup; a regular file there, like a stream of a run that was killed, is replaced.
+- The folder and the files of the run are given to the backup user; nothing else is changed. When the `owner` of a VM changes, the files of earlier runs keep their owner.
 - A run that does not finish removes only the names it created.
 - A sequence file that cannot be read, or whose snapshot is not a `backup-YYYYMMDD_HHMMSS`, fails the backup with a message.
 
@@ -144,7 +144,7 @@ The backup folder holds:
 | --- | --- |
 | `vm` | The name of the VM in libvirt. |
 | `dir` | The folder that holds the backup folder of the VM; the backup goes to `<dir>/<vm>`. |
-| `owner` | The user who gets the files of the backup. |
+| `owner` | The backup user, who gets the files of the backup. |
 
 ```
 sudo hd-config-update hd-backup '[{"vm": "git", "dir": "/dpool/backups/vm", "owner": "erik"}]'
@@ -162,17 +162,25 @@ journalctl -u hd-backup-vms.service
 sudo hd-restore-vm <backup_dir> [<new_name>]
 ```
 
-`hd-restore-vm` restores the VM from its backup folder `<dir>/<vm>`; the name of the folder is the name of the VM in the backup. As with `hd-backup-vm`, neither the folder nor one on the way to it may be a symlink, and the XML, the NVRAM and the streams are opened through the open folder; a symlink at their names is an error. The XML and the NVRAM are opened before anything is changed. It restores the disks in the XML of the backup and leaves the streams of removed disks alone. It asks:
-- for each disk, the ZFS dataset to restore into; the default is the dataset of the original VM. The streams are received in order with `zfs receive -F`, which overwrites a dataset that already exists;
-- whether the network interfaces get new MAC addresses, so a copy does not clash with the original on the network; the default keeps them.
+`hd-restore-vm` restores the VM from its backup folder `<dir>/<vm>`; the name of the folder is the name of the VM in the backup. The backup user, or malware that runs as that user, can change everything in the folder, and it may come from another system, for example over NFS to migrate a VM. So `hd-restore-vm`, which runs as root, trusts nothing in it and never looks at who owns it; it checks the content instead ([ADR 0004](../adr/0004-restore-trusts-no-backup-content.md)). Everything below is checked before anything is changed; a check that fails stops the restore with a message that names what failed, and leaves the system as it was:
+- **The folder.** As with `hd-backup-vm`, neither the folder nor one on the way to it may be a symlink, and the XML, the NVRAM, the sequence file and the streams are opened through the open folder; a symlink at their names is an error.
+- **The streams.** `<vm>.sequence` must exist and be valid. Only the streams below its number, those of backups that finished, are received; other stream files are skipped with a message, as are the streams of disks that are not in the XML. The streams of each disk must have no gap, up to the one of the last backup.
+- **The name.** The `<name>` of the XML must be the name of the folder.
+- **The XML allowlist.** The XML is refused, naming the element, unless the root is `<domain type="kvm">` without namespaces outside `<metadata>` (no `qemu:commandline`); `<os>` has no `<kernel>`, `<initrd>`, `<dtb>`, `<acpi>` or `<shim>`, and its loader and NVRAM template are in `/usr/share/OVMF/`; `<emulator>` is absent or `/usr/bin/qemu-system-x86_64`; the disks are ZFS volumes (`type="block"`, `/dev/zvol/...`) and CD-ROM and floppy drives, whose media is ejected with a message; interfaces are `network` or `bridge`, without `<script>`; serial, parallel, console and channel devices are `pty`, `unix` without a path, `spicevmc` or `qemu-vdagent`; graphics are `vnc` or `spice`, input a mouse, tablet or keyboard, audio `none` or `spice`, the random number generator `/dev/random`, `/dev/urandom` or `builtin`, and a TPM is emulated; the other devices are controllers, video, sound, watchdog, memory balloon, hubs, panic, IOMMU, vsock and USB redirection filters, so no `<filesystem>`, `<smartcard>` or `<shmem>`; and there is no `<seclabel>` and no other path in an attribute or text. The other elements of `<domain>`, like the CPU, memory, features, clock and `<metadata>`, stay. `man hd-restore-vm` has the full list. There is no option to define the XML as it is.
+- **Passthrough devices.** `<hostdev>` and `<redirdev>` are removed with a message, as a passthrough device of another system means nothing after a migration; add it again with `virsh edit`.
+- **Nothing is overwritten.** It asks, for each disk, the ZFS dataset to restore into; the default is the dataset of the original VM. No such dataset may exist, no VM of the target name, or with the UUID of the backup, may be defined, and its NVRAM file may not exist. To restore in place, remove the VM first with `virsh undefine --nvram <vm>` and `zfs destroy -r <dataset>`.
 
-It then defines the VM in libvirt with the XML of the backup, with the disks pointing at the datasets they were restored into, and copies the NVRAM in place. With `<new_name>`, the VM gets that name, a new UUID, and an NVRAM file of its own next to the one of the original. The VM is not started.
+It also asks whether the network interfaces get new MAC addresses, so a copy does not clash with the original on the network; the default keeps them.
+
+The first stream of each disk is received with `zfs receive -u`, without `-F`, the others with `zfs receive -u -F`. After the first stream of a disk, the dataset must be a volume; anything else, like a filesystem with a `mountpoint`, is destroyed again without ever being mounted, and the restore stops before the next disk.
+
+The NVRAM goes to `/var/lib/libvirt/qemu/nvram/<name>_VARS.fd`, with the name of the restored VM, whatever path the XML of the backup holds, as a new file with mode 0600. The VM is then defined in libvirt with the checked XML, with the disks pointing at the datasets they were restored into. With `<new_name>`, the VM gets that name and a new UUID. The VM is not started.
 
 ## Removing the package
 Removing the package stops the timer and keeps the list of VMs and the backups. Purging it also removes the key `hd-backup` of `/etc/hyprdebian/config.json`. The backups and the snapshot of the last backup of each disk stay.
 
 ## Tests
-The tests are in `packages/hd-backup/tests`. The tests of `hd-backup` cover the scan, the write, the estimate of the tarball sizes when a carrier runs full and every command, on a database in memory or a temporary one, and write and restore backups end to end with `tar`, with stubs in place of the tape drive. In the tests of the drive tools, the commands they run are replaced by mocks; in the tests of the VM tools, `virsh`, `zfs` and `zstd` are replaced by `tests/fake-command`, which logs its calls and keeps the snapshots in a temporary folder, so they run as a normal user, without libvirt or ZFS. The tests of `blockwrite` build it first, in the container of `make deb`, and run it on this computer, writing to a file in `/var/tmp`, as `O_DIRECT` does not work on tmpfs:
+The tests are in `packages/hd-backup/tests`. The tests of `hd-backup` cover the scan, the write, the estimate of the tarball sizes when a carrier runs full and every command, on a database in memory or a temporary one, and write and restore backups end to end with `tar`, with stubs in place of the tape drive. In the tests of the drive tools, the commands they run are replaced by mocks; in the tests of the VM tools, `virsh`, `zfs` and `zstd` are replaced by `tests/fake-command`, which logs its calls and keeps the snapshots, the datasets and the defined VMs in a temporary folder, so they run as a normal user, without libvirt or ZFS. The tests of `blockwrite` build it first, in the container of `make deb`, and run it on this computer, writing to a file in `/var/tmp`, as `O_DIRECT` does not work on tmpfs:
 ```
 cd packages/hd-backup
 make test

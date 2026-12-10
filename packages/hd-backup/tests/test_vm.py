@@ -1,6 +1,6 @@
 # Tests for hd-backup-vm, hd-backup-vms and hd-restore-vm of the package hd-backup. virsh, zfs and
-# zstd are replaced by tests/fake-command, which logs its calls and keeps the snapshots in a
-# temporary folder.
+# zstd are replaced by tests/fake-command, which logs its calls and keeps the snapshots, the
+# datasets and the defined VMs in a temporary folder.
 
 import contextlib
 import getpass
@@ -558,14 +558,158 @@ class TestBackupVms(unittest.TestCase):
         self.assertIn('Cannot read', out.getvalue())
 
 
+# The XML of a VM as a restore accepts it: the original of the backups of TestRestoreVm.
+RESTORE_XML = """<domain type='kvm'>
+  <name>git</name>
+  <uuid>8a1c6d36-0d43-4b8e-9f4e-3f6a3d1d2c11</uuid>
+  <metadata>
+    <libosinfo:libosinfo xmlns:libosinfo='http://libosinfo.org/xmlns/libvirt/domain/1.0'>
+      <libosinfo:os id='http://debian.org/debian/13'/>
+    </libosinfo:libosinfo>
+  </metadata>
+  <memory unit='KiB'>2097152</memory>
+  <resource>
+    <partition>/machine</partition>
+  </resource>
+  <os>
+    <type arch='x86_64' machine='q35'>hvm</type>
+    <loader readonly='yes' type='pflash'>/usr/share/OVMF/OVMF_CODE_4M.fd</loader>
+    <nvram template='/usr/share/OVMF/OVMF_VARS_4M.fd'>{nvram}</nvram>
+  </os>
+  <devices>
+    <emulator>/usr/bin/qemu-system-x86_64</emulator>
+    <disk type='block' device='disk'>
+      <source dev='/dev/zvol/rpool/vm/git'/>
+      <target dev='vda' bus='virtio'/>
+    </disk>
+    <disk type='block'>
+      <source dev='/dev/zvol/dpool/vm/git-data'/>
+      <target dev='vdb' bus='virtio'/>
+    </disk>
+    <disk type='file' device='cdrom'>
+      <source file='/srv/iso/debian.iso'/>
+      <target dev='sda' bus='sata'/>
+    </disk>
+    <interface type='bridge'>
+      <mac address='52:54:00:12:34:56'/>
+      <source bridge='br0'/>
+      <model type='virtio'/>
+    </interface>
+    <serial type='pty'>
+      <source path='/dev/pts/3'/>
+      <target port='0'/>
+    </serial>
+    <console type='pty' tty='/dev/pts/3'>
+      <source path='/dev/pts/3'/>
+      <target type='serial' port='0'/>
+    </console>
+    <channel type='unix'>
+      <source mode='bind'/>
+      <target type='virtio' name='org.qemu.guest_agent.0'/>
+    </channel>
+    <graphics type='spice' autoport='yes'/>
+    <rng model='virtio'>
+      <backend model='random'>/dev/urandom</backend>
+    </rng>
+    <tpm model='tpm-crb'>
+      <backend type='emulator' version='2.0'/>
+    </tpm>
+  </devices>
+</domain>
+"""
+
+QEMU_COMMANDLINE = ("<qemu:commandline xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>"
+                    "<qemu:arg value='-no-hpet'/></qemu:commandline>")
+
+# The XML that a restore refuses: a replacement in RESTORE_XML, and what the error names.
+REFUSED_XML = [
+    ("<domain type='kvm'>", "<domain type='qemu'>", "/domain has type 'qemu', not 'kvm'"),
+    ("</domain>", QEMU_COMMANDLINE + "</domain>",
+     "/domain/{http://libvirt.org/schemas/domain/qemu/1.0}commandline is not allowed"),
+    ("<memory unit='KiB'>", "<memory xmlns:x='urn:x' x:a='1' unit='KiB'>",
+     "the attribute {urn:x}a of /domain/memory is not allowed"),
+    ("</domain>", "<bootloader>/usr/bin/pygrub</bootloader></domain>",
+     "/domain/bootloader is not allowed"),
+    ("</devices>", "</devices><seclabel type='none'/>", "/domain/seclabel is not allowed"),
+    ("/usr/share/OVMF/OVMF_CODE_4M.fd", "/srv/evil.fd",
+     "/domain/os/loader /srv/evil.fd is not in /usr/share/OVMF/"),
+    ("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/../../../etc/shadow",
+     "/domain/os/loader /usr/share/OVMF/../../../etc/shadow is not in /usr/share/OVMF/"),
+    ("template='/usr/share/OVMF/OVMF_VARS_4M.fd'", "template='/etc/shadow'",
+     "the template /etc/shadow of /domain/os/nvram is not in /usr/share/OVMF/"),
+    ("</os>", "<kernel>/boot/vmlinuz</kernel></os>", "/domain/os/kernel is not allowed"),
+    ("</os>", "<initrd>/boot/initrd.img</initrd></os>", "/domain/os/initrd is not allowed"),
+    ("</os>", "<dtb>/boot/x.dtb</dtb></os>", "/domain/os/dtb is not allowed"),
+    ("</os>", "<acpi><table type='slic'>/etc/shadow</table></acpi></os>",
+     "/domain/os/acpi is not allowed"),
+    ("<emulator>/usr/bin/qemu-system-x86_64</emulator>", "<emulator>/srv/evil</emulator>",
+     "/domain/devices/emulator /srv/evil is not /usr/bin/qemu-system-x86_64"),
+    ("</devices>", "<disk type='block' device='disk'><source dev='/dev/nvme0n1'/>"
+     "<target dev='vdc'/></disk></devices>", "the disk vdc in /domain/devices is not a ZFS volume"),
+    ("</devices>", "<disk type='file' device='disk'><source file='/etc/shadow'/>"
+     "<target dev='vdc'/></disk></devices>", "the disk vdc in /domain/devices is not a ZFS volume"),
+    ("</devices>", "<disk type='block' device='disk'><source dev='/dev/zvol/rpool/../sda'/>"
+     "<target dev='vdc'/></disk></devices>", "the disk vdc in /domain/devices is not a ZFS volume"),
+    ("</devices>", "<disk type='block' device='lun'><source dev='/dev/zvol/rpool/vm/x'/>"
+     "<target dev='sdc'/></disk></devices>", "/domain/devices/disk with device 'lun' is not allowed"),
+    ("<source dev='/dev/zvol/rpool/vm/git'/>",
+     "<source dev='/dev/zvol/rpool/vm/git'><seclabel model='dac' relabel='no'/></source>",
+     "/domain/devices/disk/source/seclabel is not allowed"),
+    ("<interface type='bridge'>", "<interface type='ethernet'>",
+     "/domain/devices/interface of type 'ethernet' is not allowed"),
+    ("<source bridge='br0'/>", "<source bridge='br0'/><script path='/srv/evil'/>",
+     "/domain/devices/interface/script is not allowed"),
+    ("<model type='virtio'/>", "<model type='virtio'/><rom file='/etc/shadow'/>",
+     "the attribute file of /domain/devices/interface/rom holds the path /etc/shadow"),
+    ("</devices>", "<filesystem type='mount'>"
+     "<source dir='/'/><target dir='host'/></filesystem></devices>",
+     "/domain/devices/filesystem is not allowed"),
+    ("</devices>", "<smartcard mode='passthrough' type='spicevmc'/></devices>",
+     "/domain/devices/smartcard is not allowed"),
+    ("</devices>", "<shmem name='x'/></devices>", "/domain/devices/shmem is not allowed"),
+    ("</devices>", "<serial type='file'><source path='/etc/cron.d/x'/></serial></devices>",
+     "/domain/devices/serial of type 'file' is not allowed"),
+    ("</devices>", "<parallel type='dev'><source path='/dev/parport0'/></parallel></devices>",
+     "/domain/devices/parallel of type 'dev' is not allowed"),
+    ("<channel type='unix'>", "<channel type='tcp'>",
+     "/domain/devices/channel of type 'tcp' is not allowed"),
+    ("<source mode='bind'/>", "<source mode='bind' path='/etc/cron.d/x'/>",
+     "/domain/devices/channel of type 'unix' with a path is not allowed"),
+    ("<target port='0'/>", "<target port='0'/><log file='/etc/cron.d/x'/>",
+     "the attribute file of /domain/devices/serial/log holds the path /etc/cron.d/x"),
+    ("</devices>", "<input type='evdev'><source dev='/dev/input/event0'/></input></devices>",
+     "/domain/devices/input of type 'evdev' is not allowed"),
+    ("<graphics type='spice' autoport='yes'/>", "<graphics type='sdl' display=':0'/>",
+     "/domain/devices/graphics of type 'sdl' is not allowed"),
+    ("/dev/urandom", "/dev/sda", "/domain/devices/rng with backend /dev/sda is not allowed"),
+    ("<backend type='emulator' version='2.0'/>",
+     "<backend type='passthrough'><device path='/dev/tpm0'/></backend>",
+     "/domain/devices/tpm with backend 'passthrough' is not allowed"),
+    ("<name>git</name>", "<name>web</name>",
+     "/domain/name is 'web', not 'git', the name of the backup folder"),
+]
+
+
 class TestRestoreVm(unittest.TestCase):
     def setUp(self):
         self.system = FakeSystem(self)
+        self.system.set_xml(RESTORE_XML.format(nvram=self.system.nvram))
         self.assertEqual(self.system.backup()[0], 0)
         self.assertEqual(self.system.backup()[0], 0)
-        # A stream of a disk that was removed from the VM.
-        open(os.path.join(self.system.backups, 'git', 'rpool_vm_old.0000.zst'), 'w').close()
         self.backup_dir = os.path.join(self.system.backups, 'git') + '/'
+        # A stream of a disk that was removed from the VM.
+        self.write_file('rpool_vm_old.0000.zst', '')
+        self.nvram_dir = os.path.join(self.system.root, 'libvirt-nvram')
+        patch = mock.patch.object(restore_vm, 'NVRAM_DIR', self.nvram_dir)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def write_file(self, name, content):
+        with open(os.path.join(self.system.backups, 'git', name), 'w') as f:
+            f.write(content)
+
+    def set_backup_xml(self, xml):
+        self.write_file('git.xml', xml)
 
     def restore(self, answers, *args):
         out = io.StringIO()
@@ -578,9 +722,33 @@ class TestRestoreVm(unittest.TestCase):
         with open(os.path.join(self.system.state, 'received-' + dataset.replace('/', '_'))) as f:
             return f.read()
 
+    def receives(self):
+        return [call[1:] for call in self.system.calls() if call[:2] == ['zfs', 'receive']]
+
     def defined(self):
         with open(os.path.join(self.system.state, 'defined.xml')) as f:
             return f.read()
+
+    def set_lines(self, name, lines):
+        with open(os.path.join(self.system.state, name), 'w') as f:
+            f.write(''.join(line + '\n' for line in lines))
+
+    def datasets(self):
+        path = os.path.join(self.system.state, 'datasets')
+        if not os.path.exists(path):
+            return []
+        with open(path) as f:
+            return f.read().split()
+
+    def assert_refused(self, message, answers=('', '', '')):
+        status, out = self.restore(list(answers))
+        self.assertEqual(status, 1, out)
+        self.assertIn(message, out)
+        self.assertNotIn('Traceback', out)
+        self.assertEqual(self.receives(), [])
+        self.assertFalse(os.path.exists(os.path.join(self.system.state, 'defined.xml')))
+        self.assertFalse(os.path.exists(self.nvram_dir) and os.listdir(self.nvram_dir))
+        return out
 
     def test_restore_in_place(self):
         status, out = self.restore(['', '', ''])
@@ -588,54 +756,179 @@ class TestRestoreVm(unittest.TestCase):
         self.assertEqual(self.received('rpool/vm/git'),
                          'send rpool/vm/git@backup-20261017_033000\n'
                          'send -i @backup-20261017_033000 rpool/vm/git@backup-20261017_033001\n')
-        self.assertIn('Skipping rpool_vm_old', out)
+        # The full stream without -F, nothing mounted.
+        self.assertEqual(self.receives(), [
+            ['receive', '-u', 'rpool/vm/git'], ['receive', '-u', '-F', 'rpool/vm/git'],
+            ['receive', '-u', 'dpool/vm/git-data'], ['receive', '-u', '-F', 'dpool/vm/git-data']])
+        self.assertIn('Skipping the streams of rpool_vm_old: it is not a disk of git.', out)
         xml = self.defined()
         self.assertIn('<name>git</name>', xml)
         self.assertIn('<uuid>', xml)
         self.assertIn("52:54:00:12:34:56", xml)
-        self.assertIn('<qemu:commandline>', xml)
-        self.assertIn("/dev/zvol/rpool/vm/git", xml)
+        self.assertIn('/dev/zvol/rpool/vm/git"', xml)
+        self.assertIn('libosinfo:os id="http://debian.org/debian/13"', xml)
+        nvram = os.path.join(self.nvram_dir, 'git_VARS.fd')
+        self.assertIn(f'<nvram template="/usr/share/OVMF/OVMF_VARS_4M.fd">{nvram}</nvram>', xml)
+        with open(nvram) as f:
+            self.assertEqual(f.read(), 'nvram 1')
+        self.assertEqual(stat.S_IMODE(os.stat(nvram).st_mode), 0o600)
+
+    def test_cdrom_is_ejected_and_ptys_are_new(self):
+        status, out = self.restore(['', '', ''])
+        self.assertEqual(status, 0, out)
+        self.assertIn('Ejecting /srv/iso/debian.iso from the cdrom drive sda.', out)
+        xml = self.defined()
+        self.assertNotIn('debian.iso', xml)
+        self.assertIn('<disk type="file" device="cdrom">', xml)
+        self.assertNotIn('/dev/pts', xml)
 
     def test_restore_as_a_copy(self):
-        os.remove(self.system.nvram)
         status, out = self.restore(['rpool/vm/git-copy', 'dpool/vm/git-copy-data', 'y'], 'git-copy')
         self.assertEqual(status, 0, out)
         self.assertIn('backup-20261017_033001', self.received('rpool/vm/git-copy'))
         self.assertIn('backup-20261017_033001', self.received('dpool/vm/git-copy-data'))
         xml = self.defined()
-        new_nvram = os.path.join(os.path.dirname(self.system.nvram), 'git-copy_VARS.fd')
+        new_nvram = os.path.join(self.nvram_dir, 'git-copy_VARS.fd')
         self.assertIn('<name>git-copy</name>', xml)
         self.assertNotIn('<uuid>', xml)
         self.assertNotIn('<mac', xml)
-        self.assertIn(f'<nvram>{new_nvram}</nvram>', xml)
+        self.assertIn(f'>{new_nvram}</nvram>', xml)
         self.assertIn('/dev/zvol/rpool/vm/git-copy"', xml)
         self.assertIn('/dev/zvol/dpool/vm/git-copy-data"', xml)
         self.assertNotIn('/dev/zvol/rpool/vm/git"', xml)
-        self.assertIn('<qemu:arg value="-no-hpet" />', xml)
         with open(new_nvram) as f:
             self.assertEqual(f.read(), 'nvram 1')
-        self.assertFalse(os.path.exists(self.system.nvram))
+        self.assertEqual(os.listdir(self.nvram_dir), ['git-copy_VARS.fd'])
+
+    def test_streams_at_or_beyond_the_sequence_number_are_skipped(self):
+        self.write_file('rpool_vm_git.0002.zst', 'send junk\n')
+        self.write_file('rpool_vm_git.0007.zst', 'send junk\n')
+        status, out = self.restore(['', '', ''])
+        self.assertEqual(status, 0, out)
+        self.assertIn('Skipping rpool_vm_git.0002.zst: no finished backup wrote it, the next '
+                      'sequence number is 0002.', out)
+        self.assertIn('Skipping rpool_vm_git.0007.zst', out)
+        self.assertNotIn('junk', self.received('rpool/vm/git'))
+
+    def test_gap_in_the_streams_is_refused(self):
+        self.assertEqual(self.system.backup()[0], 0)
+        os.remove(os.path.join(self.backup_dir, 'rpool_vm_git.0001.zst'))
+        self.assert_refused('the streams of rpool/vm/git in '
+                            f'{self.system.backups}/git have a gap: rpool_vm_git.0001.zst is missing.')
+
+    def test_missing_last_stream_is_refused(self):
+        os.remove(os.path.join(self.backup_dir, 'dpool_vm_git-data.0001.zst'))
+        self.assert_refused('dpool_vm_git-data.0001.zst is missing.')
+
+    def test_missing_sequence_file_is_refused(self):
+        os.remove(os.path.join(self.backup_dir, 'git.sequence'))
+        self.assert_refused('git.sequence does not exist')
+
+    def test_malformed_sequence_file_is_refused(self):
+        for text in ('x\n', '2 ../../etc\n', '٣\n', '9' * 5000):
+            self.write_file('git.sequence', text)
+            self.assert_refused('git.sequence', [])
+
+    def test_existing_target_dataset_is_refused(self):
+        self.set_lines('datasets', ['dpool/vm/git-data'])
+        self.assert_refused('the dataset dpool/vm/git-data exists')
+
+    def test_defined_vm_of_the_target_name_is_refused(self):
+        self.set_lines('domains', ['git 00000000-0000-0000-0000-000000000000'])
+        self.assert_refused('a VM git is defined')
+
+    def test_defined_vm_with_the_uuid_is_refused(self):
+        self.set_lines('domains', ['web 8a1c6d36-0d43-4b8e-9f4e-3f6a3d1d2c11'])
+        self.assert_refused('a VM with the UUID 8a1c6d36-0d43-4b8e-9f4e-3f6a3d1d2c11 of the backup '
+                            'is defined')
+
+    def test_existing_nvram_file_is_refused(self):
+        os.makedirs(self.nvram_dir)
+        nvram = os.path.join(self.nvram_dir, 'git_VARS.fd')
+        with open(nvram, 'w') as f:
+            f.write('other VM')
+        status, out = self.restore(['', '', ''])
+        self.assertEqual(status, 1, out)
+        self.assertIn(f'{nvram} exists', out)
+        self.assertEqual(self.receives(), [])
+        with open(nvram) as f:
+            self.assertEqual(f.read(), 'other VM')
+
+    def test_nvram_path_of_the_backup_is_ignored(self):
+        elsewhere = os.path.join(self.system.root, 'cron.d', 'evil')
+        self.set_backup_xml(RESTORE_XML.format(nvram=elsewhere))
+        status, out = self.restore(['', '', ''])
+        self.assertEqual(status, 0, out)
+        self.assertFalse(os.path.exists(os.path.dirname(elsewhere)))
+        self.assertNotIn(elsewhere, self.defined())
+        self.assertTrue(os.path.exists(os.path.join(self.nvram_dir, 'git_VARS.fd')))
+
+    def test_stream_that_is_not_a_volume_is_destroyed(self):
+        self.write_file('rpool_vm_git.0000.zst', 'filesystem with mountpoint=/etc/cron.d\n')
+        status, out = self.restore(['', '', ''])
+        self.assertEqual(status, 1, out)
+        self.assertIn('rpool_vm_git.0000.zst is a stream of a filesystem, not of a volume; '
+                      'rpool/vm/git was destroyed again.', out)
+        self.assertEqual(self.receives(), [['receive', '-u', 'rpool/vm/git']])
+        self.assertIn(['zfs', 'destroy', '-r', 'rpool/vm/git'], self.system.calls())
+        self.assertEqual(self.datasets(), [])
+        self.assertFalse(os.path.exists(os.path.join(self.system.state, 'defined.xml')))
+
+    def test_refused_xml(self):
+        for old, new, message in REFUSED_XML:
+            with self.subTest(new=new):
+                xml = RESTORE_XML.format(nvram=self.system.nvram)
+                self.assertIn(old, xml)
+                self.set_backup_xml(xml.replace(old, new, 1))
+                out = self.assert_refused(f'{self.backup_dir}git.xml is refused: {message}.')
+                self.assertNotIn('Removing', out)
+
+    def test_passthrough_devices_are_removed(self):
+        xml = RESTORE_XML.format(nvram=self.system.nvram).replace('</devices>', (
+            "<hostdev mode='subsystem' type='pci' managed='yes'><source>"
+            "<address domain='0x0000' bus='0x03' slot='0x00' function='0x0'/></source></hostdev>"
+            "<redirdev bus='usb' type='spicevmc'/></devices>"))
+        self.set_backup_xml(xml)
+        status, out = self.restore(['', '', ''])
+        self.assertEqual(status, 0, out)
+        self.assertIn('Removing the passthrough device <hostdev mode="subsystem" type="pci"', out)
+        self.assertIn('Removing the passthrough device <redirdev bus="usb" type="spicevmc" />', out)
+        xml = self.defined()
+        self.assertNotIn('hostdev', xml)
+        self.assertNotIn('redirdev', xml)
+
+    def test_names_from_the_folder_are_escaped(self):
+        self.write_file('\x1b[2Jx.0000.zst', '')
+        status, out = self.restore(['', '', ''])
+        self.assertEqual(status, 0, out)
+        self.assertNotIn('\x1b', out)
+        self.assertIn('\\x1b[2Jx', out)
+
+    def test_wrong_names_are_refused(self):
+        for name in ('', '.', '..', 'a/b'):
+            status, out = self.restore([], name)
+            self.assertEqual(status, 1, name)
+            self.assertIn('is not the name of a VM', out)
+        status, out = self.restore(['rpool/../etc'])
+        self.assertEqual(status, 1)
+        self.assertIn('rpool/../etc is not the name of a ZFS volume', out)
+        status, out = self.restore(['rpool/vm/x', 'rpool/vm/x'])
+        self.assertEqual(status, 1)
+        self.assertIn('rpool/vm/x is the target of more than one disk', out)
+        self.assertEqual(self.receives(), [])
 
     def test_missing_streams_are_refused(self):
         os.remove(os.path.join(self.backup_dir, 'dpool_vm_git-data.0000.zst'))
         os.remove(os.path.join(self.backup_dir, 'dpool_vm_git-data.0001.zst'))
-        status, out = self.restore([])
-        self.assertEqual(status, 1)
-        self.assertIn('No stream files found for dpool/vm/git-data', out)
+        self.assert_refused('No stream files found for dpool/vm/git-data', [])
 
     def test_missing_xml_is_refused(self):
         os.remove(os.path.join(self.backup_dir, 'git.xml'))
-        status, out = self.restore([])
-        self.assertEqual(status, 1)
-        self.assertIn('XML config file not found', out)
+        self.assert_refused('XML config file not found', [])
 
-    def assert_refused(self, message):
-        status, out = self.restore(['', '', ''])
-        self.assertEqual(status, 1, out)
-        self.assertIn(message, out)
-        self.assertNotIn('Traceback', out)
-        self.assertFalse(os.path.exists(os.path.join(self.system.state, 'defined.xml')))
-        return out
+    def test_huge_xml_is_refused(self):
+        self.set_backup_xml(' ' * (2 * 1024 * 1024))
+        self.assert_refused('git.xml is larger than', [])
 
     def replace_with_symlink(self, name):
         """Moves a file of the backup out of the folder and puts a symlink to it in its place."""
@@ -652,11 +945,17 @@ class TestRestoreVm(unittest.TestCase):
     def test_symlinked_vars_file_is_refused_before_a_receive(self):
         path = self.replace_with_symlink('git_VARS.fd')
         self.assert_refused(f'{path} is a symlink.')
-        self.assertNotIn('receive', json.dumps(self.system.calls()))
+
+    def test_symlinked_sequence_file_is_refused(self):
+        path = self.replace_with_symlink('git.sequence')
+        self.assert_refused(f'{path} is a symlink.')
 
     def test_symlinked_stream_is_refused(self):
         path = self.replace_with_symlink('rpool_vm_git.0001.zst')
-        self.assert_refused(f'{path} is a symlink.')
+        status, out = self.restore(['', '', ''])
+        self.assertEqual(status, 1, out)
+        self.assertIn(f'{path} is a symlink.', out)
+        self.assertFalse(os.path.exists(os.path.join(self.system.state, 'defined.xml')))
 
     def test_symlinked_backup_dir_is_refused(self):
         link = os.path.join(self.system.root, 'git')
