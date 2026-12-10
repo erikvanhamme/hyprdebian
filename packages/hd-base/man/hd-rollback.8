@@ -13,11 +13,14 @@ took before an upgrade, and writes the EFI system partitions (ESPs) to
 match it.
 It is a command of the initrd, not of the running system: reboot, choose a
 .B (recovery)
-row of the boot menu, of any kernel, and run it in the BusyBox shell that
-the row starts.
+row of the boot menu, of any kernel, give the recovery password when one is
+set, see
+.BR hd-harden (8),
+and run it in the BusyBox shell that the row then opens.
 .IP 1. 4
 It imports the pool without mounting anything and, when the pool is
-encrypted, asks for the passphrase.
+encrypted, asks for the passphrase of the pool, also after the recovery
+password.
 .IP 2. 4
 It mounts the root read-only, and then each of its ESPs, the
 .B What=
@@ -101,6 +104,7 @@ The hook that puts it in every initrd.
 .BR hd-base (7),
 .BR hd-up (1),
 .BR hd-bootloader (7),
+.BR hd-harden (8),
 .BR zfs-rollback (8)
 .SH AUTHOR
 Erik Van Hamme <erik.vanhamme@gmail.com>

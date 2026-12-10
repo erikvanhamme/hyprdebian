@@ -65,7 +65,7 @@ sudo systemctl restart hd-dashboard.service
 | `stale_minutes` | `45` | A system that did not report for this long is offline, which is a note. Systems report every 15 minutes. |
 | `offline_days` | `14` | A system that did not report for this many days is an error, so a laptop that is off for a while does not turn red. |
 | `history_days` | `30` | How long the history and the ended jobs are kept. |
-| `hardening_exceptions` | `{}` | The parts of `hd-harden` that are not judged, per host name, from `ssh`, `sysctl`, `modules`, `zfs` and `ufw`. `{"beast": ["sysctl"]}` gives no warning when the sysctls of beast, such as `ptrace_scope`, are not hardened. |
+| `hardening_exceptions` | `{}` | The parts of `hd-harden` that are not judged, per host name, from `ssh`, `sysctl`, `modules`, `zfs`, `ufw` and `recpwd`. `{"beast": ["sysctl"]}` gives no warning when the sysctls of beast, such as `ptrace_scope`, are not hardened. |
 | `manager_keys` | `[]` | The public keys of the managers, as `hd-manager key` prints them: Ed25519 keys, one per string. A job must be signed by one of them. Without keys every job is refused. |
 
 The service does not start when a setting has the wrong type; the journal says which one.
@@ -108,7 +108,7 @@ The connection is plain HTTP, meant for the local network.
 | `updates` | `upgradable`, the number of packages that can be upgraded, `lists_time`, `last_upgrade` and `reboot_required`. |
 | `snapshot` | `name` and `time` of the newest snapshot of the system. |
 | `timers` | Per timer: `unit`, `service`, `last`, `next` and `result`. |
-| `hardening` | The state of each part that `hd-harden` of hd-base hardens, as `hd-harden --json` prints it: `ssh`, `sysctl`, `modules`, `zfs` and `ufw`, each `on`, `off`, `changed` or, for `ufw` without root, `unknown`, see [hd-harden](hd-base.md#hd-harden); `null` when it cannot be read. The card shows each part: a part that is on by its name in green, one that is off or changed with its state in orange, one that is unknown with its state in grey. A part in `hardening_exceptions` is grey, with `exception`. |
+| `hardening` | The state of each part that `hd-harden` of hd-base hardens, as `hd-harden --json` prints it: `ssh`, `sysctl`, `modules`, `zfs`, `ufw` and `recpwd`, each `on`, `off`, `changed` or, for `ufw` without root, `unknown`, see [hd-harden](hd-base.md#hd-harden); `null` when it cannot be read. The card shows each part: a part that is on by its name in green, one that is off or changed with its state in orange, one that is unknown with its state in grey. A part in `hardening_exceptions` is grey, with `exception`. |
 | `jobs` | Format 2 only, and there always a list: the state of every job the agent has scheduled, and the end of every job in `open` of the last reply that has ended, each with `sequence` and `state`, `scheduled`, `ok`, `failed`, `expired` or `cancelled`, and for an ended job `started` and `ended`, see [Jobs](#jobs). A report whose `jobs` is malformed is refused with 400. |
 
 Times are Unix timestamps. Parts that are missing are left out of the pages. The reports of `hd-report`, of format 1, are still accepted, from the systems that are not switched to `hd-agent` yet; `hd-report` ignores the reply. Raise `FORMAT` in both `hd-dashboard` and `hd-agent` when the layout changes in a way the dashboard must know about, and update the dashboard before the systems.

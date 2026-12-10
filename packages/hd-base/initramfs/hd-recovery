@@ -1,0 +1,102 @@
+#!/bin/sh
+# initramfs-tools script of hd-base, in init-top: the check of the recovery password, which opens
+# the BusyBox shell of the "recovery" rows of the boot menu.
+#
+# The package hd-base installs this as /usr/share/initramfs-tools/scripts/init-top/hd-recovery, and
+# initramfs-tools puts it in every initrd. It does nothing unless the kernel command line has
+# hd.recovery, which the recovery profile of the UKIs of hd-bootloader has; the profiles have
+# panic=0, so a failed boot opens no shell.
+#
+# Without a recovery password in the initrd, it opens the shell without a question. With one, the
+# hash that hd-harden --recpwd writes and the initramfs-tools hook of hd-base copies in, it asks for
+# the password and checks it with the mkpasswd of BusyBox. With the right one it opens the shell;
+# after TRIES wrong ones it says so and reboots, without a shell. Anything that goes wrong in here
+# opens no shell either: the boot goes on as in the normal row.
+#
+# The shell is the one of initramfs-tools: init reads /conf/param.conf after every script, so
+# break=premount stops the boot before the init-premount scripts, as the recovery row did before,
+# and the empty panic= lets panic() open it. Exiting the shell goes on with the boot. It is written
+# for the sh of BusyBox, as the initrd has no Python.
+
+PREREQ="udev keymap console_setup"
+
+prereqs()
+{
+    echo "$PREREQ"
+}
+
+case "$1" in
+    prereqs)
+        prereqs
+        exit 0
+        ;;
+esac
+
+CMDLINE=/proc/cmdline
+PASSWORD_FILE=/etc/hyprdebian/hd-base/recovery-password
+PARAM_CONF=/conf/param.conf
+TRIES=3
+
+# Stops the boot at premount with the shell of initramfs-tools.
+open_shell() {
+    printf 'break=premount\npanic=\n' >> "$PARAM_CONF"
+    exit 0
+}
+
+# Reads a password without showing it, into password.
+read_password() {
+    printf 'Recovery password: '
+    stty -echo 2> /dev/null
+    password=
+    IFS= read -r password
+    result=$?
+    stty echo 2> /dev/null
+    echo
+    return $result
+}
+
+# Whether password hashes to the hash in the file.
+password_is_right() {
+    if [ -z "$password" ] || [ -z "$hash" ]; then
+        return 1
+    fi
+    # printf is a builtin, so the password is on no command line.
+    computed=$(printf '%s\n' "$password" | mkpasswd -P 0 -S "$hash" 2> /dev/null)
+    [ -n "$computed" ] && [ "$computed" = "$hash" ]
+}
+
+recovery=n
+for word in $(cat "$CMDLINE"); do
+    if [ "$word" = hd.recovery ]; then
+        recovery=y
+    fi
+done
+if [ "$recovery" != y ]; then
+    exit 0
+fi
+
+if [ ! -e "$PASSWORD_FILE" ]; then
+    open_shell
+fi
+
+hash=
+read -r hash < "$PASSWORD_FILE"
+
+echo
+echo "The shell of this recovery row needs the recovery password."
+tries=0
+while [ "$tries" -lt "$TRIES" ]; do
+    tries=$((tries + 1))
+    if read_password && password_is_right; then
+        password=
+        open_shell
+    fi
+    password=
+    echo "Wrong recovery password."
+done
+
+echo "$TRIES wrong recovery passwords. Rebooting."
+sleep 3
+reboot -f
+# A reboot that fails leaves the boot to go on, without a shell.
+exit 1

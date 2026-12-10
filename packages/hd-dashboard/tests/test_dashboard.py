@@ -593,6 +593,11 @@ class TestConfig(unittest.TestCase):
                 with self.assertRaises(dash.ConfigError):
                     dash.parse_config(config, DEFAULTS)
 
+    def test_recovery_password_can_be_an_exception(self):
+        config = {"hd-dashboard": {"hardening_exceptions": {"beast": ["recpwd", "sysctl"]}}}
+        self.assertEqual(dash.parse_config(config, DEFAULTS)["hardening_exceptions"],
+                         {"beast": ["recpwd", "sysctl"]})
+
     def test_manager_keys(self):
         config = {"hd-dashboard": {"manager_keys": [MANAGER_KEY, OTHER_KEY]}}
         self.assertEqual(dash.parse_config(config, DEFAULTS)["manager_keys"], [MANAGER_KEY, OTHER_KEY])

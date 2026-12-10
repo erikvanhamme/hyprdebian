@@ -1,5 +1,6 @@
 #!/usr/bin/python3
-"""Hardens the system: the SSH server, the kernel, the home directories and the firewall.
+"""Hardens the system: the SSH server, the kernel, the home directories, the firewall and the
+recovery shell.
 
 The package hd-base installs this as /usr/sbin/hd-harden.
 
@@ -15,7 +16,9 @@ The package hd-base installs this as /usr/sbin/hd-harden.
     hd-harden --ufw [--network <cidr>]   ssh, and the dashboard when hd-dashboard is
                                          installed, from the local IPv4 networks alone, in
                                          place of from anywhere
-    hd-harden --all [--network <cidr>]   all of the above
+    hd-harden --recpwd                   asks for a recovery password, which the recovery
+                                         rows of the boot menu ask for before their shell
+    hd-harden --all [--network <cidr>]   all of the above but --recpwd
 
 --ssh writes /etc/ssh/sshd_config.d/10-hd-harden.conf from a jinja2 template in
 /usr/share/hd-base/templates, checks it with sshd -t and reloads the SSH server. It stops before
@@ -29,15 +32,21 @@ nodev those of them that are mounted without, as ZFS only does that for the data
 on. --ufw adds a rule of ufw
 that lets ssh in from each IPv4 network of the interfaces that systemd-networkd configures, or
 from the networks given with --network, and then deletes the rules that let ssh in from
-anywhere; the same for the port of hd-dashboard, when that is installed. The options can be combined, and running them again changes nothing. Run it as root.
+anywhere; the same for the port of hd-dashboard, when that is installed. --recpwd asks for a
+password twice, writes its yescrypt hash to /etc/hyprdebian/hd-base/recovery-password with mode
+0600 and rebuilds the initrds of all kernels, into which the initramfs-tools hook of hd-base copies
+it; running it again replaces the password. --all leaves it out, as it asks for input. The options
+can be combined, and running them again changes nothing but the recovery password. Run it as root.
 
 Without options it shows for each of them whether it is on: off, on, or changed when the file
 it writes has other content, as after an edit by hand or from an older hd-harden; the state of
-ufw is unknown but for root. With --json it prints an object with the state of each part, such as
+ufw is unknown but for root, and recpwd is on when the hash of a recovery password is there. With --json it prints an object with the state of each part, such as
 {"ssh": "on", "sysctl": "off", ...}, which hd-agent sends to the dashboard.
 """
 
 import argparse
+import ctypes
+import getpass
 import grp
 import ipaddress
 import json
@@ -77,6 +86,14 @@ DASHBOARD_DEFAULTS = "/usr/share/hd-dashboard/defaults.json"
 # An added rule that lets a service in from anywhere, as `ufw show added` prints it, such as
 # "ufw allow SSH": allow or limit, maybe with in, and nothing but the name.
 OPEN_RULE = re.compile(r"ufw ((?:allow|limit)(?: in)? (\S+))")
+# The hash of the recovery password, which the initramfs-tools hook of hd-base copies into every
+# initrd, and the command that rebuilds those.
+RECOVERY_PASSWORD = "/etc/hyprdebian/hd-base/recovery-password"
+UPDATE_INITRAMFS = ["update-initramfs", "-u", "-k", "all"]
+# The prefix of a yescrypt setting of crypt(3), with the default cost of libxcrypt, and the size
+# of the buffer for it.
+YESCRYPT = b"$y$"
+SETTING_SIZE = 256
 
 TEMPLATE_DIR = "/usr/share/hd-base/templates"
 TEMPLATES = jinja2.Environment(loader=jinja2.FileSystemLoader(TEMPLATE_DIR),
@@ -362,6 +379,67 @@ def harden_ufw(networks):
         print(f"ufw: {name} (port {port}) comes in from {', '.join(networks)} alone.")
 
 
+def yescrypt(password):
+    """The yescrypt hash of the password, with a new random salt, from crypt(3) of libxcrypt,
+    as passwd makes them."""
+    libcrypt = ctypes.CDLL("libcrypt.so.1")
+    libcrypt.crypt_gensalt_rn.restype = ctypes.c_char_p
+    libcrypt.crypt_gensalt_rn.argtypes = [ctypes.c_char_p, ctypes.c_ulong, ctypes.c_char_p,
+                                          ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+    libcrypt.crypt.restype = ctypes.c_char_p
+    libcrypt.crypt.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+    buffer = ctypes.create_string_buffer(SETTING_SIZE)
+    # Without random bytes, libxcrypt takes them from the kernel.
+    setting = libcrypt.crypt_gensalt_rn(YESCRYPT, 0, None, 0, buffer, SETTING_SIZE)
+    if not setting:
+        fail("libcrypt could not make a yescrypt salt.")
+    hashed = libcrypt.crypt(password.encode("utf-8"), setting)
+    if not hashed or not hashed.startswith(YESCRYPT):
+        fail("libcrypt could not hash the password with yescrypt.")
+    return hashed.decode("ascii")
+
+
+def write_secret(path, content):
+    """Replaces a file with the content, with mode 0600, making its directory when needed."""
+    os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+    tmp = path + ".hd-harden"
+    if os.path.lexists(tmp):
+        os.remove(tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(content)
+    os.replace(tmp, path)
+
+
+def ask_recovery_password(ask=getpass.getpass):
+    """The new recovery password, asked twice; stops when it is empty or the two differ."""
+    password = ask("New recovery password: ")
+    if not password:
+        fail("The recovery password cannot be empty.")
+    if ask("Recovery password again: ") != password:
+        fail("The two passwords differ; the recovery password is as it was.")
+    return password
+
+
+def harden_recpwd(ask=getpass.getpass, path=RECOVERY_PASSWORD, run=subprocess.run):
+    password = ask_recovery_password(ask)
+    write_secret(path, (yescrypt(password) + "\n").encode("ascii"))
+    print(f"recpwd: the hash of the recovery password is in {path}. Rebuilding the initrds.",
+          flush=True)
+    result = run(UPDATE_INITRAMFS, check=False)
+    if result.returncode != 0:
+        fail(f"{' '.join(UPDATE_INITRAMFS)} failed; the initrds that it did not rebuild still "
+             "have the recovery password they had.")
+    print("recpwd: the recovery rows of the boot menu ask for the recovery password.")
+
+
+def recpwd_state(path=RECOVERY_PASSWORD):
+    """The state of --recpwd: on when the hash of a recovery password is there."""
+    if os.path.exists(path):
+        return "on", path
+    return "off", f"no {path}"
+
+
 def file_state(path, content):
     """off when the file is missing, on when it has the content, changed when it has another."""
     current = read(path)
@@ -416,6 +494,7 @@ def collect_state():
                                                       modules=MODULES)), MODPROBE_CONF),
         ("zfs", *zfs_state()),
         ("ufw", *ufw_state()),
+        ("recpwd", *recpwd_state()),
     ]
 
 
@@ -437,10 +516,10 @@ def network(value):
                                          "192.168.1.0/24") from None
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="Harden the SSH server, the kernel, the home directories and the firewall. "
-        "Without options, show what is hardened.")
+        description="Harden the SSH server, the kernel, the home directories, the firewall and "
+        "the recovery shell. Without options, show what is hardened.")
     parser.add_argument("--ssh", action="store_true",
                         help="turn off password logins, root logins and X11 forwarding of the "
                         "SSH server")
@@ -455,24 +534,33 @@ def main():
     parser.add_argument("--ufw", action="store_true",
                         help="let ssh, and the dashboard when hd-dashboard is installed, in "
                         "from the local IPv4 networks alone, in place of from anywhere")
+    parser.add_argument("--recpwd", action="store_true",
+                        help="ask for a recovery password, which the recovery rows of the boot "
+                        "menu ask for before their shell, and rebuild the initrds")
     parser.add_argument("--all", action="store_true",
-                        help="all of --ssh, --sysctl, --modules, --zfs and --ufw")
+                        help="all of --ssh, --sysctl, --modules, --zfs and --ufw, not --recpwd")
     parser.add_argument("--json", action="store_true",
                         help="show what is hardened as a JSON object, for hd-agent")
     parser.add_argument("--network", action="append", type=network, default=[],
                         help="with --ufw or --all, a network to let them in from, such as "
                         "192.168.1.0/24, in place of those of the interfaces; may be given "
                         "more than once")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
+    # --recpwd asks for input, so --all leaves it out.
     if args.all:
         args.ssh = args.sysctl = args.modules = args.zfs = args.ufw = True
     if args.network and not args.ufw:
         parser.error("--network goes with --ufw or --all")
-    harden = args.ssh or args.sysctl or args.modules or args.zfs or args.ufw
-    if args.json and harden:
+    args.harden = args.ssh or args.sysctl or args.modules or args.zfs or args.ufw or args.recpwd
+    if args.json and args.harden:
         parser.error("--json shows the state, without the options that harden")
-    if not harden:
+    return args
+
+
+def main():
+    args = parse_args()
+    if not args.harden:
         show_state(args.json)
         return
     if os.geteuid() != 0:
@@ -488,6 +576,8 @@ def main():
         harden_zfs()
     if args.ufw:
         harden_ufw(args.network)
+    if args.recpwd:
+        harden_recpwd()
 
 
 if __name__ == "__main__":

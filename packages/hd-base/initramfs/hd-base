@@ -1,0 +1,52 @@
+#!/bin/sh
+# initramfs-tools hook of hd-base: puts hd-rollback in the initramfs, for the BusyBox shell of the
+# recovery rows of the boot menu, and the hash of the recovery password, which the script hd-recovery
+# of init-top asks for before it opens that shell. The zfs commands that hd-rollback runs come with
+# the hook of zfs-initramfs, the others are of BusyBox, as is the mkpasswd of hd-recovery.
+#
+# The hash is in /etc/hyprdebian/hd-base/recovery-password, written by hd-harden --recpwd, and goes
+# to the same path in the initramfs, with mode 0600. Without the file, the initramfs gets none, and
+# the recovery rows open the shell without a question. A file that holds no yescrypt hash fails the
+# build, as the recovery rows could then never open the shell.
+set -e
+
+PREREQ="zfs"
+PASSWORD_FILE=/etc/hyprdebian/hd-base/recovery-password
+
+prereqs()
+{
+    echo "$PREREQ"
+}
+
+case "$1" in
+    prereqs)
+        prereqs
+        exit 0
+        ;;
+esac
+
+. /usr/share/initramfs-tools/hook-functions
+
+# copy_file returns 1 when the file is there already.
+if ! copy_file script /usr/lib/hd-base/hd-rollback /usr/sbin/hd-rollback; then
+    if [ ! -x "$DESTDIR/usr/sbin/hd-rollback" ]; then
+        echo "E: hd-base: cannot copy hd-rollback into the initramfs." >&2
+        exit 1
+    fi
+fi
+
+if [ -e "$PASSWORD_FILE" ]; then
+    hash=$(cat "$PASSWORD_FILE")
+    # One line of the characters of crypt(3), which starts with the prefix of yescrypt.
+    valid=n
+    case $hash in
+        *[!./0-9A-Za-z\$]*) ;;
+        '$y$'?*) valid=y ;;
+    esac
+    if [ "$valid" != y ]; then
+        echo "E: hd-base: $PASSWORD_FILE holds no yescrypt hash; set the recovery password" \
+            "again with hd-harden --recpwd, or remove the file." >&2
+        exit 1
+    fi
+    install -D -m 0600 "$PASSWORD_FILE" "$DESTDIR$PASSWORD_FILE"
+fi

@@ -1,4 +1,4 @@
-.TH HD-BOOTLOADER 7 "October 2026" "hd-bootloader" "HyprDebian"
+.TH HD-BOOTLOADER 7 "December 2026" "hd-bootloader" "HyprDebian"
 .SH NAME
 hd-bootloader \- the hyprdebian EFI bootloader
 .SH DESCRIPTION
@@ -135,6 +135,14 @@ An argument
 in
 .B extra
 comes after it and wins.
+Every profile also gets
+.B panic=0
+after
+.BR ro ,
+and the recovery profile
+.BR hd.recovery ;
+see
+.BR "RECOVERY ROWS" .
 The graphical frontend adds
 .BI video= res_x x res_y
 before those of
@@ -233,6 +241,33 @@ A new theme reaches the bootloader when the ESPs are written again:
 .B hd-theme \-\-select
 does that as root, unless it is given
 .BR \-\-no\-initramfs .
+.SH RECOVERY ROWS
+Each kernel has a normal row and a
+.B (recovery)
+row, which opens the BusyBox shell of the initrd before the root is
+mounted, for
+.BR hd-rollback (8).
+The command line is in the UKI and cannot be changed at the menu: the
+bootloader only passes the profile to the signed UKI.
+.PP
+The recovery profile has
+.BR hd.recovery ,
+which starts the script
+.B hd-recovery
+of hd-base in the initrd: when a recovery password is set, with
+.BR "hd-harden \-\-recpwd" ,
+it asks for it before the shell, and reboots after 3 wrong ones; without one
+it opens the shell without a question.
+Every profile has
+.BR panic=0 ,
+so a boot that fails in the initrd, as after 3 wrong passphrases of an
+encrypted pool, shows why and waits, without a shell.
+.PP
+The shell is root and can change the pool, also an encrypted one.
+The recovery password guards it only with Secure Boot on, a password on the
+setup menu of the firmware and drives that cannot be taken out: whoever can
+turn Secure Boot off, or put the drive in another computer, can change the
+pool anyway.
 .SH SECURE BOOT
 .B hd-base
 generates the Secure Boot keys of the owner in
@@ -280,6 +315,8 @@ The Secure Boot db key and its certificate, when they are there.
 .SH SEE ALSO
 .BR hd-bootloader-update (8),
 .BR hd-config (7),
+.BR hd-harden (8),
+.BR hd-rollback (8),
 .BR hd-secboot (7),
 .BR ukify (1)
 .SH AUTHOR

@@ -1,0 +1,210 @@
+# Estate management: requirements
+
+The requirements of the estate management of HyprDebian, derived from the implementation of `hd-agent`, `hd-dashboard` and `hd-manager` (with the module `hyprdebian.job` of `hd-base` they share), from ADR 0001 and the glossary, and from the security tickets 03 and 04 in `.scratch/security/issues/`.
+
+Each requirement is marked:
+
+- **[current]**: what the code does today.
+- **[ticket 03]**, **[ticket 04]**: what the security ticket adds or changes. Where a ticket replaces a current requirement, both are listed and the current one says so.
+
+Ticket 03 makes a sequence number the time its job was signed, bounded by the clocks of the estate, instead of a counter the dashboard hands out. Ticket 04 makes the owner allow a host name before it registers, with one command that also serves reinstalled systems.
+
+The terms are those of `GLOSSARY.md`: estate, managed system, dashboard, manager, manager key, agent, token, report, command, job, sequence number, scheduled, cancelled, result.
+
+## 1. Purpose and scope
+
+The estate is every HyprDebian system of the owner on the local network. Estate management has to:
+
+1. Show the state of every managed system on one page, with a short history, and judge whether each one is healthy.
+2. Let the owner schedule a small, fixed set of commands (upgrade, reboot) on one, some or all managed systems, at a chosen time, without logging in to each one.
+3. Do this without letting the dashboard, the LAN or anyone who can reach the dashboard make a managed system run anything.
+
+## 2. Roles and architecture
+
+| Role | Package | Runs as | Count |
+| --- | --- | --- | --- |
+| Agent | `hd-agent` | root, from `hd-agent.timer` every 15 min | one per managed system |
+| Dashboard | `hd-dashboard` | a dynamic user of `hd-dashboard.service` | exactly one per estate |
+| Manager | `hd-manager` | the owner's own user, never root | one or more |
+
+- **ARCH-1** [current] An estate has exactly one dashboard: every agent reports to one URL.
+- **ARCH-2** [current] An estate may have several managers. A job signed by any key on the list of manager keys is valid.
+- **ARCH-3** [current] Managed systems only connect out, to the dashboard. No managed system listens on a port for estate management.
+- **ARCH-4** [current] Agents get their jobs in the reply to their own report (pull, not push).
+- **ARCH-5** [current] The dashboard only stores and relays jobs. It cannot make or change a job: it holds no signing key.
+- **ARCH-6** [current] Transport is plain HTTP on the local network; `https://` URLs are accepted by agent and manager but not served by the dashboard itself.
+- **ARCH-7** [current] All settings live in `/etc/hyprdebian/config.json` (agent, dashboard) or `~/.config/hyprdebian/config.json` (manager), under the key of the package, over the defaults in `/usr/share/<package>/defaults.json`.
+- **ARCH-8** [ticket 03] The clocks of the agents, the dashboard and the managers are synchronised. `not_before`, `expires` and the offline levels already depend on it; with ticket 03 the sequence numbers do too. `hd-agent` and `hd-dashboard` depend on a time daemon (`systemd-timesyncd | time-daemon`).
+
+## 3. Jobs (shared format, `hyprdebian.job`)
+
+- **JOB-1** [current] A job is one command for one host, to run once, not before `not_before` and not after `expires` (Unix timestamps), with a sequence number:
+  `{"sequence", "host", "command", "not_before", "expires"}`, exactly these fields, no others.
+- **JOB-2** [current] `sequence` is a positive integer; `host` is a host name (`^[A-Za-z0-9][A-Za-z0-9-]{0,62}$`); `command` is one of the closed set `upgrade`, `reboot`; `expires` is after `not_before`.
+- **JOB-3** [current] A signed job is `{"job": ..., "signature": ...}`. The signature is an SSH signature (`ssh-keygen -Y sign`) in the namespace `hd-job` over the canonical JSON of the job (sorted keys, no spaces).
+- **JOB-4** [current] Verification uses `ssh-keygen -Y verify` against an allowed-signers file built from `manager_keys`, all with the principal `hd-manager`, restricted to the namespace `hd-job`. A signature made for another purpose is not a job.
+- **JOB-5** [current] A manager key is an Ed25519 public key (`ssh-ed25519` or `sk-ssh-ed25519@openssh.com`) on one line, so it cannot inject options or lines into the allowed-signers file. A malformed key is an error.
+- **JOB-6** [current] An empty list of manager keys verifies nothing.
+- **JOB-7** [current] Several jobs can be signed in one run of `ssh-keygen`, so the passphrase is asked for once.
+
+### Sequence numbers
+
+- **SEQ-1** [current] There is one sequence for the whole estate, shared by all managers; it only goes up. A sequence per manager key was rejected (ADR 0001).
+- **SEQ-2** [current] An agent accepts a job only when its sequence number is above that of the last job it accepted, so a signed job cannot be replayed. The check is on acceptance, not on running, as jobs are scheduled ahead and may run out of order.
+- **SEQ-3** [current] The dashboard refuses a job whose number is not above the highest it has seen (409); the manager then takes new numbers and signs again.
+- **SEQ-4** [current, replaced by ticket 03] The dashboard counts as seen the numbers of the jobs it stores *and every sequence number in the job states of any report*, so a reinstalled dashboard learns the highest from the agents. The manager takes its numbers above the dashboard's `/sequence` and its own counter.
+- **SEQ-5** [ticket 03] A sequence number is the time the manager signs the job, in microseconds since the Unix epoch; the jobs of one run of the manager take consecutive numbers from that time. The one order of all jobs across the estate (SEQ-1) is the order in which they were signed. Only a signed job carries a number: nothing learns a sequence number from a report, a reply of the dashboard or a counter.
+- **SEQ-6** [ticket 03] An agent and the dashboard refuse a job whose sequence number is more than 5 minutes ahead of their own clock. So no job, not even one signed by a manager whose clock runs ahead, can push the sequence beyond the near future, block scheduling or leave an agent near the top of the range.
+
+## 4. Agent (`hd-agent`)
+
+### Reporting
+
+- **AG-1** [current] Every 15 minutes (2 min after boot, up to 1 min random delay) the agent POSTs a JSON report to `<url>/report` with `Authorization: Bearer <token>`.
+- **AG-2** [current] The report has format 2 and holds: host name and FQDN; HyprDebian version and suite; Debian version, running and newest kernel, boot time, Secure Boot state (`on`, `off`, `setup`, `unsupported`, `legacy`); load and CPU count; memory; ZFS pools with health, size, capacity and last completed scrub; mdadm arrays; systemd state and failed units; upgradable packages, package list time, last upgrade, reboot required; newest `hd-up-` snapshot; enabled admin and `hd-*` timers with last/next run and result (not `hd-agent.timer` itself); `hd-harden --json` state; the job states.
+- **AG-3** [current] Collection never fails the report: a source that cannot be read gives an empty or null value. The agent does not run `apt update`.
+- **AG-4** [current] `hd-agent --print` prints the report without sending it, also as a normal user (without the jobs).
+- **AG-5** [current] When the dashboard cannot be reached or refuses the report, the service fails and the journal says why.
+- **AG-6** [ticket 03] The report keeps format 2: the job states in it are not used to learn sequence numbers, and it carries no proof of one.
+
+### Token
+
+- **AG-7** [current, replaced by ticket 04] The token is 64 hex digits, generated once on installation in `/etc/hyprdebian/hd-agent/token`, mode 0600, never in `config.json`. It is never replaced, and survives a purge, as the dashboard only accepts the first token of a host name.
+- **AG-7a** [ticket 04] The token is 64 hex digits, generated on installation when there is none, in `/etc/hyprdebian/hd-agent/token`, mode 0600, never in `config.json`. A purge removes it with the rest; a system installed again gets a new token and reports once the owner allows its host name on the dashboard (DB-27).
+- **AG-8** [current] Installing over `hd-report` takes over its token, its settings and the enabled state of its timer.
+
+### Accepting jobs
+
+- **AG-9** [current] The reply is `{"jobs": [signed jobs], "open": [sequence numbers]}`; a reply without both lists is an error.
+- **AG-10** [current] A job is accepted only when (a) its signature verifies against the agent's own `manager_keys`, (b) its host is this host name, and (c) its sequence number is above the highest accepted. Any other job is ignored with a line in the journal; a job accepted before is ignored silently. Without `manager_keys`, no job is accepted but reports are still sent. With ticket 03, (d) its sequence number is not more than 5 minutes ahead of the agent's clock (SEQ-6).
+- **AG-11** [current] Manager keys come only from the agent's configuration, never learned from the dashboard (no trust on first use).
+- **AG-12** [current] An accepted job is stored, signature included, in `/var/lib/hd-agent/jobs/<sequence>.json` as `scheduled`; the highest accepted number in `/var/lib/hd-agent/sequence`. The state directory is mode 0700.
+- **AG-13** [current] A newer accepted job cancels a still-scheduled job with the same command. A running job is never cancelled.
+- **AG-14** [current] An ended job stays stored and reported until it no longer appears in `open` of a reply, so the dashboard learns every end.
+- **AG-15** [ticket 03] An agent without a highest accepted number (a first installation, or one after a purge) takes the current time as its highest accepted number before it accepts any job, so it never accepts a job signed before it was installed. It does so only once the system clock is synchronised; until then it accepts no job and says so in the journal. An existing `/var/lib/hd-agent/sequence` stays as it is.
+
+### Running jobs
+
+- **AG-16** [current] Jobs run in transient units of `systemd-run` (`hd-agent-job-<sequence>.timer/.service`), outside `hd-agent.service`, so stopping the timer leaves a running job alone. Nice 10, after `network-online.target`.
+- **AG-17** [current] Every run of the agent first brings the stored jobs up to date, before anything can fail (so jobs run without the dashboard too): recreates timers lost by a reboot, expires jobs whose expiry passed, starts at once a job whose `not_before` passed, fails a job whose run was broken off.
+- **AG-18** [current] Jobs of a system run one at a time; due jobs in the order of their sequence numbers. A job that is not due holds up none; a broken-off run blocks nothing. A waiting job stays `scheduled` (and can be cancelled or expire).
+- **AG-19** [current] Right before running, the signature is checked again against the `manager_keys` read at that moment: removing a key from the list stops its jobs from running (`failed`).
+- **AG-20** [current] Commands map to fixed programs: `upgrade` runs `hd-up --unattended` (never reboots); `reboot` starts `reboot.target` with `--job-mode=replace-irreversibly`, bypassing logind inhibitors and logged-in users.
+- **AG-21** [current] Results: `ok` (exit 0), `failed` (non-zero, broken off, signature no longer valid, reboot not done), `expired` (expiry passed before it could run), `cancelled` (replaced while scheduled). A running job is reported as `scheduled`.
+- **AG-22** [current] A reboot job waits for the work lock of `hd-base` (no upgrade, backup or restore running), keeps it until the system goes down, and records the boot ID before rebooting. It is `ok` when a later boot is seen, `failed` if the system has not restarted within 15 minutes. A reboot job is also `ok` without rebooting when the system already booted after its `not_before`.
+- **AG-23** [current, replaced by ticket 04] A job does not run after the agent package is removed; removal stops the job timers and leaves a running job alone. Purge removes the settings and the stored jobs, but keeps the token.
+- **AG-23a** [ticket 04] A job does not run after the agent package is removed; removal stops the job timers and leaves a running job alone. Purge removes the settings, the stored jobs, the highest accepted number and the token.
+
+## 5. Dashboard (`hd-dashboard`)
+
+### Service
+
+- **DB-1** [current] Runs as a systemd dynamic user with only `CAP_NET_BIND_SERVICE`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `NoNewPrivileges`; writes only `/var/lib/hd-dashboard` (SQLite).
+- **DB-2** [current] Listens on `0.0.0.0:80` by default; the firewall is left to the admin. `hd-harden --ufw` lets the port in from the local IPv4 networks only.
+- **DB-3** [current] The service does not start when a setting has the wrong type; the journal says which. Settings: `listen`, `port`, `stale_minutes` (45), `offline_days` (14), `history_days` (30), `hardening_exceptions`, `manager_keys`.
+- **DB-4** [current] The journal only gets refusals, stored jobs and errors, not every report.
+
+### Receiving reports
+
+- **DB-5** [current] `POST /report`: body at most 256 KiB, JSON object, valid host name, integer `format` not newer than the dashboard knows (400 otherwise). Formats 1 (`hd-report`) and 2 (`hd-agent`) are accepted.
+- **DB-6** [current] The token must be 16–128 letters and digits (401 otherwise). Only its SHA-256 hash is stored.
+- **DB-7** [current, replaced by ticket 04] The first report of a host name registers its token; later reports must bring the same token (403 otherwise).
+- **DB-8** [current] `hd-dashboard forget <host>` removes a host, its token, its history and its jobs (not the highest sequence number), so a reinstalled system can register a new token. With ticket 04, `forget` is for a system that leaves the estate; a reinstalled system is allowed again instead (DB-27).
+- **DB-9** [current] Each report updates the host's last report, last seen time and source address, and appends load per CPU, memory % and fullest pool % to the history. History older than `history_days` is removed.
+- **DB-10** [current] Job states in a report (format ≥ 2) must be well formed (400 otherwise). A report only changes jobs of its own host, and never a job that ended `ok`, `failed` or `cancelled`. An ended state without `ended` ends at the time of the report.
+- **DB-11** [current] The reply carries the waiting jobs of the host as they were signed, in order of sequence, until a report shows them scheduled or ended; and `open`, every job of the host that has not ended.
+- **DB-12** [ticket 03] The job states of a report only change the states of the jobs the dashboard stored; their sequence numbers do not count as seen.
+
+### Receiving jobs
+
+- **DB-15** [current] `POST /jobs` takes a non-empty JSON array of signed jobs and stores all of them as `waiting`, or none. Refusals: 400 malformed or a number too large for SQLite; 403 signature does not verify (also with no keys); 422 a host without a token; 409 a sequence number not above the highest seen.
+- **DB-13** [ticket 03] `POST /jobs` also refuses with 400 a job whose sequence number is more than 5 minutes ahead of the dashboard's clock (SEQ-6), and the message says so.
+- **DB-14** [ticket 03] The highest sequence number the dashboard has seen is the highest of the jobs it stored. It stays when those jobs are removed, and `forget` leaves it in place.
+- **DB-16** [current] Jobs are stored exactly as signed, with state, start and end time and when they were stored.
+- **DB-17** [current] The dashboard marks a waiting job whose expiry passed as `expired` itself (end time = expiry), and removes ended jobs `history_days` after their end. An `expired` job can still be updated by a later report.
+
+### Pages and API
+
+- **DB-18** [current] Read-only, unauthenticated pages: `GET /` (overview, a card per host, worst first, refresh every minute), `GET /host/<name>` (charts, jobs, last report), `GET /api/hosts`, `GET /api/jobs`, `GET /sequence`. Jobs cannot be scheduled from the pages.
+- **DB-19** [current] `GET /api/hosts` gives the `format` of each host's last report, so a manager can leave out systems that cannot run jobs.
+- **DB-20** [current, replaced by ticket 03] `GET /sequence` answers `{"sequence": N}`, the highest number seen, 0 when none.
+- **DB-21** [ticket 03] There is no `GET /sequence`: no one asks the dashboard for a sequence number.
+- **DB-22** [current] `hd-dashboard hosts` lists the hosts with level, version, address and last seen; it and `forget` only open an existing database. With ticket 04, it also lists the host names that are allowed but have not reported yet.
+
+### Judging hosts
+
+- **DB-23** [current] Each host gets issues from its last report, at one of the levels error, warning, note; its card has the colour of the worst non-note issue:
+  - error: no report for `offline_days`; failed units; a pool not `ONLINE` or ≥ 90 % full; scrub errors; a degraded array; a failed timer service; Secure Boot not on or not reported; a failed job until a newer job with the same command ends ok.
+  - warning: a pool ≥ 80 % full; a scrub that repaired bytes; systemd starting/stopping; a hardening part off or changed, or no hardening reported (unless in `hardening_exceptions`); a pending reboot; no upgrade for 14 days or never; an expired job until a newer job with the same command ends ok; a HyprDebian version older than the dashboard's own.
+  - note: no report for `stale_minutes` (offline); a hardening part unknown; upgradable packages.
+- **DB-24** [current] The dashboard's own version is read on every page, so an upgrade of its system shows without a restart.
+
+### Robustness of the pages
+
+- **DB-25** [ticket 04] The pages and `/api/hosts` keep working whatever a report holds: a report whose fields do not have the types the dashboard reads is refused with 400 on arrival, or rendered without failing. One bad host never breaks the page or `/api/hosts` for the others (today `"pools": [1]` breaks both, and with them `hd-manager schedule`).
+- **DB-26** [ticket 04] Out-of-range times (such as `boot_time: 1e20`) and NaN or Infinity in a report do not break a page.
+
+### Registering hosts
+
+- **DB-27** [ticket 04] A host name registers only after the owner allows it with `hd-dashboard allow <host>`. The next report of an allowed name registers the token it brings, also when the host has a token already (a reinstalled system); the history and the jobs of the host stay. The allowance stays open until that report.
+- **DB-28** [ticket 04] A report of a host name that is neither registered nor allowed is refused with 403 and stores nothing. This stops anyone on the LAN from claiming the name of a host that has not reported yet, and from growing the database without limit with new names.
+- **DB-29** [ticket 04] Hosts that are registered when the dashboard is upgraded stay registered with their tokens.
+
+## 6. Manager (`hd-manager`)
+
+- **MG-1** [current] Runs as the owner's user and refuses to run as root.
+- **MG-2** [current] `hd-manager key` makes the manager key with `ssh-keygen -t ed25519` (passphrase-protected, `~/.ssh/hd-manager` by default) when there is none, and prints its public key, to be put in `manager_keys` of every agent and of the dashboard.
+- **MG-3** [current] Settings: `url` (dashboard, `http://` or `https://`) and `key` (path of the private key).
+- **MG-4** [current] `hd-manager schedule upgrade|reboot <host>...|all [--at <time>] [--expires <time>]` makes one job per host, signs them all with one passphrase prompt (none with `ssh-agent`) and POSTs them to `/jobs`.
+- **MG-5** [current] Hosts come from `GET /api/hosts`. An unknown host, or a host whose last report is not from `hd-agent`, is refused; `all` takes every host that reports from `hd-agent` and cannot be combined with names.
+- **MG-6** [current] `--at` (default now) and `--expires` (default 24 h after `--at`) take `HH:MM` (next occurrence) or an ISO date with optional time, local unless a zone is given. A time in the past, or an expiry not after the start, is refused.
+- **MG-7** [current, replaced by ticket 03] Sequence numbers start above the larger of the dashboard's `/sequence` and the manager's own counter in `~/.local/state/hd-manager/sequence`, so either one alone is enough after the other is lost.
+- **MG-8** [current, replaced by ticket 03] The counter is written (atomically, fsynced) before the jobs are sent, so a number is never used twice, even when the reply is lost.
+- **MG-9** [current, replaced by ticket 03] On 409 the manager takes new numbers and signs again, up to 3 times; any other refusal stops it with the dashboard's message.
+- **MG-10** [current] `hd-manager jobs [<host>]` lists the jobs of `GET /api/jobs` with sequence, host, command, state and times.
+- **MG-11** [ticket 03] The manager takes its sequence numbers from its own clock (SEQ-5). It keeps no counter and does not ask the dashboard for a number; it has no `manager_keys` setting.
+- **MG-12** [ticket 03] On 409 the manager takes new numbers from its clock and signs again, up to 3 times. When the highest number the dashboard has seen is ahead of the manager's clock, it stops and says that its clock is behind. Any other refusal stops it with the dashboard's message.
+
+## 7. Security requirements
+
+What the design must guarantee, and the threat each one answers.
+
+| ID | Requirement | Threat | Status |
+| --- | --- | --- | --- |
+| SEC-1 | A managed system runs only jobs signed by a key in its own `manager_keys`. | Compromised dashboard, forged HTTP reply on the LAN. | current |
+| SEC-2 | An agent can only run commands from a closed set it knows by name; a job cannot carry a program or arguments. | Arbitrary command execution through a job. | current |
+| SEC-3 | A signed job cannot be replayed: sequence numbers only go up per agent. | Replay of an old upgrade or reboot. | current |
+| SEC-4 | A job for one host cannot run on another. | Reusing a job across hosts. | current |
+| SEC-5 | Signatures are bound to the `hd-job` namespace. | A signature made with the same key for another purpose. | current |
+| SEC-6 | The manager key is passphrase-protected and stays on the manager in the owner's `~/.ssh`; the dashboard never holds a signing key. | Theft of the key from the dashboard. | current |
+| SEC-7 | Manager keys are configured, never learned on first contact. | A spoofed dashboard planting its own key. | current |
+| SEC-8 | Removing a key from `manager_keys` stops its already accepted jobs from running. | A lost or retired manager key. | current |
+| SEC-9 | No managed system listens on a port for estate management. | Network attack surface on every system. | current |
+| SEC-10 | The token is readable by root only and stored on the dashboard as a hash. | Token theft from `config.json` or the database. | current |
+| SEC-11 | The dashboard runs unprivileged, sandboxed by systemd, reachable only from the local IPv4 networks. | Escalation from a dashboard compromise. | current |
+| SEC-12 | Reports are at most 256 KiB, and numbers are bounded to what SQLite stores. | Oversized or overflowing input. | current |
+| SEC-13 | Only a signed job carries a sequence number, and no one accepts a job more than 5 minutes ahead of their own clock. One report, a hacked dashboard or a forged reply cannot push the sequence to 2^63−1 and block all scheduling, or poison agents near the top. | Denial of service of all scheduling. | ticket 03 |
+| SEC-14 | An agent never accepts a job signed before it was installed, also after a purge. | Replay of a signed job, which `/api/jobs` publishes, to an agent that lost its state. | ticket 03 |
+| SEC-15 | No report content can break the pages or `/api/hosts`. | Denial of service of the dashboard and of `hd-manager`. | ticket 04 |
+| SEC-16 | Registering a host name, new or again, requires the owner's consent. | Name squatting and unbounded database growth by anyone on the LAN. | ticket 04 |
+
+Accepted risks, as the code stands: the pages and the API are unauthenticated and show every report (including source addresses) to anyone who can reach the port; transport is plain HTTP on the LAN, so tokens and reports can be read there; the dashboard is a single point of failure for reporting, but not for running jobs already accepted.
+
+## 8. Recovery
+
+- **REC-1** [current, replaced by ticket 03] A lost manager counter is recovered from the dashboard; a lost dashboard database is recovered from the manager counter and from the agents' reports.
+- **REC-2** [ticket 03] There is no sequence to recover: a lost manager or dashboard database loses nothing the numbers depend on, as they come from the clock.
+- **REC-3** [ticket 03] Repairing a dashboard, manager or agent that is already poisoned is done by hand and is out of scope.
+- **REC-4** [current, replaced by ticket 04] A reinstalled system gets a new token and needs `hd-dashboard forget <host>` on the dashboard first.
+- **REC-5** [ticket 04] A reinstalled system gets a new token and needs `hd-dashboard allow <host>` on the dashboard; its history stays.
+
+## 9. Compatibility
+
+- **COMP-1** [current] Raise the report format in both `hd-agent` and `hd-dashboard` when the layout changes in a way the dashboard must know, and upgrade the dashboard before the systems: it refuses newer formats.
+- **COMP-2** [current] Systems that still run `hd-report` (format 1) are shown, but are never sent jobs; `hd-manager` refuses them. Their waiting jobs expire on the dashboard.
+- **COMP-3** [ticket 03] A second manager stays possible: one more key in `manager_keys` of the agents and the dashboard.
+- **COMP-4** [ticket 03] The counters used before are far below the time in microseconds, so the first job signed with a time is accepted by every agent and the dashboard; nothing has to be reset.
+
+## 10. Related open tickets
+
+Not part of this summary, but on the same components: 09 (an agent away from home does not send its token to whoever answers), 10 (dashboard request timeouts), 11 (agent reply size limit and a cap on jobs per reply).

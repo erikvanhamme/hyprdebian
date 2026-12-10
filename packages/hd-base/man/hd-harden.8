@@ -1,6 +1,6 @@
-.TH HD-HARDEN 8 "November 2026" "hd-base" "HyprDebian"
+.TH HD-HARDEN 8 "December 2026" "hd-base" "HyprDebian"
 .SH NAME
-hd-harden \- harden the SSH server, the kernel, the home directories and the firewall
+hd-harden \- harden the SSH server, the kernel, the home directories, the firewall and the recovery shell
 .SH SYNOPSIS
 .B hd-harden
 .RB [ \-\-ssh ]
@@ -8,6 +8,7 @@ hd-harden \- harden the SSH server, the kernel, the home directories and the fir
 .RB [ \-\-modules ]
 .RB [ \-\-zfs ]
 .RB [ \-\-ufw ]
+.RB [ \-\-recpwd ]
 .RB [ \-\-all ]
 .RB [ \-\-json ]
 .RB [ \-\-network
@@ -15,7 +16,9 @@ hd-harden \- harden the SSH server, the kernel, the home directories and the fir
 .SH DESCRIPTION
 .B hd-harden
 hardens the parts of the system that its options name; they can be combined.
-Running it again changes nothing.
+Running it again changes nothing, but for
+.BR \-\-recpwd ,
+which replaces the recovery password.
 Run it as root.
 .PP
 Without options it shows for each part whether it is hardened:
@@ -30,6 +33,10 @@ from an older
 The state of ufw shows only for root, who can read its rules; for other
 users it is
 .BR unknown .
+.B recpwd
+is
+.B on
+when the hash of a recovery password is there.
 With
 .B \-\-json
 it prints the same as a JSON object, with the state of each part, which
@@ -38,7 +45,8 @@ sends to the dashboard:
 .PP
 .RS
 .nf
-{"ssh": "on", "sysctl": "on", "modules": "changed", "zfs": "off", "ufw": "on"}
+{"ssh": "on", "sysctl": "on", "modules": "changed", "zfs": "off",
+ "ufw": "on", "recpwd": "on"}
 .fi
 .RE
 .SH OPTIONS
@@ -210,6 +218,48 @@ when it is
 .BR on ,
 it names the services it covers.
 .TP
+.B \-\-recpwd
+Sets the recovery password, which the
+.B (recovery)
+rows of the boot menu ask for before they open the BusyBox shell of the
+initrd, in which
+.BR hd-rollback (8)
+runs.
+That shell is root, and can import the pool, destroy datasets and snapshots
+and change the properties of the datasets, also of an encrypted pool, whose
+key it does not need for that.
+The recovery password is a password of its own, not the passphrase of the
+pool and not the password of a user.
+.IP
+It asks for the password twice and refuses an empty one, writes its yescrypt
+hash, from
+.BR crypt (3)
+of libxcrypt, to
+.IR /etc/hyprdebian/hd\-base/recovery\-password ,
+owned by root with mode 0600, and runs
+.BR "update-initramfs \-u \-k all" ,
+which puts it in the initrds of all kernels and writes the ESPs.
+Running it again replaces the password.
+.IP
+With a recovery password, a recovery row asks for it; the right one opens
+the shell, and after 3 wrong ones it says so and reboots, without a shell.
+Without one, the recovery row opens the shell without a question.
+It works the same on encrypted and unencrypted pools, and with Secure Boot
+on or off.
+On an encrypted pool,
+.B hd-rollback
+still asks for the passphrase of the pool.
+The other rows never open a shell; see
+.BR hd-bootloader (7).
+.IP
+The initramfs-tools hook of hd-base copies the hash into every initrd, and
+fails when the file holds no yescrypt hash.
+The initrds are written with mode 0600, so only root can read the hash.
+There is no option to remove the password: remove the file and run
+.BR "update-initramfs \-u \-k all" .
+The password protects the pool only with Secure Boot on, a password on the
+setup menu of the firmware and drives that cannot be taken out.
+.TP
 .B \-\-all
 All of
 .BR \-\-ssh ,
@@ -217,7 +267,10 @@ All of
 .BR \-\-modules ,
 .B \-\-zfs
 and
-.BR \-\-ufw .
+.BR \-\-ufw ,
+not
+.BR \-\-recpwd ,
+which asks for input.
 .TP
 .B \-\-json
 Show what is hardened as a JSON object, without the options that harden.
@@ -236,7 +289,7 @@ It may be given more than once.
 Show a short help and exit.
 .SH EXIT STATUS
 0 when everything was hardened or the state was shown, 1 when a step
-failed, and 2 for wrong arguments.
+failed or the recovery password was refused, and 2 for wrong arguments.
 The steps before the one that failed stay done.
 .SH EXAMPLES
 Show what is hardened:
@@ -262,6 +315,23 @@ Let ssh in from one network alone:
 sudo hd-harden \-\-ufw \-\-network 192.168.1.0/24
 .fi
 .RE
+.PP
+Set or replace the recovery password:
+.PP
+.RS
+.nf
+sudo hd-harden \-\-recpwd
+.fi
+.RE
+.PP
+Remove the recovery password:
+.PP
+.RS
+.nf
+sudo rm /etc/hyprdebian/hd\-base/recovery\-password
+sudo update\-initramfs \-u \-k all
+.fi
+.RE
 .SH FILES
 .TP
 .I /etc/ssh/sshd_config.d/10\-hd\-harden.conf
@@ -276,6 +346,11 @@ The hardening sysctls, written by
 The modules that are never loaded, written by
 .BR \-\-modules .
 .TP
+.I /etc/hyprdebian/hd\-base/recovery\-password
+The yescrypt hash of the recovery password, written by
+.BR \-\-recpwd ,
+mode 0600, not a conffile.
+.TP
 .I /usr/share/hd-base/templates/hd\-harden\-sshd.conf.j2
 .TQ
 .I /usr/share/hd-base/templates/hd\-harden\-sysctl.conf.j2
@@ -287,6 +362,9 @@ The templates of those files.
 .BR hd-agent (8),
 .BR hd-docker (7),
 .BR hd-dashboard (7),
+.BR hd-rollback (8),
+.BR hd-bootloader (7),
+.BR update-initramfs (8),
 .BR sshd_config (5),
 .BR sysctl.d (5),
 .BR modprobe.d (5),

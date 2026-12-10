@@ -62,7 +62,9 @@ keeps those modes. An upgrade from a version before MODES_SINCE, the first whose
 them, takes the write permission of the group and of others off the conffiles of hd-base.
 
 The trigger update-initramfs of initramfs-tools rebuilds only the initrd of the newest kernel, but
-hd-rollback has to be in the initrd of every kernel, for the recovery row of each. An upgrade from
+hd-rollback and the check of the recovery password have to be in the initrd of every kernel, for the
+recovery row of each, and every initrd has to have mode 0600, from the umask of the conf-hook of
+hd-base. An upgrade from
 a version before INITRDS_SINCE activates the trigger hd-base-initrds of hd-base itself, which
 rebuilds the initrds of all kernels once dpkg is done with the packages. A first installation does
 not need it: the kernels come after it or get their initrd from the other trigger.
@@ -129,9 +131,9 @@ DPKG_INFO = "/var/lib/dpkg/info"
 # The first version of hd-base whose postinst takes the group write permission off its conffiles.
 MODES_SINCE = "1.88"
 
-# The version of hd-base that last changed hd-rollback or its hook, and the trigger that puts them in
-# the initrds of all kernels.
-INITRDS_SINCE = "1.121"
+# The version of hd-base that last changed what it puts in the initrds or how they are written, and
+# the trigger that rebuilds the initrds of all kernels.
+INITRDS_SINCE = "1.133"
 INITRDS_TRIGGER = "hd-base-initrds"
 
 # The timers of hd-base.

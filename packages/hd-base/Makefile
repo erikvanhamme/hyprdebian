@@ -68,9 +68,20 @@
 #                                             rolls the root back to a
 #                                             snapshot and writes the ESPs,
 #                                             in the shell of the initrd
-#                 /usr/share/initramfs-tools/hooks/hd-rollback
-#                                             initramfs/hd-rollback, which
-#                                             puts it in every initrd
+#                 /usr/share/initramfs-tools/hooks/hd-base
+#                                             initramfs/hd-base, which
+#                                             puts it and the hash of the
+#                                             recovery password in every
+#                                             initrd
+#                 /usr/share/initramfs-tools/scripts/init-top/hd-recovery
+#                                             initramfs/hd-recovery, which
+#                                             asks for the recovery
+#                                             password before the shell of
+#                                             the recovery rows
+#                 /usr/share/initramfs-tools/conf-hooks.d/hd-base
+#                                             initramfs/hd-base-umask,
+#                                             which writes the initrds
+#                                             with mode 0600
 #                 /usr/share/hd-base/templates/*
 #                                             the jinja2 templates in
 #                                             templates/, rendered by
@@ -148,7 +159,8 @@
 #               directory, for the Makefile in the root, which puts each
 #               only in the repository of its suite
 #   make test   run the unittest tests in tests/, which need Python and
-#               ssh-keygen only, then compile each tests/test_*.cpp with
+#               ssh-keygen only, and busybox for those of the recovery
+#               password, which are skipped without it, then compile each tests/test_*.cpp with
 #               TEST_SOURCES into build/tests/, with make test-binaries in a
 #               container of hd-build:unstable, which it builds first, and
 #               run them on this computer, which needs libmd4c0 and the
@@ -190,9 +202,13 @@ BINARIES := hd-mdview
 # The commands for root, installed in /usr/sbin.
 SBIN_COMMANDS := hd-issue hd-link-repo hd-network-render \
 	hd-network-iface hd-network-bridge hd-secboot hd-firmware hd-harden hd-zfs-passphrase
-# The command of the initrd, and the initramfs-tools hook that puts it there.
+# The command of the initrd, the initramfs-tools hook that puts it there, the script of init-top
+# that checks the recovery password, and the conf-hook that sets the umask of the initrds.
 LIB_DIR := /usr/lib/$(DEB_NAME)
 INITRAMFS_HOOK_DIR := /usr/share/initramfs-tools/hooks
+INITRAMFS_SCRIPT_DIR := /usr/share/initramfs-tools/scripts/init-top
+INITRAMFS_CONF_DIR := /usr/share/initramfs-tools/conf-hooks.d
+INITRAMFS := initramfs/hd-base initramfs/hd-recovery initramfs/hd-base-umask
 # The jinja2 templates of hd-link-repo and hd-harden.
 TEMPLATE_DIR := /usr/share/$(DEB_NAME)/templates
 TEMPLATES := $(wildcard templates/*.j2)
@@ -249,18 +265,21 @@ $(PROGRAMS): $(BUILD)/%/programs: $(MDVIEW_SOURCES)
 
 # The package of each suite is built from a staged root in build/<suite>/deb. dpkg-deb makes all
 # files owned by root.
-$(DEBS): $(BUILD)/%/$(DEB_NAME)_$(DEB_VERSION)_$(ARCH).deb: $(BUILD)/%/programs $(VERSION_FILE) $(COMMANDS) $(SBIN_COMMANDS) hd-rollback initramfs/hd-rollback $(TEMPLATES) $(NETWORK_TEMPLATES) \
+$(DEBS): $(BUILD)/%/$(DEB_NAME)_$(DEB_VERSION)_$(ARCH).deb: $(BUILD)/%/programs $(VERSION_FILE) $(COMMANDS) $(SBIN_COMMANDS) hd-rollback $(INITRAMFS) $(TEMPLATES) $(NETWORK_TEMPLATES) \
 		lib/hd_network.py $(PYTHON_LIB) $(ETC) $(USR) deb/control deb/postinst deb/prerm deb/postrm deb/triggers \
 		$(MANPAGES)
 	rm -rf $(STAGE)
 	install -d $(STAGE)/DEBIAN $(STAGE)/usr/bin $(STAGE)/usr/sbin $(STAGE)$(TEMPLATE_DIR) \
 		$(STAGE)$(NETWORK_TEMPLATE_DIR) $(STAGE)$(NETWORK_LIB_DIR) $(STAGE)$(PYTHON_LIB_DIR) \
-		$(STAGE)$(LIB_DIR) $(STAGE)$(INITRAMFS_HOOK_DIR)
+		$(STAGE)$(LIB_DIR) $(STAGE)$(INITRAMFS_HOOK_DIR) $(STAGE)$(INITRAMFS_SCRIPT_DIR) \
+		$(STAGE)$(INITRAMFS_CONF_DIR)
 	install -m 0755 $(COMMANDS) $(STAGE)/usr/bin/
 	install -m 0755 $(addprefix $(BUILD)/$*/programs/,$(BINARIES)) $(STAGE)/usr/bin/
 	install -m 0755 $(SBIN_COMMANDS) $(STAGE)/usr/sbin/
 	install -m 0755 hd-rollback $(STAGE)$(LIB_DIR)/
-	install -m 0755 initramfs/hd-rollback $(STAGE)$(INITRAMFS_HOOK_DIR)/
+	install -m 0755 initramfs/hd-base $(STAGE)$(INITRAMFS_HOOK_DIR)/hd-base
+	install -m 0755 initramfs/hd-recovery $(STAGE)$(INITRAMFS_SCRIPT_DIR)/hd-recovery
+	install -m 0644 initramfs/hd-base-umask $(STAGE)$(INITRAMFS_CONF_DIR)/hd-base
 	install -m 0644 $(TEMPLATES) $(STAGE)$(TEMPLATE_DIR)/
 	install -m 0644 $(NETWORK_TEMPLATES) $(STAGE)$(NETWORK_TEMPLATE_DIR)/
 	install -m 0644 lib/hd_network.py $(STAGE)$(NETWORK_LIB_DIR)/

@@ -75,7 +75,7 @@ SECURE_BOOT = {
 
 # The parts that hd-harden hardens, see hd-harden --json, and the colors of their states. A part
 # that is on shows its name alone, the others their state as well.
-HARDENING_PARTS = ("ssh", "sysctl", "modules", "zfs", "ufw")
+HARDENING_PARTS = ("ssh", "sysctl", "modules", "zfs", "ufw", "recpwd")
 HARDENING = {"on": "ok", "changed": "warn", "off": "warn", "unknown": "dim"}
 
 # The levels of the issues, from good to bad.

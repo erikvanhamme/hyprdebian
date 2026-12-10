@@ -1,7 +1,7 @@
 ## Introduction
 The package `hd-base` depends on the packages that every hyprdebian system has, so that they are installed with it and stay installed. Besides the settings below, a package it pulls in is set up the way that package does it.
 
-It installs `hd-up`, which upgrades the system after a ZFS snapshot, by hand and every week, `hd-rollback`, which undoes an upgrade from the recovery rows of the boot menu, `hd-reboot-check`, which tells whether a reboot is needed, as after a new kernel, `hd-reboot` and `hd-poweroff`, which reboot and power off the system on a desktop and without one, `hd-issue`, which writes the login banner, `hd-link-repo`, which switches the HyprDebian repository and suite of apt, `hd-firmware`, which finds and installs the firmware packages that the hardware needs, `hd-harden`, which hardens the SSH server, the kernel, the home directories and the firewall, `hd-zfs-passphrase`, which changes the passphrase of an encrypted ZFS pool, the files that new users get in their home directory, from `/etc/skel`, with `hd-sync-skel`, which brings them into an existing home directory, and a few settings of the system. The files of the package are in `etc/` and `usr/` in this repository, at the path they are installed to; those in `etc/` are conffiles.
+It installs `hd-up`, which upgrades the system after a ZFS snapshot, by hand and every week, `hd-rollback`, which undoes an upgrade from the recovery rows of the boot menu, `hd-reboot-check`, which tells whether a reboot is needed, as after a new kernel, `hd-reboot` and `hd-poweroff`, which reboot and power off the system on a desktop and without one, `hd-issue`, which writes the login banner, `hd-link-repo`, which switches the HyprDebian repository and suite of apt, `hd-firmware`, which finds and installs the firmware packages that the hardware needs, `hd-harden`, which hardens the SSH server, the kernel, the home directories and the firewall and sets the recovery password, `hd-zfs-passphrase`, which changes the passphrase of an encrypted ZFS pool, the files that new users get in their home directory, from `/etc/skel`, with `hd-sync-skel`, which brings them into an existing home directory, and a few settings of the system. The files of the package are in `etc/` and `usr/` in this repository, at the path they are installed to; those in `etc/` are conffiles.
 
 It also holds the parts that every hyprdebian system shares, each with a page of its own:
 - [hd-config](hd-config.md): the hyprdebian configuration in `/etc/hyprdebian/config.json`, where hyprdebian packages keep their settings, and that of each user in `~/.config/hyprdebian/config.json`, with `hd-config-update` and `hd-config-remove`;
@@ -175,12 +175,12 @@ sudo systemctl edit hd-up.timer
 The tests in `packages/hd-base/tests/test_up.py` cover the parts that read the simulation of `apt-get`, the setting `keep` and the list of snapshots, and how it holds the [work lock](#work-lock).
 
 ## hd-rollback
-`hd-rollback` undoes an upgrade: it rolls the root, `rpool/hyprdebian`, back to a snapshot and writes the EFI system partitions (ESPs) to match it. It is a command of the initrd, not of the running system. Reboot, choose a `(recovery)` row of the boot menu, and in the BusyBox shell that it starts run:
+`hd-rollback` undoes an upgrade: it rolls the root, `rpool/hyprdebian`, back to a snapshot and writes the EFI system partitions (ESPs) to match it. It is a command of the initrd, not of the running system. Reboot, choose a `(recovery)` row of the boot menu, give the recovery password when one is set, see [The recovery password](#the-recovery-password), and in the BusyBox shell that it then opens run:
 ```
 hd-rollback
 ```
 
-1. It imports the pool without mounting anything and, when the pool is encrypted, asks for the passphrase.
+1. It imports the pool without mounting anything and, when the pool is encrypted, asks for the passphrase of the pool, also after the recovery password.
 2. It mounts the root read-only, and then each of its ESPs, the `What=` of `boot-efi.mount` and, when the root has it, `boot-efi2.mount`, also read-only, and unmounts them all again. An ESP that cannot be found or mounted stops it: it names that ESP, so the rollback never leaves one out of date.
 3. It lists the snapshots of `rpool/hyprdebian`, newest first, with the time in UTC, and `hd-up, manual` or `hd-up, unattended` for those of `hd-up`, and asks for the number of one.
 4. It names the newer snapshots, which the rollback destroys, and asks to confirm; anything but `y` stops it.
@@ -271,21 +271,22 @@ sudo hd-link-repo http://repo.example/ --suite unstable
 
 ## hd-harden
 ```
-hd-harden [--ssh] [--sysctl] [--modules] [--zfs] [--ufw] [--all] [--json] [--network <cidr>]...
+hd-harden [--ssh] [--sysctl] [--modules] [--zfs] [--ufw] [--recpwd] [--all] [--json] [--network <cidr>]...
 ```
 
-`hd-harden` hardens the parts of the system that each option names; they can be combined, and `--all` takes all of them. Running it again changes nothing. Run it as root. Without options it shows for each part whether it is hardened: `on` or `off`, or `changed` when the file it writes has other content, as after an edit by hand or from an older `hd-harden`. The state of ufw shows only for root, who can read its rules:
+`hd-harden` hardens the parts of the system that each option names; they can be combined, and `--all` takes all of them but `--recpwd`, which asks for input. Running it again changes nothing, but for `--recpwd`, which replaces the recovery password. Run it as root. Without options it shows for each part whether it is hardened: `on` or `off`, or `changed` when the file it writes has other content, as after an edit by hand or from an older `hd-harden`. The state of ufw shows only for root, who can read its rules:
 ```
 ssh      on       /etc/ssh/sshd_config.d/10-hd-harden.conf
 sysctl   on       /etc/sysctl.d/90-hd-harden.conf
 modules  changed  /etc/modprobe.d/hd-harden.conf
 zfs      off      rpool/home
 ufw      on       ssh, dashboard
+recpwd   on       /etc/hyprdebian/hd-base/recovery-password
 ```
 
 With `--json`, without the options that harden, it prints the same as a JSON object with the state of each part, which [hd-agent](hd-agent.md) sends to the dashboard; for other users than root the state of ufw is `unknown`:
 ```
-{"ssh": "on", "sysctl": "on", "modules": "changed", "zfs": "off", "ufw": "on"}
+{"ssh": "on", "sysctl": "on", "modules": "changed", "zfs": "off", "ufw": "on", "recpwd": "on"}
 ```
 
 - `--ssh` turns off password logins, root logins and X11 forwarding of the SSH server, with `PasswordAuthentication no`, `KbdInteractiveAuthentication no`, `PermitRootLogin no` and `X11Forwarding no` in `/etc/ssh/sshd_config.d/10-hd-harden.conf`, from the jinja2 template `/usr/share/hd-base/templates/hd-harden-sshd.conf.j2`. sshd takes the first value it reads, and the file comes before `sshd_config` and the later files of `sshd_config.d`. It stops before writing when no user of the group `sudo`, as a member or by their own group, has a `~/.ssh/authorized_keys` that is not empty, as nobody could get root over ssh then. It checks the config with `sshd -t`, puts the old file back when that fails, and reloads the SSH server.
@@ -293,14 +294,36 @@ With `--json`, without the options that harden, it prints the same as a JSON obj
 - `--modules` writes `/etc/modprobe.d/hd-harden.conf` from `hd-harden-modprobe.conf.j2`, with `install <module> /bin/false` for each module that is never loaded, also not with `modprobe`: the network protocols `dccp`, `sctp`, `rds` and `tipc`, which the kernel loads when any user opens a socket of them, the line discipline `n_hdlc`, which any user can attach to a tty, and the rarely used file systems `cramfs`, `freevxfs`, `jffs2` and `hfs`. Each has had holes that let a user become root. `hfsplus` and `udf` stay, for disks of macOS and for DVDs. A module that is loaded already stays loaded until a reboot; `hd-harden` names it.
 - `--zfs` sets `setuid=off` and `devices=off` on the ZFS dataset mounted at `/home`, `rpool/home` after an installation, so no program below `/home` runs with the rights of its owner and no device file there opens a device. The datasets of the users below it inherit that; `/tmp` and `/dev/shm` already have `nosuid` and `nodev`. ZFS mounts only the dataset it set them on again with `nosuid` and `nodev`, so `hd-harden` mounts again those below it that are mounted without them. The state of `--zfs` is `off` as long as one of them is mounted without them, and names it; it reads the mounts of PID 1, so it is the same in the sandbox of `hd-agent.service`, which has its own mounts without `/home`. `exec` stays on, for `~/.local/bin`.
 - `--ufw` lets ssh in from the local IPv4 networks alone, and the dashboard too on a system with [hd-dashboard](hd-dashboard.md). It adds a rule `allow from <network> to any port 22 proto tcp` for each IPv4 network of the global addresses of the interfaces that systemd-networkd configures, as `networkctl list` shows them, or for each network given with `--network`. Then it deletes the rules of `ufw show added` that let ssh in from anywhere, by the name `SSH`, `OpenSSH`, `22` or `22/tcp`, such as the `ufw allow SSH` of the installer; that covers IPv4 and IPv6, so ssh no longer comes in over IPv6. The bridges of Docker are not configured by systemd-networkd, so their networks get no rule, and the route rules of ufw, which open the ports of the containers of hd-docker, stay as they are. The new rules come first, so a connection from a local network is never refused, and connections that are open stay open, as ufw lets established connections through. When hd-dashboard is installed, which `hd-harden` knows by its `/usr/share/hd-dashboard/defaults.json`, it does the same for the port of the dashboard, the `port` of the key `hd-dashboard` of `/etc/hyprdebian/config.json` or else that of the defaults, 80: a rule `allow from <network> to any port 80 proto tcp` for each network, after which the rules that let it in from anywhere go, by the port, the port with `/tcp` or its service of `/etc/services`, such as `80`, `80/tcp` or `http`. The state of `--ufw` is `off` as long as a rule lets ssh or the dashboard in from anywhere, and names them; when it is `on`, it names the services it covers.
+- `--recpwd` sets the recovery password, which the `(recovery)` rows of the boot menu ask for before they open their BusyBox shell, see [The recovery password](#the-recovery-password). It asks for the password twice and refuses an empty one, writes its yescrypt hash, from `crypt(3)` of libxcrypt as `passwd` makes them, to `/etc/hyprdebian/hd-base/recovery-password`, owned by root with mode 0600, and runs `update-initramfs -u -k all`, which puts it in the initrds of all kernels and writes the ESPs. Running it again replaces the password. The state of `--recpwd` is `on` when the file is there, `off` when not.
 
 ```
 sudo hd-harden
 sudo hd-harden --all
 sudo hd-harden --ufw --network 192.168.1.0/24
+sudo hd-harden --recpwd
 ```
 
-The tests in `packages/hd-base/tests/test_harden.py` cover the users of `sudo` who can log in with a key, the state of a file it writes, the modules that are loaded already, the ZFS dataset of `/home` and its mounts without `nosuid` or `nodev`, the networks from `networkctl`, without those of Docker, the services that `--ufw` limits, with the port of the dashboard from the settings of hd-dashboard, and the rules of ufw that let them in from anywhere, which are not the route rules of hd-docker.
+The tests in `packages/hd-base/tests/test_harden.py` cover the users of `sudo` who can log in with a key, the state of a file it writes, the modules that are loaded already, the ZFS dataset of `/home` and its mounts without `nosuid` or `nodev`, the networks from `networkctl`, without those of Docker, the services that `--ufw` limits, with the port of the dashboard from the settings of hd-dashboard, and the rules of ufw that let them in from anywhere, which are not the route rules of hd-docker, that `--all` leaves out `--recpwd`, and the password of `--recpwd`, the mode of the file it writes and its hash, which the `mkpasswd` of BusyBox must accept.
+
+### The recovery password
+The `(recovery)` rows of the boot menu open a BusyBox shell in the initrd, as root, before the root is mounted, for [hd-rollback](#hd-rollback). With the pool, that shell can destroy datasets and snapshots and change the properties of the datasets, also on an encrypted pool, whose key it does not need for that: ZFS native encryption does not authenticate properties such as the `setuid=off` and `devices=off` of `--zfs`. The recovery password keeps that shell closed to whoever does not know it. It is a password of its own, not the passphrase of the pool and not the password of a user, and it is optional:
+
+- With a recovery password, a recovery row asks for it before the shell. The right one opens the shell; after 3 wrong ones it says so and reboots, without a shell.
+- Without one, the recovery row opens the shell without a question.
+
+It works the same on encrypted and unencrypted pools, and with Secure Boot on or off. On an encrypted pool, `hd-rollback` still asks for the passphrase of the pool when it loads the key. The rows that are not recovery rows never open a shell: their boot shows why it failed and waits, as after 3 wrong passphrases of the pool, see [hd-bootloader](hd-bootloader.md#the-recovery-rows).
+
+The initramfs-tools hook of hd-base copies the hash in `/etc/hyprdebian/hd-base/recovery-password` into every initrd, and the script `hd-recovery` of init-top checks it with the `mkpasswd` of BusyBox when the kernel command line has `hd.recovery`, which only the recovery rows have. A file that holds no yescrypt hash makes the hook, and with it `update-initramfs`, fail. The initrds are written with mode 0600, from the `UMASK=0077` of the conf-hook of hd-base, so only root can read them and the hash in them; the UKIs on the ESPs, which hold the initrds, are only readable by root as well, as the ESPs are mounted with `umask=0077`.
+
+There is no option to remove the password. Remove the file and rebuild the initrds:
+```
+sudo rm /etc/hyprdebian/hd-base/recovery-password
+sudo update-initramfs -u -k all
+```
+
+The installer does not ask for a recovery password. It protects the pool only on a system with Secure Boot on, a password on the setup menu of the firmware and drives that cannot be taken out: whoever can turn Secure Boot off, or put the drive in another computer, can change the pool without it.
+
+The tests in `packages/hd-base/tests/test_recovery.py` run `hd-recovery` with the `sh` and `mkpasswd` of BusyBox and a hash of `hd-harden`, with the right password, wrong ones, 3 wrong ones, no input and no hash, and run the hook with a hash, without one and with a file that holds none; they are skipped without `busybox`.
 
 ## hd-zfs-passphrase
 ```
@@ -367,9 +390,12 @@ Services are enabled on their installation as on Debian: a package that comes wi
 | `/usr/sbin/hd-issue` | Writes the login banner in `/etc/issue`. |
 | `/usr/sbin/hd-link-repo` | Switches the HyprDebian repository and suite of apt. |
 | `/usr/sbin/hd-firmware` | Finds and installs the firmware packages that the hardware needs. |
-| `/usr/sbin/hd-harden` | Hardens the SSH server, the kernel, the home directories and the firewall. |
+| `/usr/sbin/hd-harden` | Hardens the SSH server, the kernel, the home directories and the firewall, and sets the recovery password. |
 | `/usr/sbin/hd-zfs-passphrase` | Changes the passphrase of an encrypted ZFS pool. |
-| `/usr/lib/hd-base/hd-rollback`, `/usr/share/initramfs-tools/hooks/hd-rollback` | Undoes an upgrade, see [hd-rollback](#hd-rollback), and the hook that puts it in every initrd. |
+| `/usr/lib/hd-base/hd-rollback`, `/usr/share/initramfs-tools/hooks/hd-base` | Undoes an upgrade, see [hd-rollback](#hd-rollback), and the hook that puts it and the hash of the recovery password in every initrd. |
+| `/usr/share/initramfs-tools/scripts/init-top/hd-recovery` | Asks for the recovery password before the shell of the recovery rows, see [The recovery password](#the-recovery-password). |
+| `/usr/share/initramfs-tools/conf-hooks.d/hd-base` | Writes the initrds with mode 0600. |
+| `/etc/hyprdebian/hd-base/recovery-password` | The yescrypt hash of the recovery password, written by `hd-harden --recpwd`, mode 0600, not a conffile. |
 | `/usr/share/hd-base/templates/hyprdebian.sources.j2` | The template of the apt source of `hd-link-repo`. |
 | `/usr/share/hd-base/templates/hd-harden-sshd.conf.j2`, `hd-harden-sysctl.conf.j2`, `hd-harden-modprobe.conf.j2` | The templates of `/etc/ssh/sshd_config.d/10-hd-harden.conf`, `/etc/sysctl.d/90-hd-harden.conf` and `/etc/modprobe.d/hd-harden.conf`, which `hd-harden` writes. |
 | `/etc/hyprdebian/version.json` | The version of HyprDebian, `version.json` of the root of this repository, which is also the version of hd-base. The banners show it. A conffile. |

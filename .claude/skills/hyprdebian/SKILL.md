@@ -61,7 +61,7 @@ R is read-only, U user-level, O owner-only. The man page of each command has its
 | `hd-network-render` | Writes the systemd-networkd files. | `-n` R; the rest O |
 | `hd-link-repo` | Shows or switches the repository and suite of apt. | no arguments R; the rest O |
 | `hd-firmware` | Lists the firmware packages the hardware needs. | R; `--install` O |
-| `hd-harden` | Shows and hardens ssh, sysctl, modules, zfs and ufw. | no options, `--json` R; the rest O |
+| `hd-harden` | Shows and hardens ssh, sysctl, modules, zfs and ufw; `--recpwd` sets the recovery password of the recovery rows, asked for on a terminal. | no options, `--json` R; the rest O |
 | `hd-zfs-passphrase` | Changes the passphrase of an encrypted ZFS pool; asks for it on a terminal. | O |
 | `hd-secboot` | The Secure Boot keys of the owner (`man 7 hd-secboot`). | `--status` R; the rest O |
 | `hd-issue` | Writes the login banner. | O |

@@ -2,14 +2,20 @@
 # sudo who can log in with a key, the state of a file it writes, the modules that are loaded
 # already, the ZFS dataset of /home and its mounts without nosuid or nodev, the local IPv4
 # networks from networkctl, the services that --ufw limits, among them the port of hd-dashboard,
-# the rules of ufw that let them in from anywhere, and the networks of --network.
+# the rules of ufw that let them in from anywhere, the networks of --network, the options that
+# --all takes, and --recpwd: the password it asks for, the hash it writes, which the mkpasswd of
+# BusyBox in the initrd must accept, and the rebuild of the initrds.
 
 import argparse
 import importlib.machinery
 import importlib.util
 import ipaddress
+import contextlib
+import io
 import os
 import pwd
+import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -269,6 +275,131 @@ class TestNetwork(unittest.TestCase):
         for value in ('fd00::/8', 'lan', '300.1.1.0/24'):
             with self.assertRaises(argparse.ArgumentTypeError):
                 harden.network(value)
+
+
+class TestParseArgs(unittest.TestCase):
+    def test_all_leaves_out_recpwd(self):
+        args = harden.parse_args(['--all'])
+        self.assertTrue(args.ssh and args.sysctl and args.modules and args.zfs and args.ufw)
+        self.assertFalse(args.recpwd)
+
+    def test_recpwd_hardens(self):
+        args = harden.parse_args(['--recpwd'])
+        self.assertTrue(args.harden)
+        self.assertFalse(args.ssh)
+
+    def test_no_options_show_the_state(self):
+        self.assertFalse(harden.parse_args([]).harden)
+        self.assertFalse(harden.parse_args(['--json']).harden)
+
+    def test_json_with_recpwd(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            harden.parse_args(['--json', '--recpwd'])
+
+
+def answers(*values):
+    """An ask for getpass that answers the values in turn, and notes the prompts."""
+    prompts = []
+
+    def ask(prompt):
+        prompts.append(prompt)
+        return values[len(prompts) - 1]
+    ask.prompts = prompts
+    return ask
+
+
+class Runs:
+    """A run for subprocess.run that notes the commands and returns the code."""
+
+    def __init__(self, code=0):
+        self.code = code
+        self.commands = []
+
+    def __call__(self, command, check=False):
+        self.commands.append(command)
+        return subprocess.CompletedProcess(command, self.code)
+
+
+class TestRecoveryPassword(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.dir.name, 'hd-base', 'recovery-password')
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def recpwd(self, ask, run=None):
+        run = run or Runs()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            harden.harden_recpwd(ask=ask, path=self.path, run=run)
+        return run
+
+    def read(self):
+        with open(self.path, encoding='ascii') as f:
+            return f.read()
+
+    def test_sets_the_password(self):
+        ask = answers('right horse', 'right horse')
+        run = self.recpwd(ask)
+        self.assertEqual(len(ask.prompts), 2)
+        content = self.read()
+        self.assertTrue(content.startswith('$y$'))
+        self.assertTrue(content.endswith('\n'))
+        self.assertEqual(content.count('\n'), 1)
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
+        self.assertEqual(run.commands, [['update-initramfs', '-u', '-k', 'all']])
+
+    def test_replaces_the_password(self):
+        self.recpwd(answers('first one', 'first one'))
+        first = self.read()
+        self.recpwd(answers('second one', 'second one'))
+        self.assertNotEqual(self.read(), first)
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
+        self.assertEqual(os.listdir(os.path.dirname(self.path)), ['recovery-password'])
+
+    def test_empty_password(self):
+        ask = answers('')
+        run = Runs()
+        with self.assertRaises(SystemExit):
+            self.recpwd(ask, run)
+        self.assertEqual(ask.prompts, ['New recovery password: '])
+        self.assertFalse(os.path.exists(self.path))
+        self.assertEqual(run.commands, [])
+
+    def test_passwords_differ(self):
+        self.recpwd(answers('first one', 'first one'))
+        first = self.read()
+        run = Runs()
+        with self.assertRaises(SystemExit):
+            self.recpwd(answers('second one', 'second oen'), run)
+        self.assertEqual(self.read(), first)
+        self.assertEqual(run.commands, [])
+
+    def test_update_initramfs_fails(self):
+        with self.assertRaises(SystemExit) as stop:
+            self.recpwd(answers('right horse', 'right horse'), Runs(1))
+        self.assertEqual(stop.exception.code, 1)
+        self.assertTrue(self.read().startswith('$y$'))
+
+    def test_state(self):
+        self.assertEqual(harden.recpwd_state(self.path)[0], 'off')
+        self.recpwd(answers('right horse', 'right horse'))
+        self.assertEqual(harden.recpwd_state(self.path), ('on', self.path))
+
+    def test_salt_is_new_each_time(self):
+        self.assertNotEqual(harden.yescrypt('same'), harden.yescrypt('same'))
+
+    @unittest.skipUnless(shutil.which('busybox'), 'needs busybox')
+    def test_busybox_accepts_the_hash(self):
+        # The check in the initrd hashes the password with the hash as salt, with the mkpasswd of
+        # BusyBox, and compares.
+        for password in ('right horse', ' spaces around ', 'quote\'s and \\', 'été'):
+            hashed = harden.yescrypt(password)
+            for typed, same in ((password, True), (password + 'x', False)):
+                result = subprocess.run(['busybox', 'mkpasswd', '-P', '0', '-S', hashed],
+                                        input=(typed + '\n').encode(), capture_output=True,
+                                        check=True)
+                self.assertEqual(result.stdout.decode().strip() == hashed, same, typed)
 
 
 if __name__ == '__main__':

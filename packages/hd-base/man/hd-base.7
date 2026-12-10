@@ -67,7 +67,8 @@ which switches the HyprDebian repository and suite of apt,
 .BR hd-firmware (8),
 which finds and installs the firmware packages that the hardware needs,
 .BR hd-harden (8),
-which hardens the SSH server, the kernel, the home directories and the firewall,
+which hardens the SSH server, the kernel, the home directories and the firewall
+and sets the recovery password of the recovery rows of the boot menu,
 .BR hd-zfs-passphrase (8),
 which changes the passphrase of an encrypted ZFS pool,
 .BR hd-mdview (1),
@@ -502,7 +503,8 @@ Boot on and off.
 Finds and installs the firmware packages that the hardware needs.
 .TP
 .I /usr/sbin/hd-harden
-Hardens the SSH server, the kernel, the home directories and the firewall.
+Hardens the SSH server, the kernel, the home directories and the firewall,
+and sets the recovery password.
 .TP
 .I /usr/sbin/hd-zfs-passphrase
 Changes the passphrase of an encrypted ZFS pool.
@@ -564,9 +566,22 @@ The weekly unattended upgrade.
 .TP
 .I /usr/lib/hd\-base/hd\-rollback
 .TQ
-.I /usr/share/initramfs\-tools/hooks/hd\-rollback
-The command that undoes an upgrade, and the hook that puts it in every
-initrd.
+.I /usr/share/initramfs\-tools/hooks/hd\-base
+The command that undoes an upgrade, and the hook that puts it and the hash
+of the recovery password in every initrd.
+.TP
+.I /usr/share/initramfs\-tools/scripts/init\-top/hd\-recovery
+Asks for the recovery password before the shell of the recovery rows of the
+boot menu; see
+.BR hd-harden (8).
+.TP
+.I /usr/share/initramfs\-tools/conf\-hooks.d/hd\-base
+Writes the initrds with mode 0600, readable by root alone.
+.TP
+.I /etc/hyprdebian/hd\-base/recovery\-password
+The yescrypt hash of the recovery password, written by
+.BR "hd-harden \-\-recpwd" ,
+mode 0600, not a conffile.
 .TP
 .I /etc/update\-motd.d/00\-hyprdebian
 The banner after a login, a conffile.

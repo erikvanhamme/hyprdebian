@@ -4,13 +4,21 @@
 The UKI holds the kernel, the initrd and two profiles:
 
     profile 0  the default boot:
-               root=ZFS=rpool/hyprdebian ro quiet splash
+               root=ZFS=rpool/hyprdebian ro panic=0 quiet splash
                vt.global_cursor_default=0
-    profile 1  the ZFS recovery entry, which stops in the BusyBox shell of
-               the initramfs before the root file system is mounted:
-               root=ZFS=rpool/hyprdebian ro quiet splash
-               vt.global_cursor_default=0 break=premount
+    profile 1  the ZFS recovery entry, which opens the BusyBox shell of the
+               initramfs before the root file system is mounted, after the
+               recovery password when one is set:
+               root=ZFS=rpool/hyprdebian ro panic=0 quiet splash
+               vt.global_cursor_default=0 hd.recovery
                vt.global_cursor_default=1
+
+panic=0 keeps initramfs-tools from opening its shell when the boot fails, as
+after wrong passphrases of an encrypted pool: it shows why and halts. Only
+hd.recovery opens the shell: the script hd-recovery that hd-base puts in the
+initrd asks for the recovery password first, when the initrd has one. The
+command line cannot be changed at the menu, as the bootloader only passes the
+profile.
 
 With splash, vt.global_cursor_default=0 hides the cursor of the text console,
 which would otherwise blink on the screen before the splash shows; an
@@ -45,7 +53,7 @@ DEFAULT_PROFILE = "ID=default\nTITLE=hyprdebian"
 # Profiles 1 and up: (profile section text, extra command line arguments,
 # suffix of the menu label).
 EXTRA_PROFILES = [
-    ("ID=recovery\nTITLE=ZFS recovery (BusyBox shell)", ["break=premount", "vt.global_cursor_default=1"],
+    ("ID=recovery\nTITLE=ZFS recovery (BusyBox shell)", ["hd.recovery", "vt.global_cursor_default=1"],
      " (recovery)"),
 ]
 
@@ -54,7 +62,7 @@ PROFILE_SUFFIXES = [""] + [suffix for _, _, suffix in EXTRA_PROFILES]
 
 
 def base_cmdline(args):
-    words = [f"root={args.root}", "ro"]
+    words = [f"root={args.root}", "ro", "panic=0"]
     if args.quiet:
         words.append("quiet")
     if args.splash:
