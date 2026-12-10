@@ -64,8 +64,10 @@ elif command == "zfs":
         with open(os.path.join(state, "received-" + args[-1].replace("/", "_")), "a") as f:
             f.write(sys.stdin.read())
 elif command == "zstd":
-    if "-dc" in args:
+    if "-dc" in args and not args[-1].startswith("-"):
         with open(args[-1]) as f:
             sys.stdout.write(f.read())
+    elif "-dc" in args:
+        sys.stdout.write(sys.stdin.read())
     else:
         sys.stdout.write(sys.stdin.read())

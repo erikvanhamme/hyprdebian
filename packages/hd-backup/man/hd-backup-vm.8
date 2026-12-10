@@ -15,6 +15,39 @@ files, is refused.
 CD-ROM and floppy drives are left out.
 Run it as root.
 .PP
+.I dir
+must exist, so a backup never lands on the root filesystem when the pool of
+the backups is not mounted; only the folder
+.I vm
+in it is created.
+Neither
+.I dir
+nor any folder on the way to it, nor
+.IR dir / vm ,
+may be a symlink: give the real path.
+An existing
+.IR dir / vm
+must belong to
+.I owner
+or to root.
+.PP
+.I owner
+can change everything in
+.IR dir / vm ,
+also while a run works there, so
+.B hd\-backup\-vm
+works through an open file descriptor of that folder and never follows a
+symlink in it.
+Every file of a run is written to a new temporary file, given to
+.I owner
+with mode 0644, and renamed into place at the end, the sequence file last.
+A symlink at the name of a file of the run fails the backup; a regular file
+there, like a stream of a run that was killed, is replaced.
+The folder and the files of the run are given to
+.IR owner ;
+the files of earlier runs keep their owner.
+A sequence file that cannot be read is an error.
+.PP
 A run:
 .IP 1. 4
 dumps the XML of the VM and copies its NVRAM when it boots with UEFI;
@@ -34,9 +67,8 @@ writes a ZFS stream of every disk through
 a full stream for a disk without earlier streams, otherwise an incremental
 one from the snapshot of the last backup;
 .IP 5. 4
-records the next sequence number and the new snapshot, destroys the older
-backup snapshots, and gives all files of the backup to
-.IR owner .
+puts the XML, the NVRAM and the streams in place, records the next sequence
+number and the new snapshot, and destroys the older backup snapshots.
 .PP
 When a run does not finish, the guest is thawed, and the snapshots and files
 of the run are removed again, so the next run continues from the last backup
@@ -69,8 +101,8 @@ Restore them in order, see
 The next sequence number and the snapshot of the last backup.
 .PP
 .TP
-.IR /run/lock/hd\-backup\-vm\- vm .lock
-The lock of a running backup.
+.IR /run/hd\-backup\-vm/ vm .lock
+The lock of a running backup, in a folder only root can write.
 .TP
 .I /run/hd\-work.lock
 The work lock, of

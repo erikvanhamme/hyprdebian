@@ -17,6 +17,8 @@ import unittest
 
 from unittest import mock
 
+from helpers import snapshot
+
 PACKAGE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 # hyprdebian.work of this checkout, before that of an installed hd-base.
 sys.path.insert(0, os.path.join(PACKAGE, '..', 'hd-base', 'lib'))
@@ -94,7 +96,7 @@ class FakeSystem:
         self.bin = os.path.join(self.root, 'bin')
         self.backups = os.path.join(self.root, 'backups')
         self.nvram = os.path.join(self.root, 'nvram', 'git_VARS.fd')
-        for path in (self.state, self.bin, os.path.dirname(self.nvram)):
+        for path in (self.state, self.bin, self.backups, os.path.dirname(self.nvram)):
             os.makedirs(path)
         for name in ('virsh', 'zfs', 'zstd'):
             os.symlink(FAKE_COMMAND, os.path.join(self.bin, name))
@@ -141,10 +143,10 @@ class FakeSystem:
         with open(os.path.join(self.state, 'log')) as f:
             return [json.loads(line) for line in f]
 
-    def backup(self, vm='git'):
+    def backup(self, vm='git', backups=None, owner=None):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            status = backup_vm.main([vm, self.backups, getpass.getuser()])
+            status = backup_vm.main([vm, backups or self.backups, owner or getpass.getuser()])
         return status, out.getvalue()
 
     def files(self):
@@ -174,24 +176,40 @@ class TestBackupVmParsing(unittest.TestCase):
         self.assertEqual(backup_vm.pool_snapshots(['rpool/a', 'dpool/b', 'rpool/c'], 's'),
                          {'rpool': ['rpool/a@s', 'rpool/c@s'], 'dpool': ['dpool/b@s']})
 
+    def open_folder(self, path):
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        return fd
+
     def test_sequence_file(self):
         with tempfile.TemporaryDirectory() as tmp:
+            folder = self.open_folder(tmp)
             path = os.path.join(tmp, 'git.sequence')
-            self.assertEqual(backup_vm.read_sequence(path), (0, ''))
+            self.assertEqual(backup_vm.read_sequence(folder, 'git.sequence', path), (0, ''))
             with open(path, 'w') as f:
                 f.write('3\n')
-            self.assertEqual(backup_vm.read_sequence(path), (3, ''))
+            self.assertEqual(backup_vm.read_sequence(folder, 'git.sequence', path), (3, ''))
             with open(path, 'w') as f:
                 f.write('4 backup-20261017_033000\n')
-            self.assertEqual(backup_vm.read_sequence(path), (4, 'backup-20261017_033000'))
+            self.assertEqual(backup_vm.read_sequence(folder, 'git.sequence', path),
+                             (4, 'backup-20261017_033000'))
+
+    def test_malformed_sequence_file_is_an_error(self):
+        for text in ('', 'x\n', '-1\n', '1 2 3\n', '1 ../../etc\n', '1 backup-x\n',
+                     '1 backup-20261017_0330001\n', '\u0663\n'):
+            with self.assertRaises(backup_vm.BackupError, msg=text) as raised:
+                backup_vm.parse_sequence(text, '/b/git/git.sequence')
+            self.assertIn('/b/git/git.sequence cannot be read', str(raised.exception))
 
     def test_earlier_streams(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for name in ('rpool_vm_git.0000.zst', 'rpool_vm_git.0001.zst', 'rpool_vm_git2.0000.zst'):
+            for name in ('rpool_vm_git.0000.zst', 'rpool_vm_git.0001.zst', 'rpool_vm_git2.0000.zst',
+                         'rpool_vm_git.0000.zst.0a1b2c3d.tmp'):
                 open(os.path.join(tmp, name), 'w').close()
-            self.assertFalse(backup_vm.has_earlier_streams(tmp, 'rpool_vm_git', 0))
-            self.assertTrue(backup_vm.has_earlier_streams(tmp, 'rpool_vm_git', 1))
-            self.assertFalse(backup_vm.has_earlier_streams(tmp, 'rpool_vm', 5))
+            folder = self.open_folder(tmp)
+            self.assertFalse(backup_vm.has_earlier_streams(folder, 'rpool_vm_git', 0))
+            self.assertTrue(backup_vm.has_earlier_streams(folder, 'rpool_vm_git', 1))
+            self.assertFalse(backup_vm.has_earlier_streams(folder, 'rpool_vm', 5))
 
 
 class TestBackupVm(unittest.TestCase):
@@ -332,6 +350,16 @@ class TestBackupVm(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn('does not exist', out.getvalue())
 
+    def test_files_belong_to_the_owner_with_mode_0644(self):
+        status, out = self.system.backup()
+        self.assertEqual(status, 0, out)
+        folder = os.path.join(self.system.backups, 'git')
+        for name in self.system.files():
+            info = os.lstat(os.path.join(folder, name))
+            self.assertTrue(stat.S_ISREG(info.st_mode), name)
+            self.assertEqual(stat.S_IMODE(info.st_mode), 0o644, name)
+            self.assertEqual(info.st_uid, os.getuid(), name)
+
     def test_second_backup_of_the_same_vm_is_refused(self):
         lock_file = backup_vm.lock('git')
         try:
@@ -340,6 +368,128 @@ class TestBackupVm(unittest.TestCase):
             lock_file.close()
         self.assertEqual(status, 1)
         self.assertIn('already running', out)
+
+
+class TestBackupVmFolder(unittest.TestCase):
+    """The owner controls everything below <dir>/<vm>: root never follows a symlink there or in
+    the path to it, and changes no file it did not create."""
+
+    def setUp(self):
+        self.system = FakeSystem(self)
+        self.folder = os.path.join(self.system.backups, 'git')
+        # A file of the system that a symlink of the owner points at.
+        self.outside = os.path.join(self.system.root, 'outside')
+        os.makedirs(self.outside)
+        self.victim = os.path.join(self.outside, 'victim')
+        with open(self.victim, 'w') as f:
+            f.write('system file')
+
+    def assert_failed(self, status, out, message):
+        self.assertEqual(status, 1, out)
+        self.assertIn(message, out)
+        self.assertNotIn('Traceback', out)
+        self.assertEqual(self.system.snapshots(), [])
+
+    def test_symlink_at_a_stream_name_fails_the_backup(self):
+        os.makedirs(self.folder)
+        os.symlink(self.victim, os.path.join(self.folder, 'rpool_vm_git.0000.zst'))
+        before = snapshot(self.outside)
+        status, out = self.system.backup()
+        self.assert_failed(status, out, f'{self.folder}/rpool_vm_git.0000.zst is a symlink.')
+        self.assertEqual(snapshot(self.outside), before)
+        # The symlink is left alone, and the files of the run are gone again.
+        self.assertEqual(self.system.files(), ['rpool_vm_git.0000.zst'])
+        self.assertTrue(os.path.islink(os.path.join(self.folder, 'rpool_vm_git.0000.zst')))
+
+    def test_symlink_at_the_sequence_file_fails_the_backup(self):
+        self.system.backup()
+        os.remove(os.path.join(self.folder, 'git.sequence'))
+        os.symlink(self.victim, os.path.join(self.folder, 'git.sequence'))
+        before = snapshot(self.outside)
+        status, out = self.system.backup()
+        self.assertEqual(status, 1, out)
+        self.assertIn('git.sequence is a symlink.', out)
+        self.assertEqual(snapshot(self.outside), before)
+
+    def test_backup_folder_that_is_a_symlink_fails_the_backup(self):
+        os.symlink(self.outside, self.folder)
+        before = snapshot(self.outside)
+        status, out = self.system.backup()
+        self.assert_failed(status, out, f'{self.folder} is a symlink')
+        self.assertEqual(snapshot(self.outside), before)
+
+    def test_symlink_in_dir_fails_the_backup(self):
+        link = os.path.join(self.system.root, 'link')
+        os.symlink(self.system.backups, link)
+        status, out = self.system.backup(backups=os.path.join(link, '.'))
+        self.assert_failed(status, out, f'{link} is a symlink; give the real path.')
+        self.assertEqual(os.listdir(self.system.backups), [])
+
+    def test_missing_dir_fails_the_backup(self):
+        os.rmdir(self.system.backups)
+        status, out = self.system.backup()
+        self.assert_failed(status, out, f'the folder {self.system.backups} does not exist.')
+        self.assertFalse(os.path.exists(self.system.backups))
+
+    @unittest.skipIf(os.getuid() == 0, 'root is the owner every folder may have')
+    def test_folder_of_another_user_fails_the_backup(self):
+        # The folder belongs to the user of the tests, the owner of the backup is root.
+        os.makedirs(self.folder)
+        status, out = self.system.backup(owner='root')
+        self.assert_failed(status, out, f'{self.folder} belongs to another user.')
+        self.assertEqual(self.system.files(), [])
+
+    def test_malformed_sequence_file_fails_the_backup(self):
+        self.system.backup()
+        for text in ('x\n', '2 ../../etc/passwd\n'):
+            with open(os.path.join(self.folder, 'git.sequence'), 'w') as f:
+                f.write(text)
+            files = self.system.files()
+            status, out = self.system.backup()
+            self.assertEqual(status, 1, out)
+            self.assertIn('git.sequence cannot be read', out)
+            self.assertNotIn('Traceback', out)
+            self.assertEqual(self.system.files(), files)
+
+    def test_leftover_regular_stream_is_replaced(self):
+        self.system.backup()
+        with open(os.path.join(self.folder, 'rpool_vm_git.0001.zst'), 'w') as f:
+            f.write('stream of a run that was killed')
+        status, out = self.system.backup()
+        self.assertEqual(status, 0, out)
+        self.assertEqual(self.system.read('rpool_vm_git.0001.zst'),
+                         'send -i @backup-20261017_033000 rpool/vm/git@backup-20261017_033001\n')
+
+    def test_no_temporary_files_stay_behind(self):
+        self.system.backup()
+        self.system.fail('zfs', 'send')
+        self.system.backup()
+        self.assertFalse([name for name in self.system.files() if name.endswith('.tmp')])
+
+    def test_name_of_a_vm_is_not_a_path(self):
+        for vm in ('', '.', '..', '../etc', 'a/b'):
+            status, out = self.system.backup(vm=vm)
+            self.assertEqual(status, 1, vm)
+            self.assertIn('is not the name of a VM', out)
+        self.assertEqual(os.listdir(self.system.backups), [])
+
+    def test_lock_is_in_a_folder_of_root(self):
+        # FakeSystem replaces LOCK_DIR, so the folder of the installed tool is read from its source.
+        with open(os.path.join(PACKAGE, 'hd-backup-vm')) as f:
+            self.assertIn('\nLOCK_DIR = "/run/hd-backup-vm"\n', f.read())
+        lock_dir = os.path.join(self.system.root, 'run', 'hd-backup-vm')
+        with mock.patch.object(backup_vm, 'LOCK_DIR', lock_dir):
+            status, out = self.system.backup()
+        self.assertEqual(status, 0, out)
+        self.assertEqual(os.listdir(lock_dir), ['git.lock'])
+
+    def test_symlink_at_the_lock_fails_the_backup(self):
+        os.symlink(self.victim, os.path.join(self.system.root, 'git.lock'))
+        before = snapshot(self.outside)
+        status, out = self.system.backup()
+        self.assertEqual(status, 1, out)
+        self.assertEqual(snapshot(self.outside), before)
+        self.assertFalse(os.path.exists(self.folder))
 
 
 class TestBackupVms(unittest.TestCase):
@@ -478,6 +628,54 @@ class TestRestoreVm(unittest.TestCase):
         status, out = self.restore([])
         self.assertEqual(status, 1)
         self.assertIn('XML config file not found', out)
+
+    def assert_refused(self, message):
+        status, out = self.restore(['', '', ''])
+        self.assertEqual(status, 1, out)
+        self.assertIn(message, out)
+        self.assertNotIn('Traceback', out)
+        self.assertFalse(os.path.exists(os.path.join(self.system.state, 'defined.xml')))
+        return out
+
+    def replace_with_symlink(self, name):
+        """Moves a file of the backup out of the folder and puts a symlink to it in its place."""
+        path = os.path.join(self.backup_dir, name)
+        moved = os.path.join(self.system.root, name)
+        os.rename(path, moved)
+        os.symlink(moved, path)
+        return path
+
+    def test_symlinked_xml_is_refused(self):
+        path = self.replace_with_symlink('git.xml')
+        self.assert_refused(f'{path} is a symlink.')
+
+    def test_symlinked_vars_file_is_refused_before_a_receive(self):
+        path = self.replace_with_symlink('git_VARS.fd')
+        self.assert_refused(f'{path} is a symlink.')
+        self.assertNotIn('receive', json.dumps(self.system.calls()))
+
+    def test_symlinked_stream_is_refused(self):
+        path = self.replace_with_symlink('rpool_vm_git.0001.zst')
+        self.assert_refused(f'{path} is a symlink.')
+
+    def test_symlinked_backup_dir_is_refused(self):
+        link = os.path.join(self.system.root, 'git')
+        os.symlink(os.path.join(self.system.backups, 'git'), link)
+        self.backup_dir = link
+        self.assert_refused(f'{link} is a symlink; give the real path.')
+
+    def test_symlink_in_the_path_of_backup_dir_is_refused(self):
+        link = os.path.join(self.system.root, 'link')
+        os.symlink(self.system.backups, link)
+        self.backup_dir = os.path.join(link, 'git')
+        self.assert_refused(f'{link} is a symlink; give the real path.')
+
+    def test_zstd_reads_the_stream_from_its_fd(self):
+        status, out = self.restore(['', '', ''])
+        self.assertEqual(status, 0, out)
+        zstd = [call for call in self.system.calls() if call[0] == 'zstd' and '-dc' in call]
+        self.assertTrue(zstd)
+        self.assertTrue(all(call == ['zstd', '-q', '-dc'] for call in zstd), zstd)
 
     def test_failed_receive_stops_the_restore(self):
         self.system.fail('zfs', 'receive')

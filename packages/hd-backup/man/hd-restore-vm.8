@@ -16,6 +16,13 @@ of
 The name of the folder is the name of the VM in the backup.
 Run it as root.
 .PP
+Neither
+.I backup_dir
+nor any folder on the way to it may be a symlink: give the real path.
+The XML, the NVRAM and the streams are opened through an open file
+descriptor of the folder, and a symlink at their names is an error; the XML
+and the NVRAM are opened before anything is changed.
+.PP
 It restores the disks in the XML of the last finished backup; streams of
 disks that were removed from the VM are left alone.
 For each disk, it asks for the ZFS dataset to restore into; the default is

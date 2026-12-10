@@ -10,13 +10,19 @@ VM. The streams of every disk in the XML of the backup are received in order int
 the one of the original VM or another one, asked for each disk. The VM is then defined in libvirt,
 under <new_name> when given, with its NVRAM. It asks whether the network interfaces get new MAC
 addresses.
+
+<backup_dir> belongs to the owner of the backup, who can change it at any time, so it is opened
+without following a symlink anywhere in its path, and the XML, the NVRAM and the streams are opened
+through the fd of that folder, never through a symlink.
 """
 
 import argparse
+import errno
 import io
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -28,16 +34,87 @@ from hyprdebian import work
 ZVOL_PREFIX = "/dev/zvol/"
 # The stream files: <dataset with underscores>.<sequence of 4 digits>.zst.
 STREAM = re.compile(r"^(?P<name>.+)\.(?P<seq>[0-9]{4})\.zst$")
+# A folder on the way to the backup folder, and the backup folder itself, are never a symlink.
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+# A file of the backup folder. O_NONBLOCK keeps a FIFO from blocking the open.
+READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 
 
 class RestoreError(Exception):
     pass
 
 
-def parse_xml(path):
-    """Parses the XML of a VM. The namespaces in it, like the one of qemu:commandline, are
-    registered, so the XML that is written keeps their prefixes."""
-    with open(path, "rb") as f:
+def is_symlink(error, name, dir_fd):
+    """Returns whether an open with O_NOFOLLOW failed with error because name is a symlink. With
+    O_DIRECTORY, Linux gives ENOTDIR for a symlink, not ELOOP."""
+    if error.errno == errno.ELOOP:
+        return True
+    if error.errno != errno.ENOTDIR:
+        return False
+
+    try:
+        return stat.S_ISLNK(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode)
+    except OSError:
+        return False
+
+
+def open_dir_path(path):
+    """Opens a folder from / one component at a time and returns its fd. A symlink anywhere in the
+    path is an error that names it."""
+    fd = os.open("/", DIR_FLAGS)
+    current = "/"
+    try:
+        for name in os.path.abspath(path).split("/"):
+            if not name:
+                continue
+
+            current = os.path.join(current, name)
+            try:
+                next_fd = os.open(name, DIR_FLAGS, dir_fd=fd)
+            except FileNotFoundError:
+                raise RestoreError(f"the folder {current} does not exist.")
+            except OSError as error:
+                if is_symlink(error, name, fd):
+                    raise RestoreError(f"{current} is a symlink; give the real path.")
+                if error.errno == errno.ENOTDIR:
+                    raise RestoreError(f"{current} is not a folder.")
+                raise
+
+            os.close(fd)
+            fd = next_fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+    return fd
+
+
+def open_file(folder, name, path):
+    """Opens a regular file of the backup folder to read, never through a symlink. Returns None
+    when it does not exist."""
+    try:
+        fd = os.open(name, READ_FLAGS, dir_fd=folder)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise RestoreError(f"{path} is a symlink.")
+        raise
+
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise RestoreError(f"{path} is not a regular file.")
+
+    # The reads block as usual.
+    os.set_blocking(fd, True)
+    return fd
+
+
+def parse_xml(fd):
+    """Parses the XML of a VM from the file open at fd, and closes it. The namespaces in it, like
+    the one of qemu:commandline, are registered, so the XML that is written keeps their
+    prefixes."""
+    with os.fdopen(fd, "rb") as f:
         data = f.read()
 
     for _, (prefix, uri) in ET.iterparse(io.BytesIO(data), events=("start-ns",)):
@@ -66,17 +143,17 @@ def clean_name(dataset):
     return dataset.replace("/", "_")
 
 
-def find_streams(backup_dir):
-    """Returns the stream files in the backup folder per cleaned dataset name, in sequence order."""
+def find_streams(folder):
+    """Returns the names of the stream files in the backup folder open at fd folder, per cleaned
+    dataset name, in sequence order."""
     streams = {}
 
-    for entry in os.listdir(backup_dir):
+    for entry in os.listdir(folder):
         match = STREAM.match(entry)
         if match:
             streams.setdefault(match.group("name"), []).append((int(match.group("seq")), entry))
 
-    return {name: [os.path.join(backup_dir, entry) for _, entry in sorted(files)]
-            for name, files in streams.items()}
+    return {name: [entry for _, entry in sorted(files)] for name, files in streams.items()}
 
 
 def ask(prompt, default=""):
@@ -85,9 +162,17 @@ def ask(prompt, default=""):
     return answer or default
 
 
-def receive_stream(stream, dataset):
-    """Receives one zstd compressed stream into a dataset."""
-    zstd = subprocess.Popen(["zstd", "-q", "-dc", stream], stdout=subprocess.PIPE)
+def receive_stream(folder, name, path, dataset):
+    """Receives the zstd compressed stream name of the backup folder into a dataset. zstd reads it
+    from the fd that was opened, not from its path."""
+    fd = open_file(folder, name, path)
+    if fd is None:
+        raise RestoreError(f"{path} is gone.")
+
+    try:
+        zstd = subprocess.Popen(["zstd", "-q", "-dc"], stdin=fd, stdout=subprocess.PIPE)
+    finally:
+        os.close(fd)
     receive = subprocess.Popen(["zfs", "receive", "-F", dataset], stdin=zstd.stdout)
     # Only zfs receive reads the stream, so zstd stops when zfs receive fails.
     zstd.stdout.close()
@@ -95,7 +180,7 @@ def receive_stream(stream, dataset):
     zstd_status = zstd.wait()
 
     if receive_status != 0 or zstd_status != 0:
-        raise RestoreError(f"receiving {stream} into {dataset} failed.")
+        raise RestoreError(f"receiving {path} into {dataset} failed.")
 
 
 def rename_vm(root, new_name):
@@ -121,15 +206,37 @@ def remove_macs(root):
 
 
 def restore(backup_dir, new_name):
-    backup_dir = os.path.normpath(backup_dir)
+    """Opens the backup folder, its XML and its NVRAM, before anything is changed, and restores
+    the VM from them."""
+    backup_dir = os.path.abspath(backup_dir)
     old_name = os.path.basename(backup_dir)
-    new_name = new_name or old_name
-
     xml_src = os.path.join(backup_dir, f"{old_name}.xml")
     vars_src = os.path.join(backup_dir, f"{old_name}_VARS.fd")
 
-    if not os.path.isfile(xml_src):
-        raise RestoreError(f"XML config file not found at {xml_src}")
+    folder = open_dir_path(backup_dir)
+    try:
+        xml_fd = open_file(folder, f"{old_name}.xml", xml_src)
+        if xml_fd is None:
+            raise RestoreError(f"XML config file not found at {xml_src}")
+        tree = parse_xml(xml_fd)
+
+        vars_fd = open_file(folder, f"{old_name}_VARS.fd", vars_src)
+        vars_file = os.fdopen(vars_fd, "rb") if vars_fd is not None else None
+        try:
+            restore_from(folder, backup_dir, tree, vars_file, new_name)
+        finally:
+            if vars_file is not None:
+                vars_file.close()
+    finally:
+        os.close(folder)
+
+
+def restore_from(folder, backup_dir, tree, vars_file, new_name):
+    """Restores the VM from the backup folder backup_dir, open at fd folder, with its XML tree and
+    its NVRAM vars_file, None when it has none."""
+    old_name = os.path.basename(backup_dir)
+    new_name = new_name or old_name
+    xml_src = os.path.join(backup_dir, f"{old_name}.xml")
 
     print("==========================================")
     print(f" Starting Restore for: {old_name}")
@@ -137,14 +244,13 @@ def restore(backup_dir, new_name):
     print("==========================================")
 
     # 1. The datasets to restore are the disks in the XML of the last finished backup.
-    tree = parse_xml(xml_src)
     root = tree.getroot()
     sources = zvol_sources(root)
     if not sources:
         raise RestoreError(f"No ZFS volumes found in {xml_src}")
 
     datasets = [source.get("dev")[len(ZVOL_PREFIX):] for source in sources]
-    streams = find_streams(backup_dir)
+    streams = find_streams(folder)
 
     for dataset in datasets:
         if clean_name(dataset) not in streams:
@@ -181,9 +287,10 @@ def restore(backup_dir, new_name):
         print(f"Restoring to target dataset: {target}")
 
         for stream in streams[clean_name(dataset)]:
-            seq = STREAM.match(os.path.basename(stream)).group("seq")
-            print(f"  -> Applying stream chunk #{seq} ({stream})...", flush=True)
-            receive_stream(stream, target)
+            seq = STREAM.match(stream).group("seq")
+            path = os.path.join(backup_dir, stream)
+            print(f"  -> Applying stream chunk #{seq} ({path})...", flush=True)
+            receive_stream(folder, stream, path, target)
 
         print(f"Successfully restored {target}")
 
@@ -204,10 +311,11 @@ def restore(backup_dir, new_name):
     # 6. The NVRAM of a VM that boots with UEFI.
     nvram = root.find("./os/nvram")
     nvram_target = nvram.text.strip() if nvram is not None and nvram.text else ""
-    if os.path.isfile(vars_src) and nvram_target:
+    if vars_file is not None and nvram_target:
         print(f"Restoring UEFI NVRAM VARS file to {nvram_target}...")
         os.makedirs(os.path.dirname(nvram_target), exist_ok=True)
-        shutil.copyfile(vars_src, nvram_target)
+        with open(nvram_target, "wb") as dst:
+            shutil.copyfileobj(vars_file, dst)
 
     # 7. The VM in libvirt.
     print("Registering VM definition with libvirt...")

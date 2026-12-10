@@ -116,9 +116,17 @@ sudo hd-backup-vm <vm> <dir> <owner>
 2. Freezes the filesystems of a running guest with the QEMU guest agent. Without the agent, it warns and takes a crash-consistent snapshot. A VM that is shut off is not frozen: its disks are consistent as they are. A VM in another state, like paused, is not frozen either; it warns and takes a crash-consistent snapshot.
 3. Takes the snapshot `backup-<YYYYMMDD_HHMMSS>` of every disk, atomically per pool, and thaws a frozen guest right away.
 4. Writes a ZFS stream of every disk through `zstd`: a full stream for a disk without earlier streams, like the first run or a disk added to the VM, otherwise an incremental one from the snapshot of the last backup.
-5. Puts the XML and NVRAM in place, records the next sequence number and the new snapshot in `<vm>.sequence`, destroys the older `backup-` snapshots of the disks, and gives every file of the backup to `<owner>`.
+5. Puts the streams, the XML and the NVRAM in place, records the next sequence number and the new snapshot in `<vm>.sequence`, and destroys the older `backup-` snapshots of the disks.
 
-The streams and the sequence file are on disk before the old snapshots are destroyed. When a run does not finish, also on a signal, the guest is thawed and the snapshots and files of the run are removed again, so the next run continues from the last backup that did finish. Only one backup of a VM runs at a time; a second one is refused. When the snapshot of the last backup is gone, the backup cannot be continued: move the folder away, and the next run starts with full streams again.
+The streams and the sequence file are on disk before the old snapshots are destroyed. When a run does not finish, also on a signal, the guest is thawed and the snapshots and files of the run are removed again, so the next run continues from the last backup that did finish. Only one backup of a VM runs at a time, with the lock `/run/hd-backup-vm/<vm>.lock` in a folder only root can write; a second one is refused. When the snapshot of the last backup is gone, the backup cannot be continued: move the folder away, and the next run starts with full streams again.
+
+`<dir>` must exist, so a backup never lands on the root filesystem when the pool of the backups is not mounted; only `<vm>` in it is created, with mode 0755. Neither `<dir>`, nor a folder on the way to it, nor `<dir>/<vm>` may be a symlink: configure the real path. An existing `<dir>/<vm>` must belong to `<owner>` or to root; a folder of another user is refused.
+
+`<owner>` can change everything in `<dir>/<vm>`, also while a run works there, and `hd-backup-vm` runs as root, so it opens the folder once and does everything in it through that open folder, never following a symlink:
+- Every file of the run, the streams, the XML, the NVRAM and the sequence file, is written to a new temporary file, given to `<owner>` with mode 0644 through the file it was written with, and renamed into place at the end, the sequence file last. A symlink at one of those names fails the backup; a regular file there, like a stream of a run that was killed, is replaced.
+- The folder and the files of the run are given to `<owner>`; nothing else is changed. When the `owner` of a VM changes, the files of earlier runs keep their owner.
+- A run that does not finish removes only the names it created.
+- A sequence file that cannot be read, or whose snapshot is not a `backup-YYYYMMDD_HHMMSS`, fails the backup with a message.
 
 The backup folder holds:
 
@@ -154,7 +162,7 @@ journalctl -u hd-backup-vms.service
 sudo hd-restore-vm <backup_dir> [<new_name>]
 ```
 
-`hd-restore-vm` restores the VM from its backup folder `<dir>/<vm>`; the name of the folder is the name of the VM in the backup. It restores the disks in the XML of the backup and leaves the streams of removed disks alone. It asks:
+`hd-restore-vm` restores the VM from its backup folder `<dir>/<vm>`; the name of the folder is the name of the VM in the backup. As with `hd-backup-vm`, neither the folder nor one on the way to it may be a symlink, and the XML, the NVRAM and the streams are opened through the open folder; a symlink at their names is an error. The XML and the NVRAM are opened before anything is changed. It restores the disks in the XML of the backup and leaves the streams of removed disks alone. It asks:
 - for each disk, the ZFS dataset to restore into; the default is the dataset of the original VM. The streams are received in order with `zfs receive -F`, which overwrites a dataset that already exists;
 - whether the network interfaces get new MAC addresses, so a copy does not clash with the original on the network; the default keeps them.
 

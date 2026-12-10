@@ -9,31 +9,47 @@ The backup goes to <dir>/<vm>: the XML of the VM, its NVRAM when it boots with U
 compressed ZFS stream per disk and run, <dataset>.<sequence>.zst, with the slashes of the dataset
 replaced by underscores. The first run of a disk writes a full stream, every following run an
 incremental one from the snapshot of the run before. <vm>.sequence holds the next sequence number
-and that snapshot. The files are given to the user <owner>.
+and that snapshot. The folder and the files of the run are given to the user <owner>.
+
+The owner can change everything below <dir>/<vm> at any time, also while a run works there, so the
+backup folder is opened once, without following a symlink anywhere in its path, and every file in
+it is read, created, renamed and removed through the fd of that folder, never by path.
 """
 
 import argparse
+import errno
 import fcntl
 import os
 import pwd
 import re
+import secrets
 import shutil
 import signal
+import stat
 import subprocess
 import sys
-import tempfile
 import time
 import xml.etree.ElementTree as ET
 
 sys.dont_write_bytecode = True
 from hyprdebian import work
 
-LOCK_DIR = "/run/lock"
+# The locks of the backups, one per VM, in a folder only root can write.
+LOCK_DIR = "/run/hd-backup-vm"
 # The snapshots of the backups are named backup-<timestamp>.
 SNAP_PREFIX = "backup-"
+SNAPSHOT = re.compile(r"^backup-[0-9]{8}_[0-9]{6}$")
 ZVOL_PREFIX = "/dev/zvol/"
 # The stream files: <dataset with underscores>.<sequence of 4 digits>.zst.
 STREAM = re.compile(r"^(?P<name>.+)\.(?P<seq>[0-9]{4})\.zst$")
+# A folder on the way to the backup folder, and the backup folder itself, are never a symlink.
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+# A file of the backup folder that is read. O_NONBLOCK keeps a FIFO from blocking the open.
+READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+# A temporary file of the run, a new name of its own.
+CREATE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+# The sequence file holds two short fields.
+SEQUENCE_MAX = 4096
 
 
 class BackupError(Exception):
@@ -91,24 +107,137 @@ def clean_name(dataset):
     return dataset.replace("/", "_")
 
 
-def read_sequence(path):
+def is_symlink(error, name, dir_fd):
+    """Returns whether an open with O_NOFOLLOW failed with error because name is a symlink. With
+    O_DIRECTORY, Linux gives ENOTDIR for a symlink, not ELOOP."""
+    if error.errno == errno.ELOOP:
+        return True
+    if error.errno != errno.ENOTDIR:
+        return False
+
+    try:
+        return stat.S_ISLNK(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode)
+    except OSError:
+        return False
+
+
+def open_dir_path(path):
+    """Opens a folder from / one component at a time and returns its fd. A symlink anywhere in the
+    path is an error that names it, so nothing below can be redirected to another place."""
+    fd = os.open("/", DIR_FLAGS)
+    current = "/"
+    try:
+        for name in os.path.abspath(path).split("/"):
+            if not name:
+                continue
+
+            current = os.path.join(current, name)
+            try:
+                next_fd = os.open(name, DIR_FLAGS, dir_fd=fd)
+            except FileNotFoundError:
+                raise BackupError(f"the folder {current} does not exist.")
+            except OSError as error:
+                if is_symlink(error, name, fd):
+                    raise BackupError(f"{current} is a symlink; give the real path.")
+                if error.errno == errno.ENOTDIR:
+                    raise BackupError(f"{current} is not a folder.")
+                raise
+
+            os.close(fd)
+            fd = next_fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+    return fd
+
+
+def open_backup_dir(backup_root, vm, uid):
+    """Opens the backup folder <dir>/<vm> and returns its fd. <dir> must exist, only <vm> is
+    created. An existing <vm> must belong to the owner or to root; it is given to the owner."""
+    root_fd = open_dir_path(backup_root)
+    path = os.path.join(os.path.abspath(backup_root), vm)
+    try:
+        try:
+            os.mkdir(vm, 0o755, dir_fd=root_fd)
+        except FileExistsError:
+            pass
+
+        try:
+            fd = os.open(vm, DIR_FLAGS, dir_fd=root_fd)
+        except OSError as error:
+            if is_symlink(error, vm, root_fd):
+                raise BackupError(f"{path} is a symlink; the backup folder must be a real folder.")
+            if error.errno == errno.ENOTDIR:
+                raise BackupError(f"{path} is not a folder.")
+            raise
+    finally:
+        os.close(root_fd)
+
+    try:
+        owner_uid = os.fstat(fd).st_uid
+        if owner_uid not in (0, uid):
+            raise BackupError(f"{path} belongs to another user.")
+        os.fchown(fd, uid, -1)
+    except BaseException:
+        os.close(fd)
+        raise
+
+    return fd
+
+
+def open_file(folder, name, path):
+    """Opens a regular file of the backup folder to read, never through a symlink. Returns None
+    when it does not exist."""
+    try:
+        fd = os.open(name, READ_FLAGS, dir_fd=folder)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise BackupError(f"{path} is a symlink.")
+        raise
+
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise BackupError(f"{path} is not a regular file.")
+
+    return fd
+
+
+def parse_sequence(text, path):
     """Returns the next sequence number and the snapshot the last backup ended at. Sequence files
     from before that snapshot was recorded only hold the number."""
+    fields = text.split()
+    if (not 1 <= len(fields) <= 2 or not fields[0].isascii() or not fields[0].isdigit()
+            or (len(fields) == 2 and not SNAPSHOT.match(fields[1]))):
+        raise BackupError(f"{path} cannot be read: it holds no sequence number and "
+                          f"{SNAP_PREFIX}YYYYMMDD_HHMMSS snapshot.")
+
+    return int(fields[0]), fields[1] if len(fields) == 2 else ""
+
+
+def read_sequence(folder, name, path):
+    """Reads the sequence file of the backup folder, see parse_sequence. Without one, the backup
+    starts at 0."""
+    fd = open_file(folder, name, path)
+    if fd is None:
+        return 0, ""
+
+    with os.fdopen(fd, "rb") as f:
+        data = f.read(SEQUENCE_MAX + 1)
+
     try:
-        with open(path) as f:
-            fields = f.read().split()
-    except FileNotFoundError:
-        return 0, ""
+        text = data.decode("ascii") if len(data) <= SEQUENCE_MAX else ""
+    except UnicodeDecodeError:
+        text = ""
 
-    if not fields:
-        return 0, ""
-
-    return int(fields[0]), fields[1] if len(fields) > 1 else ""
+    return parse_sequence(text, path)
 
 
-def has_earlier_streams(backup_dir, name, next_seq):
+def has_earlier_streams(folder, name, next_seq):
     """Returns whether the backup folder holds streams of the dataset from before this run."""
-    for entry in os.listdir(backup_dir):
+    for entry in os.listdir(folder):
         match = STREAM.match(entry)
         if match and match.group("name") == name and int(match.group("seq")) < next_seq:
             return True
@@ -141,64 +270,101 @@ def snapshot_exists(snapshot):
     return result.returncode == 0
 
 
-def send_stream(send_args, out_file):
-    """Writes a ZFS stream through zstd to a file, and flushes it to disk."""
-    with open(out_file, "wb") as out:
-        send = subprocess.Popen(send_args, stdout=subprocess.PIPE)
-        zstd = subprocess.Popen(["zstd", "-q", "-T0"], stdin=send.stdout, stdout=out)
-        # Only zstd reads the stream, so zfs send stops when zstd fails.
-        send.stdout.close()
-        zstd_status = zstd.wait()
-        send_status = send.wait()
+def send_stream(send_args, out, path):
+    """Writes a ZFS stream through zstd to the file open at fd out."""
+    send = subprocess.Popen(send_args, stdout=subprocess.PIPE)
+    zstd = subprocess.Popen(["zstd", "-q", "-T0"], stdin=send.stdout, stdout=out)
+    # Only zstd reads the stream, so zfs send stops when zstd fails.
+    send.stdout.close()
+    zstd_status = zstd.wait()
+    send_status = send.wait()
 
-        if send_status != 0 or zstd_status != 0:
-            raise BackupError(f"writing {out_file} failed.")
-
-        out.flush()
-        os.fsync(out.fileno())
-
-
-def fsync_dir(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    if send_status != 0 or zstd_status != 0:
+        raise BackupError(f"writing {path} failed.")
 
 
 def thaw_guest(vm):
     run("virsh", "qemu-agent-command", vm, '{"execute":"guest-fsfreeze-thaw"}', check=False)
 
 
-def chown_tree(path, owner):
-    shutil.chown(path, user=owner)
-    for root, dirs, files in os.walk(path):
-        for name in dirs + files:
-            shutil.chown(os.path.join(root, name), user=owner, follow_symlinks=False)
-
-
 def lock(vm):
     """Only one backup of a VM may run at a time, e.g. a manual run during the one of the timer.
     They would write the same stream files and destroy each other's snapshots. The lock is held
     until the process ends."""
-    lock_file = open(os.path.join(LOCK_DIR, f"hd-backup-vm-{vm}.lock"), "w")
+    os.makedirs(LOCK_DIR, mode=0o755, exist_ok=True)
+    fd = os.open(os.path.join(LOCK_DIR, f"{vm}.lock"),
+                 os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+    lock_file = os.fdopen(fd, "w")
     try:
         fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
+        lock_file.close()
         raise BackupError(f"a backup of {vm} is already running.")
 
     return lock_file
 
 
 class Run:
-    """The state of a run, for the cleanup when it does not finish."""
+    """The state of a run, for the cleanup when it does not finish. Everything in the backup folder
+    goes through its fd, folder, as the owner can change the folder at any time."""
 
     def __init__(self, vm):
         self.vm = vm
         self.frozen = False
         self.finished = False
         self.snapshots = []
-        self.out_files = []
+        self.folder = None
+        self.path = ""
+        self.uid = -1
+        # The names this run created in the backup folder, removed again when it does not finish.
+        self.created = []
+
+    def create(self, final):
+        """Creates a new temporary file for the file final of the backup folder. Returns its fd
+        and its name."""
+        for _ in range(100):
+            name = f"{final}.{secrets.token_hex(4)}.tmp"
+            try:
+                fd = os.open(name, CREATE_FLAGS, 0o600, dir_fd=self.folder)
+            except FileExistsError:
+                continue
+
+            self.created.append(name)
+            return fd, name
+
+        raise BackupError(f"no temporary file for {final} could be created in {self.path}.")
+
+    def close(self, fd):
+        """Gives a written file to the owner, through the fd it was written with, and flushes it to
+        disk."""
+        try:
+            os.fchown(fd, self.uid, -1)
+            os.fchmod(fd, 0o644)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def put_in_place(self, files):
+        """Renames the temporary files to their final names, in the order given; the last one is
+        renamed when the others are on disk. A symlink at a final name fails the backup; any other
+        file there is replaced. Streams stay names of the run, removed again when the run does not
+        finish."""
+        for _, final in files:
+            try:
+                st = os.stat(final, dir_fd=self.folder, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                raise BackupError(f"{os.path.join(self.path, final)} is a symlink.")
+
+        for index, (tmp, final) in enumerate(files):
+            # The files before the last one are on disk before it.
+            if index == len(files) - 1:
+                os.fsync(self.folder)
+            os.rename(tmp, final, src_dir_fd=self.folder, dst_dir_fd=self.folder)
+            self.created.remove(tmp)
+            if STREAM.match(final):
+                self.created.append(final)
 
     def cleanup(self):
         """Never leaves the guest frozen. When the backup did not finish, the snapshots and files
@@ -213,48 +379,56 @@ class Run:
             for snapshot in self.snapshots:
                 run("zfs", "destroy", snapshot, check=False)
 
-            for path in self.out_files:
-                try:
-                    os.remove(path)
-                except FileNotFoundError:
-                    pass
+            if self.folder is not None:
+                for name in self.created:
+                    try:
+                        os.unlink(name, dir_fd=self.folder)
+                    except FileNotFoundError:
+                        pass
+
+        if self.folder is not None:
+            os.close(self.folder)
+            self.folder = None
 
 
 def backup(vm, backup_root, owner, state):
     try:
-        pwd.getpwnam(owner)
+        state.uid = pwd.getpwnam(owner).pw_uid
     except KeyError:
         raise BackupError(f"the user {owner} does not exist.")
 
-    backup_dir = os.path.join(backup_root, vm)
-    seq_file = os.path.join(backup_dir, f"{vm}.sequence")
+    state.path = os.path.join(os.path.abspath(backup_root), vm)
+    state.folder = open_backup_dir(backup_root, vm, state.uid)
     snap = SNAP_PREFIX + time.strftime("%Y%m%d_%H%M%S")
-
-    os.makedirs(backup_dir, exist_ok=True)
+    # The temporary files of the run and their final names, put in place at the end.
+    files = []
 
     # 1. The XML of the VM. It replaces the one in the backup folder only when the backup
     # finishes, so the folder never holds an XML with disks that have no streams.
-    xml_path = os.path.join(backup_dir, f"{vm}.xml")
     xml = run("virsh", "dumpxml", "--migratable", vm, capture=True)
     datasets = vm_datasets(xml)
 
-    fd, xml_tmp = tempfile.mkstemp(dir=backup_dir, prefix=f"{vm}.xml.")
-    state.out_files.append(xml_tmp)
-    with os.fdopen(fd, "w") as f:
-        f.write(xml)
+    fd, tmp = state.create(f"{vm}.xml")
+    try:
+        os.write(fd, xml.encode())
+    finally:
+        state.close(fd)
+    files.append((tmp, f"{vm}.xml"))
 
     # 2. The NVRAM of a VM that boots with UEFI. It also replaces the one in the backup folder only
     # at the end.
-    vars_path = os.path.join(backup_dir, f"{vm}_VARS.fd")
-    vars_tmp = None
     nvram = nvram_path(run("virsh", "dumpxml", vm, capture=True))
     if nvram and os.path.isfile(nvram):
-        fd, vars_tmp = tempfile.mkstemp(dir=backup_dir, prefix=f"{vm}_VARS.fd.")
-        os.close(fd)
-        state.out_files.append(vars_tmp)
-        shutil.copyfile(nvram, vars_tmp)
+        fd, tmp = state.create(f"{vm}_VARS.fd")
+        try:
+            with open(nvram, "rb") as src, open(fd, "wb", closefd=False) as dst:
+                shutil.copyfileobj(src, dst)
+        finally:
+            state.close(fd)
+        files.append((tmp, f"{vm}_VARS.fd"))
 
-    next_seq, base_snap = read_sequence(seq_file)
+    seq_name = f"{vm}.sequence"
+    next_seq, base_snap = read_sequence(state.folder, seq_name, os.path.join(state.path, seq_name))
     seq = f"{next_seq:04d}"
 
     print(f"Starting backup sequence #{seq} for {vm}...")
@@ -288,53 +462,53 @@ def backup(vm, backup_root, owner, state):
         state.frozen = False
 
     # 6. A stream per disk, full or incremental.
+    streams = []
     for dataset in datasets:
         name = clean_name(dataset)
-        out_file = os.path.join(backup_dir, f"{name}.{seq}.zst")
-        state.out_files.append(out_file)
+        final = f"{name}.{seq}.zst"
+        out_file = os.path.join(state.path, final)
 
         # A dataset without earlier streams starts with a full backup, e.g. a disk added to the VM.
-        if not has_earlier_streams(backup_dir, name, next_seq):
+        if not has_earlier_streams(state.folder, name, next_seq):
             print(f"Performing FULL backup ({seq}) for {dataset}@{snap} -> {out_file}")
-            send_stream(["zfs", "send", f"{dataset}@{snap}"], out_file)
-            continue
+            send_args = ["zfs", "send", f"{dataset}@{snap}"]
+        else:
+            # Older sequence files do not record the base, then it is the newest earlier backup
+            # snapshot.
+            prev_snap = base_snap
+            if not prev_snap:
+                earlier = [other for other in backup_snapshots(dataset) if other != snap]
+                prev_snap = earlier[-1] if earlier else ""
 
-        # Older sequence files do not record the base, then it is the newest earlier backup
-        # snapshot.
-        prev_snap = base_snap
-        if not prev_snap:
-            earlier = [other for other in backup_snapshots(dataset) if other != snap]
-            prev_snap = earlier[-1] if earlier else ""
+            if not prev_snap or not snapshot_exists(f"{dataset}@{prev_snap}"):
+                raise BackupError(f"the base snapshot of {dataset} is gone, so the backups in "
+                                  f"{state.path} cannot be continued. Move that folder away to "
+                                  "start a new backup with a full stream.")
 
-        if not prev_snap or not snapshot_exists(f"{dataset}@{prev_snap}"):
-            raise BackupError(f"the base snapshot of {dataset} is gone, so the backups in "
-                              f"{backup_dir} cannot be continued. Move that folder away to start a "
-                              "new backup with a full stream.")
+            print(f"Performing INCREMENTAL backup ({seq}) from @{prev_snap} to @{snap} -> {out_file}")
+            send_args = ["zfs", "send", "-i", f"@{prev_snap}", f"{dataset}@{snap}"]
 
-        print(f"Performing INCREMENTAL backup ({seq}) from @{prev_snap} to @{snap} -> {out_file}")
-        send_stream(["zfs", "send", "-i", f"@{prev_snap}", f"{dataset}@{snap}"], out_file)
+        fd, tmp = state.create(final)
+        try:
+            send_stream(send_args, fd, out_file)
+        finally:
+            state.close(fd)
+        streams.append((tmp, final))
 
-    # 7. The XML and NVRAM of this run go in place.
-    os.chmod(xml_tmp, 0o644)
-    os.replace(xml_tmp, xml_path)
-    if vars_tmp is not None:
-        os.chmod(vars_tmp, 0o644)
-        os.replace(vars_tmp, vars_path)
+    # 7. The next sequence number and the new base snapshot, recorded in one step, so they always
+    # match.
+    fd, tmp = state.create(seq_name)
+    try:
+        os.write(fd, f"{next_seq + 1} {snap}\n".encode())
+    finally:
+        state.close(fd)
 
-    # 8. The next sequence number and the new base snapshot are recorded in one step, so they
-    # always match. The streams are already on disk, so a power cut cannot leave a sequence file
-    # that counts a truncated stream. The sequence file is on disk before the old base snapshots
-    # are destroyed.
-    fsync_dir(backup_dir)
-    fd, seq_tmp = tempfile.mkstemp(dir=backup_dir, prefix=f"{vm}.sequence.")
-    state.out_files.append(seq_tmp)
-    with os.fdopen(fd, "w") as f:
-        f.write(f"{next_seq + 1} {snap}\n")
-        f.flush()
-        os.fsync(f.fileno())
-    os.chmod(seq_tmp, 0o644)
-    os.replace(seq_tmp, seq_file)
-    fsync_dir(backup_dir)
+    # 8. The files of the run go in place, the sequence file last. The streams are already on
+    # disk, so a power cut cannot leave a sequence file that counts a truncated stream. The
+    # sequence file is on disk before the old base snapshots are destroyed.
+    state.put_in_place(streams + files + [(tmp, seq_name)])
+    os.fsync(state.folder)
+    state.created.clear()
     state.finished = True
 
     # 9. The current snapshot is the new base; the older backup snapshots are not needed anymore.
@@ -342,9 +516,6 @@ def backup(vm, backup_root, owner, state):
         for other in backup_snapshots(dataset):
             if other != snap:
                 run("zfs", "destroy", f"{dataset}@{other}", check=False)
-
-    # 10. The files of the backup belong to the owner.
-    chown_tree(backup_dir, owner)
 
     print(f"Backup #{seq} complete for {vm}.")
 
@@ -364,6 +535,10 @@ def main(argv=None):
 
     signal.signal(signal.SIGTERM, terminate)
     signal.signal(signal.SIGHUP, terminate)
+
+    if args.vm in ("", ".", "..") or "/" in args.vm:
+        print(f"Error: {args.vm} is not the name of a VM.", file=sys.stderr)
+        return 1
 
     state = Run(args.vm)
     try:
