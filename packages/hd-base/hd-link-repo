@@ -8,15 +8,19 @@ The package hd-base installs this as /usr/sbin/hd-link-repo.
     hd-link-repo --suite <suite>         switch to another suite, same repository
     hd-link-repo <url> --suite <suite>   switch both
 
-A switch downloads the signing key from the repository to the keyring that Signed-By names,
-writes the apt source /etc/apt/sources.list.d/hyprdebian.sources from the jinja2 template
-in /usr/share/hd-base/templates, and checks the new source with apt-get update. When that check
-fails, the old source and key are put back. Then it updates all package lists and writes the
-login banner again with hd-issue, which shows the suite. Run it as root to switch.
+With a URL, also the URL of the current repository, it copies the repository key from the host of
+the URL with scp, run as the user who ran sudo and logging in under that same name, so their ssh
+keys, ssh config and known_hosts apply. The key replaces the keyring that Signed-By names. A switch
+of suite alone keeps the key on the system. Then it writes the apt source
+/etc/apt/sources.list.d/hyprdebian.sources from the jinja2 template in /usr/share/hd-base/templates,
+and checks the new source with apt-get update. When that check fails, the old source and key are
+put back. Then it updates all package lists and writes the login banner again with hd-issue, which
+shows the suite. Run it with sudo to switch: root alone does not log in over ssh.
 """
 
 import argparse
 import os
+import pwd
 import re
 import subprocess
 import sys
@@ -26,11 +30,15 @@ import jinja2
 
 SOURCES = "/etc/apt/sources.list.d/hyprdebian.sources"
 KEYRING = "/usr/share/keyrings/hyprdebian-archive-keyring.pgp"
+# The public repository key on the host of the repository, where hd-repo-update exports it.
 KEY_FILE = "hyprdebian-archive-keyring.pgp"
-APT_HELPER = "/usr/lib/apt/apt-helper"
+REMOTE_KEY = f"/var/lib/hd-repo/{KEY_FILE}"
 HD_ISSUE = "/usr/sbin/hd-issue"
 SUITES = ("trixie", "unstable")
-URL_PATTERN = re.compile(r"https?://[^/\s]+(/\S*)?")
+# The host is a name, an IPv4 address or an IPv6 address in brackets, without a user, so it goes
+# to scp as it is.
+URL_PATTERN = re.compile(r"https?://(?P<host>[A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:.]+\])"
+                         r"(:[0-9]+)?(/\S*)?")
 
 TEMPLATE_DIR = "/usr/share/hd-base/templates"
 TEMPLATES = jinja2.Environment(loader=jinja2.FileSystemLoader(TEMPLATE_DIR),
@@ -79,16 +87,39 @@ def write(path, content):
     os.replace(tmp, path)
 
 
-def download_key(repo):
-    """Downloads the signing key of the repository, and returns it."""
-    url = repo + KEY_FILE
-    print(f"Downloading {url}", flush=True)
+def sudo_user():
+    """The user who ran sudo, who copies the key; stops when there is none."""
+    name = os.environ.get("SUDO_USER", "")
+    if name in ("", "root"):
+        fail("Copying the repository key needs the ssh login of a user, and root does not log in "
+             "over ssh: run hd-link-repo with sudo.")
+    try:
+        return pwd.getpwnam(name)
+    except KeyError:
+        fail(f"The user {name} of sudo does not exist.")
+
+
+def copy_key(host, user):
+    """Copies the repository key from the host with scp, as the user, and returns it."""
+    source = f"{user.pw_name}@{host}:{REMOTE_KEY}"
+    print(f"Copying the repository key from {source} as {user.pw_name}", flush=True)
     with tempfile.TemporaryDirectory() as tmp:
+        os.chown(tmp, user.pw_uid, user.pw_gid)
         path = os.path.join(tmp, KEY_FILE)
-        result = subprocess.run([APT_HELPER, "download-file", url, path], check=False)
+        result = subprocess.run(["runuser", "-u", user.pw_name, "--", "scp", source, path],
+                                check=False)
         if result.returncode != 0:
-            fail(f"Could not download the key from {url}.")
-        return read(path)
+            fail(f"Could not copy the repository key from {source}; nothing changed.")
+        # The directory belongs to the user, so the key is read without following a link.
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError as error:
+            fail(f"Could not read the copied repository key: {error.strerror}.")
+        with os.fdopen(fd, "rb") as f:
+            key = f.read()
+    if not key:
+        fail(f"The repository key copied from {source} is empty; nothing changed.")
+    return key
 
 
 def check_source():
@@ -118,7 +149,7 @@ def main():
         return
 
     if os.geteuid() != 0:
-        fail("This script must be run as root.")
+        fail("This script must be run as root, with sudo.")
 
     repo = args.url or old_repo
     suite = args.suite or old_suite
@@ -126,20 +157,28 @@ def main():
         fail(f"{SOURCES} has no repository; give its URL.")
     if suite is None:
         fail(f"{SOURCES} has no suite; give it with --suite.")
-    if not URL_PATTERN.fullmatch(repo):
+    match = URL_PATTERN.fullmatch(repo)
+    if not match:
         fail(f"{repo} is not a URL: it starts with http:// or https://, followed by the host, "
-             "without spaces.")
+             "without a user or spaces.")
     if not repo.endswith("/"):
         repo += "/"
 
-    key = download_key(repo)
+    # A URL brings the key of its repository; a switch of suite alone keeps the key there is.
+    old_key = read(KEYRING)
+    key = None
+    if args.url is not None:
+        key = copy_key(match.group("host"), sudo_user())
+    elif old_key is None:
+        fail(f"The system has no repository key in {KEYRING}; give the URL of the repository, "
+             "which copies it.")
     sources = TEMPLATES.get_template("hyprdebian.sources.j2").render(
         repo=repo, suite=suite, keyring=KEYRING).encode("utf-8")
 
-    old_key = read(KEYRING)
     old_sources = read(SOURCES)
-    os.makedirs(os.path.dirname(KEYRING), exist_ok=True)
-    write(KEYRING, key)
+    if key is not None:
+        os.makedirs(os.path.dirname(KEYRING), exist_ok=True)
+        write(KEYRING, key)
     write(SOURCES, sources)
 
     print(f"Checking {suite} of {repo}", flush=True)

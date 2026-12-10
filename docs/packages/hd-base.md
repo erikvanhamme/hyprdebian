@@ -1,7 +1,7 @@
 ## Introduction
 The package `hd-base` depends on the packages that every hyprdebian system has, so that they are installed with it and stay installed. Besides the settings below, a package it pulls in is set up the way that package does it.
 
-It installs `hd-up`, which upgrades the system after a ZFS snapshot, by hand and every week, `hd-rollback`, which undoes an upgrade from the recovery rows of the boot menu, `hd-reboot-check`, which tells whether a reboot is needed, as after a new kernel, `hd-reboot` and `hd-poweroff`, which reboot and power off the system on a desktop and without one, `hd-issue`, which writes the login banner, `hd-link-repo`, which switches the HyprDebian repository and suite of apt, `hd-firmware`, which finds and installs the firmware packages that the hardware needs, `hd-harden`, which hardens the SSH server, the kernel, the home directories and the firewall and sets the recovery password, `hd-zfs-passphrase`, which changes the passphrase of an encrypted ZFS pool, the files that new users get in their home directory, from `/etc/skel`, with `hd-sync-skel`, which brings them into an existing home directory, and a few settings of the system. The files of the package are in `etc/` and `usr/` in this repository, at the path they are installed to; those in `etc/` are conffiles.
+It installs `hd-up`, which upgrades the system after a ZFS snapshot, by hand and every week, `hd-rollback`, which undoes an upgrade from the recovery rows of the boot menu, `hd-reboot-check`, which tells whether a reboot is needed, as after a new kernel, `hd-reboot` and `hd-poweroff`, which reboot and power off the system on a desktop and without one, `hd-issue`, which writes the login banner, `hd-link-repo`, which switches the HyprDebian repository and suite of apt and copies the repository key with scp, `hd-firmware`, which finds and installs the firmware packages that the hardware needs, `hd-harden`, which hardens the SSH server, the kernel, the home directories and the firewall and sets the recovery password, `hd-zfs-passphrase`, which changes the passphrase of an encrypted ZFS pool, the files that new users get in their home directory, from `/etc/skel`, with `hd-sync-skel`, which brings them into an existing home directory, and a few settings of the system. The files of the package are in `etc/` and `usr/` in this repository, at the path they are installed to; those in `etc/` are conffiles.
 
 It also holds the parts that every hyprdebian system shares, each with a page of its own:
 - [hd-config](hd-config.md): the hyprdebian configuration in `/etc/hyprdebian/config.json`, where hyprdebian packages keep their settings, and that of each user in `~/.config/hyprdebian/config.json`, with `hd-config-update` and `hd-config-remove`;
@@ -88,6 +88,7 @@ packages/hd-base/man/hd-firmware.8
 packages/hd-base/man/hd-zfs-passphrase.8
 packages/hd-base/tests/test_firmware.py
 packages/hd-base/tests/test_issue.py
+packages/hd-base/tests/test_link_repo.py
 packages/hd-base/tests/test_reboot_check.py
 packages/hd-base/tests/test_up.py
 packages/hd-base/tests/test_rollback.py
@@ -108,7 +109,7 @@ The installer starts from the minimal base of Debian, the `minbase` variant of d
 | hyprdebian | `python3` and `sudo`, for `hd-up`; `python3-jinja2`, for `hd-link-repo`, `hd-harden` and `hd-network-render`; `kbd`, for Num Lock on the console; `kmod`, for `hd-firmware`; `libmd4c0`, `libstdc++6`, `libgcc-s1` and `libc6`, for `hd-mdview`, which `dpkg-shlibdeps` finds. |
 | Init | `systemd`, also for the network, `systemd-sysv` and `udev`. |
 | Secure Boot | `openssl`, `efitools` and `sbsigntool`, which make the keys, enroll them and sign EFI files with them; see [hd-secboot](hd-secboot.md). |
-| Remote access and firewall | `openssh-server` and `openssh-client`, the ssh server and client, which `openssh-server` no longer pulls in; `kitty-terminfo` so that the kitty terminal works over ssh; `ufw`, the firewall. |
+| Remote access and firewall | `openssh-server` and `openssh-client`, the ssh server and client, which `openssh-server` no longer pulls in, and with which `hd-link-repo` copies the repository key; `kitty-terminfo` so that the kitty terminal works over ssh; `ufw`, the firewall. |
 | Network | `iproute2` and `iputils-ping`, with `linux-sysctl-defaults`, which lets every user ping; `netbase`. |
 | ZFS | `zfs-dkms` or the prebuilt ZFS module of a HyprDebian kernel, `zfs-modules` of [hd-kernel](hd-kernel.md); `zfsutils-linux` and `zfs-initramfs`; `zfs-zed`, the event daemon that reports pool errors, resilvers and scrubs; `initramfs-tools` for the initrd, and `zstd` to compress it. DKMS builds the ZFS module with the compiler that the kernel headers bring along; there is no `build-essential`. |
 | Boot | `efibootmgr` for the boot entries of the firmware. |
@@ -258,16 +259,24 @@ hd-link-repo [<url>] [--suite trixie|unstable]
 `hd-link-repo` links the system to a HyprDebian repository, the one apt gets the hd-* packages from, and to a suite of it. Without arguments it shows the current repository and suite, from `/etc/apt/sources.list.d/hyprdebian.sources`.
 
 With a URL it switches to the repository there, and with `--suite` to another suite; what is left out stays as it is. A switch:
-1. downloads the signing key from `<url>/hyprdebian-archive-keyring.pgp` to `/usr/share/keyrings/hyprdebian-archive-keyring.pgp`, and stops when that fails;
-2. writes the apt source from the jinja2 template `/usr/share/hd-base/templates/hyprdebian.sources.j2`;
-3. updates the package lists of that source alone, and puts the old source and key back when that fails;
-4. updates all package lists, and writes the login banner again with `hd-issue`, which shows the suite.
+1. with a URL, also the URL of the current repository, copies the repository key with scp from `/var/lib/hd-repo/hyprdebian-archive-keyring.pgp` on the host of the URL, where `hd-repo-update` of [hd-repo](hd-repo.md) exports it, and stops when that fails, with nothing changed. The key replaces `/usr/share/keyrings/hyprdebian-archive-keyring.pgp`;
+2. with only `--suite`, keeps the key on the system and copies nothing, and stops when the system has no key yet: then give the URL;
+3. writes the apt source from the jinja2 template `/usr/share/hd-base/templates/hyprdebian.sources.j2`;
+4. updates the package lists of that source alone, and puts the old source and key back when that fails;
+5. updates all package lists, and writes the login banner again with `hd-issue`, which shows the suite.
 
-It does not upgrade the packages; run `hd-up` for that. Run it as root to switch:
+scp runs as the user who ran sudo, from `SUDO_USER`, and logs in under that same name, so that user needs an ssh login on the repository host. The ssh keys, the ssh config and the `known_hosts` of that user apply, and ssh asks about an unknown host key as it always does; `hd-link-repo` adds no options. The host of the URL is a name or an address, an IPv6 address in brackets, without a user. The key never comes over HTTP, only the package lists and the packages, which it checks, so someone who can change that traffic cannot hand the system a key of their own; see `docs/adr/0005-repository-key-over-scp.md`.
+
+It does not upgrade the packages; run `hd-up` for that. Run it with sudo to switch. Run as root without sudo, a switch with a URL stops: root does not log in over ssh.
 ```
 hd-link-repo
 sudo hd-link-repo http://repo.example/ --suite unstable
+sudo hd-link-repo --suite trixie
 ```
+
+There is no rollover to another key: a new key means a new repository, linked with `sudo hd-link-repo <url>` again. Systems linked before hd-base 1.136 downloaded the key over HTTP and keep it until `sudo hd-link-repo <url>` is run on them once; nothing migrates them.
+
+The repository signs its indices again every day, and each `Release` file is valid for 7 days. When it is not signed again in time, `apt-get update` fails for the HyprDebian source, so `hd-up` and the upgrade jobs fail until it is; see [hd-repo](hd-repo.md#signing-again-every-day). The tests in `packages/hd-base/tests/test_link_repo.py` cover when the key is copied, kept or refused, and that a failed scp or check changes nothing.
 
 ## hd-harden
 ```

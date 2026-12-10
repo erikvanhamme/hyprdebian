@@ -89,9 +89,9 @@ sudo hd-installer
 
 See `man hd-installer` and [hd-installer](../packages/hd-installer.md).
 
-The installer asks for no HyprDebian repository: it installs the hd-* packages from the local repository of the live cd. The installed system has no HyprDebian repository; to get updates of the hd-* packages, link it to one after the first boot, as root:
+The installer asks for no HyprDebian repository: it installs the hd-* packages from the local repository of the live cd. The installed system has no HyprDebian repository; to get updates of the hd-* packages, link it to one after the first boot, with sudo, as a user with an ssh login on the repository host, see `man hd-link-repo`:
 ```
-hd-link-repo <url> --suite <suite>
+sudo hd-link-repo <url> --suite <suite>
 ```
 
 ### Copy and paste on the console

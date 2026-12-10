@@ -1,0 +1,13 @@
+[Unit]
+Description=Sign the HyprDebian Package Repository Again Every Day
+Documentation=man:hd-repo-update(1)
+
+# At 23:00, away from the nightly build of hd-buildserver.timer at 5:00, which can run for hours
+# and signs the repository itself when it uploads. Persistent catches up on a day the system was
+# off.
+[Timer]
+OnCalendar=*-*-* 23:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

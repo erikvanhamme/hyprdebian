@@ -18,6 +18,14 @@ _Avoid_: Package (for the source), project
 A Debian release that HyprDebian builds packages for, trixie or unstable, each with a repo of its own.
 _Avoid_: Sid, distribution, release
 
+**Repository**:
+The package repository of an estate, defined when the estate is started, which the systems of the estate get their packages from. It holds every suite.
+_Avoid_: Repo server, mirror, archive
+
+**Repository key**:
+The key the repository signs its indices with. The repository makes it and keeps it for its whole life; systems trust only that key for the packages of the repository.
+_Avoid_: Archive key, signing key, repo key
+
 **Build image**:
 The image of one suite that every package of that suite is built in.
 _Avoid_: Buildenv, build environment

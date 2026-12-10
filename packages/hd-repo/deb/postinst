@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # postinst of hd-repo: sets up the user repo, its inboxes, the repository in /srv/hd-repo and
-# the signing key, makes and signs the first indices, and lets nginx serve the repository.
-# Running it again, on an upgrade or a reinstall, keeps the key and the packages.
+# the signing key, makes and signs the indices, lets nginx serve the repository, and enables and
+# starts hd-repo-update.timer, which signs it again every day. Running it again, on an upgrade or
+# a reinstall, keeps the key and the packages.
 set -euo pipefail
 
 REPO_USER="repo"
@@ -12,6 +13,10 @@ REPO_DIR="/srv/hd-repo"
 CONF_DIR="/etc/hyprdebian/hd-repo"
 GNUPGHOME="${CONF_DIR}/gnupg"
 SITE="hd-repo"
+UNIT="hd-repo-update.timer"
+# Where versions before 0.5 exported the public key, in the web root, from where systems
+# downloaded it over HTTP. hd-repo-update now exports it to /var/lib/hd-repo, for scp.
+OLD_KEY_FILE="${REPO_DIR}/hyprdebian-archive-keyring.pgp"
 
 # configure is the only action that installs the package; the abort-* actions undo a failed
 # upgrade or removal.
@@ -62,8 +67,14 @@ if [[ "${fstype}" == "zfs" ]]; then
     /usr/sbin/zfs allow -u "${REPO_USER}" snapshot,mount "${dataset}"
 fi
 
+# Only signs: the packages in the inboxes wait for a run of hd-repo-update by repo.
 echo "Making and signing the indices..."
-(cd "${REPO_HOME}" && runuser -u "${REPO_USER}" -- /usr/bin/hd-repo-update)
+(cd "${REPO_HOME}" && runuser -u "${REPO_USER}" -- /usr/bin/hd-repo-update --sign-only)
+
+if [[ -e "${OLD_KEY_FILE}" ]]; then
+    echo "Removing the public key from the web root ${OLD_KEY_FILE}..."
+    rm -f "${OLD_KEY_FILE}"
+fi
 
 # gpg started an agent for the key, which would otherwise keep running.
 runuser -u "${REPO_USER}" -- gpgconf --homedir "${GNUPGHOME}" --kill gpg-agent || true
@@ -81,4 +92,19 @@ fi
 nginx -t
 if [[ -d /run/systemd/system ]]; then
     systemctl reload-or-restart nginx.service
+fi
+
+# The same steps as the ones debhelper adds for a timer: the timer is enabled on the first
+# installation, by its preset, and keeps the enabled state the admin gave it over upgrades and
+# removals. The unmask undoes the mask of a removal, see the postrm.
+deb-systemd-helper unmask "${UNIT}" > /dev/null || true
+if deb-systemd-helper --quiet was-enabled "${UNIT}"; then
+    deb-systemd-helper enable "${UNIT}" > /dev/null || true
+else
+    deb-systemd-helper update-state "${UNIT}" > /dev/null || true
+fi
+
+if [[ -z "${DPKG_ROOT:-}" && -d /run/systemd/system ]]; then
+    systemctl --system daemon-reload
+    deb-systemd-invoke restart "${UNIT}"
 fi

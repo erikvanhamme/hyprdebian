@@ -1,0 +1,17 @@
+[Unit]
+Description=Sign the HyprDebian Package Repository Again
+Documentation=man:hd-repo-update(1)
+
+# Runs as repo, which owns the repository and the key. It only makes and signs the indices again,
+# so the Release files never pass their Valid-Until. gpg writes to its home directory in /etc,
+# so /etc stays writable. When an hd-repo-update of an upload holds the lock, this run fails, which
+# is harmless: that run signs too.
+[Service]
+Type=oneshot
+User=repo
+Group=repo
+ExecStart=/usr/bin/hd-repo-update --sign-only
+ProtectSystem=true
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

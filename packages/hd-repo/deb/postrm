@@ -1,16 +1,32 @@
 #!/usr/bin/env bash
-# postrm of hd-repo: a purge stops nginx from serving the repository and removes the user repo
-# with its home and inboxes. The repository in /srv/hd-repo and the signing key in
-# /etc/hyprdebian/hd-repo stay: every client trusts that key, and a reinstall takes both over.
+# postrm of hd-repo: a removal masks hd-repo-update.timer, whose unit file is gone, so that it
+# keeps its enabled state for a reinstall. A purge also forgets that state, stops nginx from
+# serving the repository and removes the user repo with its home, the inboxes and the exported
+# public key. The repository in /srv/hd-repo and the signing key in /etc/hyprdebian/hd-repo stay:
+# every client trusts that key, and a reinstall takes both over.
 set -euo pipefail
 
 REPO_USER="repo"
 REPO_HOME="/var/lib/hd-repo"
 SITE="hd-repo"
+UNIT="hd-repo-update.timer"
 
-if [[ "${1:-}" != "purge" ]]; then
+case "${1:-}" in
+    remove | purge) ;;
+    *) exit 0 ;;
+esac
+
+if [[ -d /run/systemd/system ]]; then
+    systemctl --system daemon-reload || true
+fi
+
+if [[ "$1" == "remove" ]]; then
+    deb-systemd-helper mask "${UNIT}" > /dev/null || true
     exit 0
 fi
+
+deb-systemd-helper purge "${UNIT}" > /dev/null || true
+deb-systemd-helper unmask "${UNIT}" > /dev/null || true
 
 rm -f "/etc/nginx/sites-enabled/${SITE}"
 if [[ -d /run/systemd/system ]] && systemctl is-active --quiet nginx.service; then

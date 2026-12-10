@@ -6,6 +6,7 @@ set -euo pipefail
 #
 #   hd-repo-update               process the inboxes of all suites
 #   hd-repo-update unstable ...  process only the inboxes of these suites
+#   hd-repo-update --sign-only   only make and sign the indices of all suites again
 #
 # Run it as the user repo, without sudo: the key and the repository belong to that user.
 # Upload packages first with scp, e.g. scp foo.deb repo@<host>:inbox/unstable/.
@@ -13,13 +14,18 @@ set -euo pipefail
 # A package replaces the older versions of the same package in the pool of its suite. When
 # /srv/hd-repo is a ZFS dataset, it is snapshotted before any package is added, so an update
 # can be undone with zfs rollback. Every run signs all suites again, also without packages.
+# Each Release file is valid for VALID_DAYS days after it is signed: apt refuses it after that, so
+# nobody can keep serving an old index. hd-repo-update.timer runs --sign-only every day, which
+# signs the indices again without touching the inboxes or the pool.
 
 REPO_USER="repo"
 REPO_DIR="/srv/hd-repo"
 INBOX_DIR="/var/lib/hd-repo/inbox"
 LOCK_FILE="/var/lib/hd-repo/update.lock"
 GNUPGHOME="/etc/hyprdebian/hd-repo/gnupg"
-KEY_FILE="${REPO_DIR}/hyprdebian-archive-keyring.pgp"
+# The public key, outside the web root: systems copy it over ssh with hd-link-repo.
+KEY_FILE="/var/lib/hd-repo/hyprdebian-archive-keyring.pgp"
+VALID_DAYS=7
 ZFS="/usr/sbin/zfs"
 GPG=(gpg --homedir "${GNUPGHOME}" --batch --yes)
 
@@ -33,7 +39,7 @@ declare -A SUITE_NAME=([trixie]="stable" [unstable]="unstable")
 ORIGIN="HyprDebian Repository"
 ARCHITECTURES="amd64"
 
-# The pool, the indices and the key must be readable for nginx.
+# The pool and the indices must be readable for nginx, the key for the users who copy it.
 umask 022
 
 if [[ "$(id -un)" != "${REPO_USER}" ]]; then
@@ -46,13 +52,21 @@ if [[ ! -d "${REPO_DIR}" || ! -d "${GNUPGHOME}" ]]; then
     exit 1
 fi
 
-# The suites to take packages from: the arguments, or all of them.
-if [[ $# -gt 0 ]]; then
+# The suites to take packages from: the arguments, or all of them, or none with --sign-only.
+SIGN_ONLY="false"
+if [[ "${1:-}" == "--sign-only" ]]; then
+    if [[ $# -gt 1 ]]; then
+        echo "Error: --sign-only takes no suites: it signs all of them." >&2
+        exit 1
+    fi
+    SIGN_ONLY="true"
+    SELECTED=()
+elif [[ $# -gt 0 ]]; then
     SELECTED=("$@")
 else
     SELECTED=("${SUITES[@]}")
 fi
-for suite in "${SELECTED[@]}"; do
+for suite in "${SELECTED[@]+"${SELECTED[@]}"}"; do
     if [[ -z "${CODENAME[${suite}]:-}" ]]; then
         echo "Error: Unknown suite ${suite}, the suites are: ${SUITES[*]}" >&2
         exit 1
@@ -71,7 +85,7 @@ fi
 shopt -s nullglob
 NEW_DEBS=()
 NEW_SUITES=()
-for suite in "${SELECTED[@]}"; do
+for suite in "${SELECTED[@]+"${SELECTED[@]}"}"; do
     for deb in "${INBOX_DIR}/${suite}"/*.deb; do
         if ! arch=$(dpkg-deb -f "${deb}" Architecture 2>/dev/null); then
             echo "Error: ${deb} is not a valid package." >&2
@@ -113,6 +127,8 @@ if [[ ${#NEW_DEBS[@]} -gt 0 ]]; then
         install -m 0644 "${deb}" "${pool}/"
         rm -f "${deb}"
     done
+elif [[ "${SIGN_ONLY}" == "true" ]]; then
+    echo "==> Signing the repository again..."
 else
     echo "==> No new packages in the inboxes, signing the repository again..."
 fi
@@ -137,6 +153,7 @@ for suite in "${SUITES[@]}"; do
     gzip -k -f "${tmp}/main/binary-amd64/Packages"
 
     # The Release file lists the hashes of the indices, the signature on it covers the packages.
+    # Valid-Until is VALID_DAYS days after its Date, the time it is made and signed.
     apt-ftparchive \
         -o APT::FTPArchive::Release::Origin="${ORIGIN}" \
         -o APT::FTPArchive::Release::Label="${ORIGIN}" \
@@ -144,6 +161,7 @@ for suite in "${SUITES[@]}"; do
         -o APT::FTPArchive::Release::Codename="${codename}" \
         -o APT::FTPArchive::Release::Architectures="${ARCHITECTURES}" \
         -o APT::FTPArchive::Release::Components="main" \
+        -o APT::FTPArchive::Release::ValidTime="$((VALID_DAYS * 24 * 3600))" \
         release "${tmp}" > "${TMP_DIR}/Release"
     "${GPG[@]}" --clearsign -o "${TMP_DIR}/InRelease" "${TMP_DIR}/Release"
     "${GPG[@]}" --armor --detach-sign -o "${TMP_DIR}/Release.gpg" "${TMP_DIR}/Release"
@@ -155,8 +173,10 @@ for suite in "${SUITES[@]}"; do
     ln -sfn "${codename}" "dists/${SUITE_NAME[${suite}]}"
 done
 
-# Clients download the public key from here.
+# Systems copy the public key from here with scp; nginx does not serve it.
 echo "==> Exporting the public key to ${KEY_FILE}..."
-"${GPG[@]}" --export -o "${KEY_FILE}"
+"${GPG[@]}" --export -o "${TMP_DIR}/key"
+install -m 0644 "${TMP_DIR}/key" "${KEY_FILE}.tmp"
+mv "${KEY_FILE}.tmp" "${KEY_FILE}"
 
 echo "==> The repository is up to date."

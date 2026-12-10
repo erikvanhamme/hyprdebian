@@ -5,7 +5,7 @@ It has the questions, disk, partition, filesystem, base, packages, user and clea
 
 It depends on `python3` and `python3-jinja2`, to render the files it writes in the new system.
 
-It installs the hd-* packages and the HyprDebian kernel from the local repository of the HyprDebian live cd, in `/srv/hyprdebian/repo`, and the Debian packages from the Debian mirrors, so it needs internet access but no HyprDebian repository. The installed system keeps only the Debian repositories; to get updates of the hd-* packages, link it to a HyprDebian repository after the first boot with `hd-link-repo <url> --suite <suite>`, see [hd-base](hd-base.md).
+It installs the hd-* packages and the HyprDebian kernel from the local repository of the HyprDebian live cd, in `/srv/hyprdebian/repo`, and the Debian packages from the Debian mirrors, so it needs internet access but no HyprDebian repository. The installed system keeps only the Debian repositories; to get updates of the hd-* packages, link it to a HyprDebian repository after the first boot with `sudo hd-link-repo <url> --suite <suite>`, see [hd-base](hd-base.md).
 
 The package comes with a man page: `man hd-installer`.
 

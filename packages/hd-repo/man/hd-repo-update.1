@@ -1,9 +1,11 @@
-.TH HD-REPO-UPDATE 1 "October 2026" "hd-repo" "HyprDebian"
+.TH HD-REPO-UPDATE 1 "December 2026" "hd-repo" "HyprDebian"
 .SH NAME
 hd-repo-update \- add uploaded packages to the hyprdebian package repository
 .SH SYNOPSIS
 .B hd-repo-update
 .RI [ suite ...]
+.br
+.B hd-repo-update \-\-sign\-only
 .SH DESCRIPTION
 .B hd-repo-update
 adds the packages in the inboxes to the hyprdebian package repository in
@@ -22,6 +24,13 @@ With arguments, only from the inboxes of the suites named,
 or
 .BR unstable .
 The indices of all suites are made and signed again either way.
+With
+.BR \-\-sign\-only ,
+it leaves the inboxes and the pool alone, takes no snapshot, and only makes and
+signs the indices of all suites again;
+.B hd-repo-update.timer
+runs it every day at 23:00, see
+.BR hd-repo (7).
 .PP
 Run it as the user
 .BR repo ,
@@ -60,7 +69,11 @@ index is made with
 .BR apt-ftparchive (1),
 then the
 .I Release
-file with its hashes, which is signed into
+file with its hashes and a
+.B Valid\-Until
+7 days after its
+.BR Date ,
+the time it is signed, which is signed into
 .I InRelease
 and
 .IR Release.gpg .
@@ -68,13 +81,23 @@ They are made in a temporary directory and moved into place together, so
 clients never see indices without the signed Release that matches them.
 .IP 5. 4
 The public key is exported to
-.IR /srv/hd-repo/hyprdebian-archive-keyring.pgp .
+.IR /var/lib/hd-repo/hyprdebian\-archive\-keyring.pgp ,
+mode 0644, outside the web root, where systems copy it with scp, see
+.BR hd-link-repo (8).
 .PP
 Without new packages, nothing is snapshotted or moved; the repository is
 only signed again.
 Only one
 .B hd-repo-update
 runs at a time; a second one stops with an error.
+.PP
+A client refuses a
+.I Release
+file past its
+.BR Valid\-Until :
+when the repository is not signed again within 7 days,
+.B apt\-get update
+fails on every client for the HyprDebian source until it is.
 .SH OPTIONS
 .TP
 .I suite
@@ -83,6 +106,12 @@ Take packages only from the inbox of this suite:
 or
 .BR unstable .
 May be given more than once.
+.TP
+.B \-\-sign\-only
+Take no packages, take no snapshot, and only make and sign the indices of all
+suites again.
+Takes no
+.IR suite .
 .SH EXIT STATUS
 0 when the repository was updated and signed, 1 when the update stopped on an
 error.
@@ -96,6 +125,9 @@ The repository.
 .TP
 .I /etc/hyprdebian/hd-repo/gnupg
 The signing key.
+.TP
+.I /var/lib/hd-repo/hyprdebian\-archive\-keyring.pgp
+The public key, exported by every run.
 .TP
 .I /var/lib/hd-repo/update.lock
 Keeps two updates from running at the same time.
@@ -111,10 +143,17 @@ Add only the packages uploaded for unstable:
 .RS
 hd-repo-update unstable
 .RE
+.PP
+Sign the repository again, as the timer does:
+.PP
+.RS
+hd-repo-update \-\-sign\-only
+.RE
 .SH SEE ALSO
 .BR hd-repo (7),
 .BR apt-ftparchive (1),
 .BR gpg (1),
+.BR hd-link-repo (8),
 .BR zfs-snapshot (8)
 .SH AUTHOR
 Erik Van Hamme <erik.vanhamme@gmail.com>

@@ -1,4 +1,4 @@
-.TH HD-BASE 7 "October 2026" "hd-base" "HyprDebian"
+.TH HD-BASE 7 "December 2026" "hd-base" "HyprDebian"
 .SH NAME
 hd-base \- the hyprdebian base system
 .SH DESCRIPTION
@@ -63,7 +63,8 @@ of hd-desktop in a Hyprland session and with
 .B systemctl
 otherwise,
 .BR hd-link-repo (8),
-which switches the HyprDebian repository and suite of apt,
+which switches the HyprDebian repository and suite of apt and copies the
+repository key with scp as the user who ran sudo,
 .BR hd-firmware (8),
 which finds and installs the firmware packages that the hardware needs,
 .BR hd-harden (8),
@@ -342,7 +343,10 @@ which make the keys, enroll them and sign EFI files with them; see
 .B openssh-server
 and
 .BR openssh-client ,
-the ssh server and client, which openssh-server no longer pulls in;
+the ssh server and client, which openssh-server no longer pulls in, and with
+which
+.BR hd-link-repo (8)
+copies the repository key;
 .BR kitty-terminfo ,
 so that the kitty terminal works over ssh;
 .BR ufw ,
@@ -486,7 +490,8 @@ Writes the login banner in
 .IR /etc/issue .
 .TP
 .I /usr/sbin/hd-link-repo
-Switches the HyprDebian repository and suite of apt.
+Switches the HyprDebian repository and suite of apt, and copies the
+repository key over scp.
 .TP
 .I /usr/sbin/hd-network-render
 .TQ

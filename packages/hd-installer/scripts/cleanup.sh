@@ -45,8 +45,8 @@ c_unmount() {
 
 c_repo_note() {
     echo "The new system has no HyprDebian repository. To get updates of the hd-* packages, link it"
-    echo "to one after the first boot, as root:"
-    echo "    hd-link-repo <url> --suite ${Q_SUITE}"
+    echo "to one after the first boot, with sudo, see hd-link-repo(8):"
+    echo "    sudo hd-link-repo <url> --suite ${Q_SUITE}"
 }
 
 add_dependencies "c_main" \

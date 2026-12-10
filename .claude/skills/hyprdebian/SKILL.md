@@ -112,7 +112,7 @@ keyboard. The screensaver is set by the key `hd-screensaver` (`man 7 hd-screensa
 
 | Command | What it does | Tier |
 | --- | --- | --- |
-| `hd-repo-update` | Adds uploaded packages to the repository. | O |
+| `hd-repo-update` | Adds uploaded packages to the repository; `--sign-only` only signs it again. | O |
 | `hd-buildserver` | Builds HyprDebian and updates a repository. | O |
 | `hd-installer` | Installs HyprDebian from a live system. | O |
 | `hd-bootloader-update` | Writes the bootloader to an ESP. | O |
