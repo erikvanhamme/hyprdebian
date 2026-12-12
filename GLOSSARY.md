@@ -19,8 +19,12 @@ A Debian release that HyprDebian builds packages for, trixie or unstable, each w
 _Avoid_: Sid, distribution, release
 
 **Repository**:
-The package repository of an estate, defined when the estate is started, which the systems of the estate get their packages from. It holds every suite.
+The package repository of an estate, defined when the estate is started, which the systems of the estate get their packages from. It holds every suite and the packages of the main branch as the build server built them.
 _Avoid_: Repo server, mirror, archive
+
+**Dev repository**:
+A second repository of the same estate, filled with packages built by hand on a development machine rather than by the build server. A system is linked to either the repository or the dev repository, never both.
+_Avoid_: Test repository, staging repository
 
 **Repository key**:
 The key the repository signs its indices with. The repository makes it and keeps it for its whole life; systems trust only that key for the packages of the repository.
@@ -46,9 +50,21 @@ _Avoid_: Screen saver, idle screen, lock screen (hyprlock locks; a screensaver d
 All HyprDebian systems of the owner on the local network.
 _Avoid_: Fleet, network, park
 
+**Estate CA**:
+The one certificate authority of an estate, limited to the domain of the estate, which signs the certificates its servers use for HTTPS and the ssh certificates of its systems and users. Every system of the estate trusts it.
+_Avoid_: Root CA, self-signed certificate
+
+**Offline vault**:
+The encrypted store, kept off every network in a drawer, that holds the few private keys of an estate that are used rarely or need a second copy. No running system holds it, and no service hands its keys out.
+_Avoid_: Vault (alone), key server, secret store
+
 **Managed system**:
 A system of the estate whose agent has a token the dashboard knows.
 _Avoid_: Host, machine, node, client
+
+**Firmware key pin**:
+The hash of the Secure Boot keys in the firmware of a managed system, which the dashboard keeps from the first report that brings one and never changes; a report with another hash marks the system bad. Forgetting the system is the only way to pin a new one.
+_Avoid_: Secure Boot hash, key fingerprint
 
 **Dashboard**:
 The central server of the estate: it keeps the reports of the managed systems and hands their jobs out to them, without being able to make or change a job. An estate has exactly one.
