@@ -6,7 +6,8 @@ The package hd-base installs this as /usr/sbin/hd-harden.
 
     hd-harden                            show what is hardened
     hd-harden --json                     the same as a JSON object, for hd-agent
-    hd-harden --ssh                      no password logins, no root logins and no X11
+    hd-harden --ssh                      ~/.ssh of the users below /home at 0700, and no
+                                         password logins, no root logins and no X11
                                          forwarding for ssh
     hd-harden --sysctl                   the sysctls that limit ptrace, kernel pointers and
                                          line disciplines
@@ -20,10 +21,12 @@ The package hd-base installs this as /usr/sbin/hd-harden.
                                          rows of the boot menu ask for before their shell
     hd-harden --all [--network <cidr>]   all of the above but --recpwd
 
---ssh writes /etc/ssh/sshd_config.d/10-hd-harden.conf from a jinja2 template in
-/usr/share/hd-base/templates, checks it with sshd -t and reloads the SSH server. It stops before
-that when no user of the group sudo has an ~/.ssh/authorized_keys, as nobody could get root over
-ssh then. --sysctl
+--ssh first sets the ~/.ssh of each user whose home lies under /home to 0700, through a file
+descriptor and without following a symlink; one that is a symlink, not a directory or not owned
+by the user of the home is skipped with a warning. Then it writes
+/etc/ssh/sshd_config.d/10-hd-harden.conf from a jinja2 template in /usr/share/hd-base/templates,
+checks it with sshd -t and reloads the SSH server. It stops before that when no user of the
+group sudo has an ~/.ssh/authorized_keys, as nobody could get root over ssh then. --sysctl
 writes /etc/sysctl.d/90-hd-harden.conf from a template and loads it. --modules writes
 /etc/modprobe.d/hd-harden.conf from a template, which keeps the modules from being loaded; one
 that is loaded already stays until a reboot. --zfs sets setuid=off and devices=off on the ZFS
@@ -39,13 +42,16 @@ it; running it again replaces the password. --all leaves it out, as it asks for 
 can be combined, and running them again changes nothing but the recovery password. Run it as root.
 
 Without options it shows for each of them whether it is on: off, on, or changed when the file
-it writes has other content, as after an edit by hand or from an older hd-harden; the state of
-ufw is unknown but for root, and recpwd is on when the hash of a recovery password is there. With --json it prints an object with the state of each part, such as
+it writes has other content, as after an edit by hand or from an older hd-harden; ssh is off
+as long as an ~/.ssh below /home is not 0700, is a symlink, is not a directory or is not owned by
+its user, and names it; the state of ufw is unknown but for root, and recpwd is on when the hash of a recovery password is there. With --json it prints an object with the state of each part, such as
 {"ssh": "on", "sysctl": "off", ...}, which hd-agent sends to the dashboard.
 """
 
 import argparse
+import collections
 import ctypes
+import errno
 import getpass
 import grp
 import ipaddress
@@ -54,6 +60,7 @@ import os
 import pwd
 import re
 import socket
+import stat
 import subprocess
 import sys
 
@@ -68,6 +75,9 @@ MODPROBE_CONF = "/etc/modprobe.d/hd-harden.conf"
 MODULES = ("dccp", "sctp", "rds", "tipc", "n_hdlc", "cramfs", "freevxfs", "jffs2", "hfs")
 PROC_MODULES = "/proc/modules"
 HOME = "/home"
+# The directory of the keys of ssh in a home, and its mode: only its user can read it.
+SSH_DIR = ".ssh"
+SSH_DIR_MODE = 0o700
 ZFS_PROPERTIES = ("setuid=off", "devices=off")
 # The mount options of those properties, which a mounted dataset only gets when it is mounted
 # again. The mounts of PID 1, as the sandbox of hd-agent.service has its own without /home.
@@ -132,6 +142,10 @@ def render(template, **values):
     return TEMPLATES.get_template(template).render(**values).encode("utf-8")
 
 
+def warn(message):
+    print(f"Warning: {message}", file=sys.stderr)
+
+
 def admin_group():
     """The members and the id of ADMIN_GROUP; no members and None when it does not exist."""
     try:
@@ -160,7 +174,142 @@ def admins_with_keys(users=None, group=None):
     return names
 
 
+# An ~/.ssh as the state sees it: its path, what is wrong with it, and whether it could be looked
+# at; a home that cannot be opened is named, but does not make the state off.
+SshDir = collections.namedtuple("SshDir", "path problem checked")
+
+
+def homes_under(users, root=HOME):
+    """The users whose home directory lies under /home."""
+    prefix = root.rstrip("/") + "/"
+    return [user for user in users if os.path.normpath(user.pw_dir).startswith(prefix)]
+
+
+def open_home(user):
+    """Opens the home of a user as a directory, without following a symlink; only to find
+    ~/.ssh in, so it needs no permission to read the home."""
+    return os.open(user.pw_dir, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+
+
+def open_failure(path, error, dir_fd=None):
+    """Why a path could not be opened as a directory without following a symlink. Linux gives
+    ENOTDIR for a symlink too, so a look at the path tells them apart; the open was what kept
+    the symlink from being followed, the look only names it."""
+    if error.errno in (errno.ENOTDIR, errno.ELOOP):
+        name = os.path.basename(path) if dir_fd is not None else path
+        try:
+            if stat.S_ISLNK(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode):
+                return f"{path} is a symlink"
+        except OSError:
+            pass
+        return f"{path} is not a directory"
+    return f"{path} cannot be opened: {error.strerror}"
+
+
+def ssh_dir_problem(path, status, user):
+    """What is wrong with an ~/.ssh for its owner and type, from its status without following a
+    symlink; None when nothing is."""
+    if stat.S_ISLNK(status.st_mode):
+        return f"{path} is a symlink"
+    if not stat.S_ISDIR(status.st_mode):
+        return f"{path} is not a directory"
+    if status.st_uid != user.pw_uid:
+        return f"{path} is not owned by {user.pw_name}"
+    return None
+
+
+def inspect_ssh_dir(user):
+    """The ~/.ssh of a user, looked at without following a symlink, as an SshDir; None when the
+    home or ~/.ssh does not exist."""
+    path = os.path.join(user.pw_dir, SSH_DIR)
+    try:
+        home = open_home(user)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        return SshDir(path, f"the home {open_failure(user.pw_dir, error)}", False)
+    try:
+        status = os.stat(SSH_DIR, dir_fd=home, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        return SshDir(path, f"{path} cannot be looked at: {error.strerror}", False)
+    finally:
+        os.close(home)
+    problem = ssh_dir_problem(path, status, user)
+    if problem is None and stat.S_IMODE(status.st_mode) != SSH_DIR_MODE:
+        problem = f"{path} has mode {stat.S_IMODE(status.st_mode):04o}"
+    return SshDir(path, problem, True)
+
+
+def fix_ssh_dir(user):
+    """Sets the ~/.ssh of a user to 0700, with fchmod through a file descriptor that was opened
+    without following a symlink, in the home that was opened the same way. Returns whether it
+    changed the mode, and what kept it from doing so, None when nothing did or there is no
+    ~/.ssh."""
+    path = os.path.join(user.pw_dir, SSH_DIR)
+    try:
+        home = open_home(user)
+    except FileNotFoundError:
+        return False, None
+    except OSError as error:
+        return False, f"the home {open_failure(user.pw_dir, error)}"
+    try:
+        try:
+            fd = os.open(SSH_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                         dir_fd=home)
+        except FileNotFoundError:
+            return False, None
+        except OSError as error:
+            return False, open_failure(path, error, dir_fd=home)
+    finally:
+        os.close(home)
+    try:
+        status = os.fstat(fd)
+        problem = ssh_dir_problem(path, status, user)
+        if problem is not None:
+            return False, problem
+        if stat.S_IMODE(status.st_mode) == SSH_DIR_MODE:
+            return False, None
+        os.fchmod(fd, SSH_DIR_MODE)
+        return True, None
+    finally:
+        os.close(fd)
+
+
+def harden_ssh_dirs(users=None, root=HOME):
+    """Sets the ~/.ssh of each user whose home lies under /home to 0700; warns about and skips
+    the ones it must not change."""
+    for user in homes_under(users if users is not None else pwd.getpwall(), root):
+        changed, problem = fix_ssh_dir(user)
+        if problem is not None:
+            warn(f"{problem}; skipped.")
+        elif changed:
+            print(f"ssh: {os.path.join(user.pw_dir, SSH_DIR)} is 0700.")
+
+
+def ssh_state(drop_in, users=None, root=HOME):
+    """The state of --ssh: off when an ~/.ssh below /home is not 0700, is a symlink, is not a
+    directory or is not owned by its user, with each of them; otherwise the state of the
+    drop-in of sshd. A home that cannot be opened, as one of another user for others than root,
+    is named in the detail."""
+    bad = []
+    unchecked = []
+    for user in homes_under(users if users is not None else pwd.getpwall(), root):
+        found = inspect_ssh_dir(user)
+        if found is None or found.problem is None:
+            continue
+        if found.checked:
+            bad.append(found.problem)
+        else:
+            unchecked.append(found.problem)
+    if bad:
+        return "off", ", ".join(bad + unchecked)
+    return drop_in, ", ".join([SSHD_CONF, *unchecked])
+
+
 def harden_ssh():
+    harden_ssh_dirs()
     users = admins_with_keys()
     if not users:
         fail(f"No user of the group {ADMIN_GROUP} has an ~/.ssh/authorized_keys; without "
@@ -488,7 +637,7 @@ def ufw_state():
 def collect_state():
     """The state of each part, as rows of the part, the state and a detail."""
     return [
-        ("ssh", file_state(SSHD_CONF, render("hd-harden-sshd.conf.j2")), SSHD_CONF),
+        ("ssh", *ssh_state(file_state(SSHD_CONF, render("hd-harden-sshd.conf.j2")))),
         ("sysctl", file_state(SYSCTL_CONF, render("hd-harden-sysctl.conf.j2")), SYSCTL_CONF),
         ("modules", file_state(MODPROBE_CONF, render("hd-harden-modprobe.conf.j2",
                                                       modules=MODULES)), MODPROBE_CONF),
@@ -521,8 +670,8 @@ def parse_args(argv=None):
         description="Harden the SSH server, the kernel, the home directories, the firewall and "
         "the recovery shell. Without options, show what is hardened.")
     parser.add_argument("--ssh", action="store_true",
-                        help="turn off password logins, root logins and X11 forwarding of the "
-                        "SSH server")
+                        help="set the ~/.ssh of the users below /home to 0700, and turn off "
+                        "password logins, root logins and X11 forwarding of the SSH server")
     parser.add_argument("--sysctl", action="store_true",
                         help="set the sysctls that limit ptrace, kernel pointers and line "
                         "disciplines")

@@ -35,6 +35,15 @@ journalctl \-u hd-agent.service
 .RE
 .PP
 Run it as root: the token is only readable by root.
+The service has
+.BR ProtectHome=read-only ,
+so it cannot write below
+.IR /home ,
+but
+.B hd-harden \-\-json
+sees the
+.I ~/.ssh
+of the users there for the state of ssh.
 .PP
 The package replaces
 .BR hd-report :

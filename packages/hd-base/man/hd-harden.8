@@ -30,6 +30,19 @@ or
 when the file it writes has other content, as after an edit by hand or
 from an older
 .BR hd-harden .
+.B ssh
+is
+.B off
+as long as an
+.I ~/.ssh
+below
+.I /home
+is not 0700, is a symlink, is not a directory or is not owned by its user,
+and the detail names each of them with the reason; otherwise it is the state
+of the file of sshd.
+A home that cannot be opened is named in the detail without making it
+.BR off ;
+for other users than root that is each home of another user at 0700.
 The state of ufw shows only for root, who can read its rules; for other
 users it is
 .BR unknown .
@@ -52,7 +65,34 @@ sends to the dashboard:
 .SH OPTIONS
 .TP
 .B \-\-ssh
-Turns off password logins, root logins and X11 forwarding of the SSH
+First sets the
+.I ~/.ssh
+of each user whose home lies under
+.IR /home ,
+as
+.I /etc/passwd
+has it, to 0700, so only the user can read it.
+It opens the home and then
+.I ~/.ssh
+in it with
+.BR O_NOFOLLOW ,
+checks what it opened with
+.BR fstat (2)
+and sets the mode with
+.BR fchmod (2)
+through that file descriptor, so a symlink never leads it to change something
+else.
+A
+.I ~/.ssh
+that is a symlink, not a directory or not owned by the user of the home, and
+a home that cannot be opened so, as one that is a symlink, is skipped with a
+warning, and the rest of
+.B \-\-ssh
+goes ahead; a home without
+.I ~/.ssh
+is skipped without a message.
+.IP
+Then it turns off password logins, root logins and X11 forwarding of the SSH
 server, with
 .BR "PasswordAuthentication no" ,
 .BR "KbdInteractiveAuthentication no" ,

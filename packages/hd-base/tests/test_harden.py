@@ -1,5 +1,6 @@
 # Tests for hd-harden, on the parts that decide what it changes and what it shows: the users of
-# sudo who can log in with a key, the state of a file it writes, the modules that are loaded
+# sudo who can log in with a key, the ~/.ssh of the users below /home that --ssh sets to 0700
+# without following a symlink and the state of ssh they give, the state of a file it writes, the modules that are loaded
 # already, the ZFS dataset of /home and its mounts without nosuid or nodev, the local IPv4
 # networks from networkctl, the services that --ufw limits, among them the port of hd-dashboard,
 # the rules of ufw that let them in from anywhere, the networks of --network, the options that
@@ -79,6 +80,172 @@ class TestAdminsWithKeys(unittest.TestCase):
     def test_no_group(self):
         users = [self.user('rsq', 1000, 'ssh-ed25519 AAAA rsq\n')]
         self.assertEqual(harden.admins_with_keys(users, ([], None)), [])
+
+
+class TestSshDirs(unittest.TestCase):
+    """The homes are in a temporary directory that stands for /home, and belong to the user who
+    runs the tests; a user of another uid stands for a ~/.ssh of another owner."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = self.dir.name
+        self.other = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.dir.cleanup()
+        self.other.cleanup()
+
+    def user(self, name, uid=None, home=None):
+        home = home or os.path.join(self.root, name)
+        uid = os.getuid() if uid is None else uid
+        return pwd.struct_passwd((name, 'x', uid, uid, '', home, '/bin/bash'))
+
+    def home(self, name, ssh_mode=None):
+        home = os.path.join(self.root, name)
+        os.mkdir(home)
+        if ssh_mode is not None:
+            os.mkdir(os.path.join(home, '.ssh'))
+            os.chmod(os.path.join(home, '.ssh'), ssh_mode)
+        return home
+
+    def mode(self, path):
+        return os.stat(path).st_mode & 0o7777
+
+    def harden(self, users):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            harden.harden_ssh_dirs(users, self.root)
+        return out.getvalue(), err.getvalue()
+
+    def state(self, users, drop_in='on'):
+        return harden.ssh_state(drop_in, users, self.root)
+
+    def test_homes_under(self):
+        users = [self.user('a', home='/home/a'), self.user('b', home='/var/lib/b'),
+                 self.user('c', home='/home'), self.user('d', home='/home/../etc/d'),
+                 self.user('e', home='/homework/e')]
+        self.assertEqual([user.pw_name for user in harden.homes_under(users, '/home')], ['a'])
+
+    def test_open_ssh_dir(self):
+        home = self.home('rsq', 0o775)
+        out, err = self.harden([self.user('rsq')])
+        self.assertEqual(self.mode(os.path.join(home, '.ssh')), 0o700)
+        self.assertIn('.ssh is 0700', out)
+        self.assertEqual(err, '')
+        self.assertEqual(self.state([self.user('rsq')]), ('on', harden.SSHD_CONF))
+
+    def test_closed_ssh_dir(self):
+        self.home('rsq', 0o700)
+        self.assertEqual(self.harden([self.user('rsq')]), ('', ''))
+
+    def test_setgid_bit(self):
+        home = self.home('rsq', 0o700)
+        os.chmod(os.path.join(home, '.ssh'), 0o2700)
+        self.assertEqual(self.state([self.user('rsq')])[0], 'off')
+        self.harden([self.user('rsq')])
+        self.assertEqual(self.mode(os.path.join(home, '.ssh')), 0o700)
+
+    def test_no_ssh_dir(self):
+        self.home('rsq')
+        self.assertEqual(self.harden([self.user('rsq')]), ('', ''))
+        self.assertEqual(self.state([self.user('rsq')], 'changed'),
+                         ('changed', harden.SSHD_CONF))
+
+    def test_no_home(self):
+        self.assertEqual(self.harden([self.user('gone')]), ('', ''))
+        self.assertEqual(self.state([self.user('gone')]), ('on', harden.SSHD_CONF))
+
+    def test_symlink_to_directory(self):
+        # The directory the link points to keeps its mode, as for one of root.
+        target = self.other.name
+        os.chmod(target, 0o755)
+        home = self.home('rsq')
+        os.symlink(target, os.path.join(home, '.ssh'))
+        out, err = self.harden([self.user('rsq')])
+        self.assertEqual(self.mode(target), 0o755)
+        self.assertEqual(out, '')
+        self.assertIn(f'{home}/.ssh is a symlink; skipped.', err)
+        self.assertEqual(self.state([self.user('rsq')]),
+                         ('off', f'{home}/.ssh is a symlink'))
+
+    def test_symlink_to_root_directory(self):
+        home = self.home('rsq')
+        os.symlink('/usr', os.path.join(home, '.ssh'))
+        before = self.mode('/usr')
+        _, err = self.harden([self.user('rsq')])
+        self.assertEqual(self.mode('/usr'), before)
+        self.assertIn('is a symlink; skipped.', err)
+
+    def test_symlink_to_file(self):
+        home = self.home('rsq')
+        target = os.path.join(self.other.name, 'file')
+        with open(target, 'w', encoding='utf-8'):
+            pass
+        os.chmod(target, 0o644)
+        os.symlink(target, os.path.join(home, '.ssh'))
+        _, err = self.harden([self.user('rsq')])
+        self.assertEqual(self.mode(target), 0o644)
+        self.assertIn('is a symlink; skipped.', err)
+
+    def test_not_a_directory(self):
+        home = self.home('rsq')
+        with open(os.path.join(home, '.ssh'), 'w', encoding='utf-8'):
+            pass
+        os.chmod(os.path.join(home, '.ssh'), 0o644)
+        _, err = self.harden([self.user('rsq')])
+        self.assertEqual(self.mode(os.path.join(home, '.ssh')), 0o644)
+        self.assertIn(f'{home}/.ssh is not a directory; skipped.', err)
+        self.assertEqual(self.state([self.user('rsq')]),
+                         ('off', f'{home}/.ssh is not a directory'))
+
+    def test_fifo(self):
+        # A fifo is not opened for reading, which would wait for a writer.
+        home = self.home('rsq')
+        os.mkfifo(os.path.join(home, '.ssh'))
+        _, err = self.harden([self.user('rsq')])
+        self.assertIn('is not a directory; skipped.', err)
+
+    def test_other_owner(self):
+        home = self.home('rsq', 0o775)
+        user = self.user('rsq', uid=os.getuid() + 1)
+        _, err = self.harden([user])
+        self.assertEqual(self.mode(os.path.join(home, '.ssh')), 0o775)
+        self.assertIn(f'{home}/.ssh is not owned by rsq; skipped.', err)
+        self.assertEqual(self.state([user]), ('off', f'{home}/.ssh is not owned by rsq'))
+
+    def test_home_is_a_symlink(self):
+        real = self.home('real', 0o775)
+        home = os.path.join(self.root, 'rsq')
+        os.symlink(real, home)
+        user = self.user('rsq')
+        _, err = self.harden([user])
+        self.assertEqual(self.mode(os.path.join(real, '.ssh')), 0o775)
+        self.assertIn(f'the home {home} is a symlink; skipped.', err)
+        # The home is named, but does not make the state off.
+        self.assertEqual(self.state([user]),
+                         ('on', f'{harden.SSHD_CONF}, the home {home} is a symlink'))
+
+    def test_others_go_ahead(self):
+        bad = self.home('bad')
+        os.symlink(self.other.name, os.path.join(bad, '.ssh'))
+        good = self.home('good', 0o775)
+        out, err = self.harden([self.user('bad'), self.user('good')])
+        self.assertIn('is a symlink; skipped.', err)
+        self.assertEqual(self.mode(os.path.join(good, '.ssh')), 0o700)
+        self.assertIn(f'{good}/.ssh is 0700', out)
+
+    def test_open_ssh_dir_state(self):
+        home = self.home('rsq', 0o775)
+        self.home('other', 0o700)
+        self.assertEqual(self.state([self.user('rsq'), self.user('other')]),
+                         ('off', f'{home}/.ssh has mode 0775'))
+
+    def test_several_bad(self):
+        one = self.home('one', 0o750)
+        two = self.home('two')
+        os.symlink(self.other.name, os.path.join(two, '.ssh'))
+        self.assertEqual(self.state([self.user('one'), self.user('two')]),
+                         ('off', f'{one}/.ssh has mode 0750, {two}/.ssh is a symlink'))
 
 
 class TestFileState(unittest.TestCase):

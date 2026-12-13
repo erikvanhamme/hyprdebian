@@ -45,6 +45,12 @@ u_chown() {
     in_target chown -R "${Q_USER}:${Q_USER}" "/home/${Q_USER}"
 }
 
+u_mode() {
+    # useradd --no-create-home skips HOME_MODE of login.defs, so the dataset keeps the 0755 of
+    # ZFS: only the user may enter the home.
+    in_target chmod 0700 "/home/${Q_USER}"
+}
+
 u_groups() {
     local groups
     groups=$(IFS=,; echo "${USER_GROUPS[*]}")
@@ -57,6 +63,7 @@ add_dependencies "u_main" \
     "u_add" \
     "u_skel" \
     "u_chown" \
+    "u_mode" \
     "u_groups" \
 
 add_dependencies "install_root" "u_pre" "u_main" "u_post"

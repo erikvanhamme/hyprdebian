@@ -417,7 +417,8 @@ Makes the user account, with the full name and the password, and its home
 directory on a dataset of its own,
 .BR rpool/home/ \fIuser\fR,
 filled from
-.IR /etc/skel .
+.I /etc/skel
+and with mode 0700, so only the user can enter it.
 The user becomes a member of the groups
 .BR adm ,
 .BR audio ,

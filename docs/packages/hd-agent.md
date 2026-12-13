@@ -56,7 +56,7 @@ On its first installation, it takes over what `hd-report` leaves behind:
 The report stays the same, so the dashboard shows the system as before. It also accepts the reports of the systems that still run `hd-report`.
 
 ## The timer
-`hd-agent.timer` runs `hd-agent.service` 2 minutes after the boot and then every 15 minutes, with up to a minute of random delay. The service runs `hd-agent` as root. The jobs do not run in the service, but in transient units of their own, see [Jobs](#jobs), so stopping the timer leaves a running job alone. The timer is enabled on the first installation, as Debian enables services, by its preset, see [hd-base](hd-base.md#services); after that, it stays as the admin left it, also over upgrades. To stop sending reports:
+`hd-agent.timer` runs `hd-agent.service` 2 minutes after the boot and then every 15 minutes, with up to a minute of random delay. The service runs `hd-agent` as root, in a sandbox of systemd: `ProtectSystem=full`, `PrivateTmp=yes`, `NoNewPrivileges=yes` and `ProtectHome=read-only`, which keeps it from writing below `/home` but lets `hd-harden --json` see the `~/.ssh` of the users there for the state of ssh, see [hd-harden](hd-base.md#hd-harden). The jobs do not run in the service, but in transient units of their own, see [Jobs](#jobs), so stopping the timer leaves a running job alone. The timer is enabled on the first installation, as Debian enables services, by its preset, see [hd-base](hd-base.md#services); after that, it stays as the admin left it, also over upgrades. To stop sending reports:
 ```
 sudo systemctl disable --now hd-agent.timer
 ```
@@ -119,6 +119,7 @@ The layout is described in [hd-dashboard](hd-dashboard.md#reports); `hd-agent` f
 | Updates | The packages `apt full-upgrade` would upgrade, from the package lists apt has now (`hd-agent` does not run `apt update`), when the lists were updated, the last upgrade in the apt history, and whether a reboot is pending, as `hd-reboot-check` of hd-base finds it: a newer kernel, a new ZFS module, or `/run/reboot-required`. |
 | Snapshot | The newest `hd-up-` snapshot of `rpool/hyprdebian`, see `hd-up` in [hd-base](hd-base.md). |
 | Timers | The enabled timers in `/etc/systemd/system`, those of the admin, and the `hd-*` timers of the packages in `/usr/lib/systemd/system`, with the last and next run, from `systemctl list-timers -o json`, which gives them on systemd 257 of trixie as well, the next run of a monotonic timer too, and the result of their service. `hd-agent.timer` itself is left out. |
+| Hardening | The state of each part that `hd-harden` hardens, as `hd-harden --json` prints it, see [hd-harden](hd-base.md#hd-harden). |
 | Jobs | The stored jobs, see [Jobs](#jobs): those that have not ended as `scheduled`, also a running one, and the ended ones with their result, start and end time. |
 
 The report is of `FORMAT` 2, which `hd-dashboard` knows from version 0.11 on; update the dashboard before the systems.

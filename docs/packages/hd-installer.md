@@ -252,6 +252,7 @@ The user phase makes the user account:
 | `u_add` | Adds the user with `useradd`, with the full name and `/bin/bash`, and sets the password with `chpasswd`. A rerun keeps the account and sets the password again. |
 | `u_skel` | Fills the home directory from `/etc/skel`, with the files of hd-base. |
 | `u_chown` | Gives the home directory to the user. |
+| `u_mode` | Sets the home directory to 0700, so only the user can enter it; `useradd --no-create-home` leaves out the `HOME_MODE` of `login.defs`. A rerun sets it again. |
 | `u_groups` | Adds the user to `audio`, `cdrom`, `dip`, `input`, `plugdev`, `sudo` and `video`, and the groups that other phases added with `add_user_groups`, such as `adm`. |
 
 The cleanup phase hands the installed system over:

@@ -12,6 +12,8 @@ Type=oneshot
 ExecStart=/usr/sbin/hd-agent
 Nice=10
 ProtectSystem=full
-ProtectHome=yes
+# Read-only, not yes: hd-harden --json must see the ~/.ssh of the users below /home for the
+# state of ssh.
+ProtectHome=read-only
 PrivateTmp=yes
 NoNewPrivileges=yes
