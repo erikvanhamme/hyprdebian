@@ -1,4 +1,4 @@
-.TH BLOCKWRITE 1 "October 2026" "hd-backup" "HyprDebian"
+.TH BLOCKWRITE 1 "December 2026" "hd-backup" "HyprDebian"
 .SH NAME
 blockwrite \- write a stream to a tape drive in blocks of 4 MiB
 .SH SYNOPSIS
@@ -16,10 +16,17 @@ On tape, every block becomes one record of the drive.
 The last block is filled up with zeros.
 .PP
 .BR hd\-backup (1)
-writes its tarballs to tape through
+writes its tarballs to tape encrypted by
+.BR age (1),
+through
 .BR mbuffer (1)
 and
 .BR blockwrite .
+It makes the stream end exactly at the end of a block, so
+.B blockwrite
+adds no zeros:
+.B age \-d
+refuses data after the end of the stream.
 .PP
 A short write is an error and is never continued, as the rest of the block
 would start on an address that is not aligned.

@@ -26,7 +26,7 @@ cd packages/hd-backup
 make deb
 ```
 
-This builds `build/hd-backup_<version>_amd64.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. The package is for amd64, as it holds `blockwrite`, compiled from `blockwrite.c` with `gcc` and the hardening flags of `dpkg-buildflags` in a container of `hd-build:trixie`, the build image of trixie from `buildenv/Dockerfile`, which `make deb` builds first; building it needs `docker` and a user that may run it. It is compiled on trixie as the package goes to trixie and unstable, and a binary compiled on unstable can need a newer glibc than trixie has. It depends on the `libc6` that `dpkg-shlibdeps` finds for `blockwrite` in the container, `python3`, `python3-colorama`, `python3-tabulate`, `systemd`, `hd-base`, `zfsutils-linux`, `zstd`, `libvirt-clients` and `udev`, and recommends `mbuffer` and `mt-st`, which `hd-backup` needs for tape. Install it with:
+This builds `build/hd-backup_<version>_amd64.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. The package is for amd64, as it holds `blockwrite`, compiled from `blockwrite.c` with `gcc` and the hardening flags of `dpkg-buildflags` in a container of `hd-build:trixie`, the build image of trixie from `buildenv/Dockerfile`, which `make deb` builds first; building it needs `docker` and a user that may run it. It is compiled on trixie as the package goes to trixie and unstable, and a binary compiled on unstable can need a newer glibc than trixie has. It depends on the `libc6` that `dpkg-shlibdeps` finds for `blockwrite` in the container, `python3`, `python3-colorama`, `python3-tabulate`, `systemd`, `hd-base`, `zfsutils-linux`, `zstd`, `libvirt-clients` and `udev`, and recommends `age`, `mbuffer` and `mt-st`, which `hd-backup` needs for tape; `write-tape` fails before it moves the tape when one of them is missing. Install it with:
 ```
 sudo apt install ./build/hd-backup_<version>_amd64.deb
 ```
@@ -70,6 +70,7 @@ packages/hd-backup/tests/test_blockwrite.py
 packages/hd-backup/tests/test_drive.py
 packages/hd-backup/tests/test_work_lock.py
 packages/hd-backup/tests/fake-command
+packages/hd-backup/tests/fake-age
 packages/hd-backup/tests/run-tool
 ```
 
@@ -80,12 +81,39 @@ hd-backup command <args...>
 
 `hd-backup` backs up filesets, named sets of paths with exclusions, to carriers: mounted hard drives (`write`) or tapes (`write-tape`). The first write of a backup is a full backup, every following write only holds what is not on the backup yet. Its database is `~/.local/share/hyprdebian/hd-backup.db`, one per user; with `sudo`, it is the one of root. The commands are in `man hd-backup`.
 
+The database has version 9, which records whether a tarball is encrypted. A database of version 8 is migrated the first time this `hd-backup` opens it; its tarballs are marked as not encrypted.
+
+### Encryption on tape
+`write-tape` always encrypts the tarball with a passphrase; there is no option to write a plain one. `write` to a hard drive does not, as the drive is an encrypted ZFS pool of `hd-backup-prep`. The pipeline is:
+```
+tar | age -p | mbuffer | blockwrite
+```
+
+The format is that of `age` with a passphrase, [age-encryption.org/v1](https://age-encryption.org/v1): the file key is wrapped with a key that scrypt makes from the passphrase, and the tarball is encrypted with ChaCha20-Poly1305 in chunks of 64 KiB, each with a tag of 16 bytes. A tape that was damaged or changed gives an error, not wrong data. `age` asks the passphrase on the terminal, twice, at every `write-tape`, also when a backup continues on the next tape; an empty passphrase makes `age` make one up and show it. `hd-backup` stores nothing about the passphrase: without it, the tape cannot be read. The database records which tarballs are encrypted, and `manifest`, `list-tarballs` and `summary` show it.
+
+`blockwrite` fills up the last block with zeros, and `age -d` refuses data after the end of the stream; when the last chunk is short, it even loses that chunk. So `hd-backup` sits between `tar` and `age`, and between `age` and `mbuffer`: it reads the size of the header from the stream, and after the end of the tarball it adds the zeros that make the stream end exactly at the end of a block of 4 MiB. `tar` ignores zeros after the end of the archive. A stream that does not end at the end of a block fails the write.
+
+When a tape runs full, `blockwrite` reports the bytes of the stream that are on it. Of those, `age -d` gives back only the chunks that are complete, so only the files and symlinks that end within them count as written; the rest goes on the next tape. `age`, and through it `tar`, are stopped, so the write does not read the rest of the fileset.
+
+### Restoring from tape
+Tarball `N` of a tape, as `manifest` numbers them from 0, is file `N` on the tape. Read it in blocks of 4 MiB, decrypt it with the passphrase, which `age` asks on the terminal, and unpack it:
+```
+mt-st -f /dev/nst0 rewind
+mt-st -f /dev/nst0 setblk 4194304
+mt-st -f /dev/nst0 fsf <N>
+dd if=/dev/nst0 bs=4M | age -d | tar -xf - -C <dir>
+```
+
+The paths in the tarball are relative to `/`. Unpack the tarballs of a backup in the order they were written, then run the delete list of the last one, a Python script in `<dir>/tmp/`.
+
+The last tarball of a tape that ran full was cut off: `age -d` gives back every chunk that is complete, then fails with `failed to decrypt and authenticate payload chunk`, and `tar` reports an unexpected end of file. Every file and symlink the database records on that tape is in what came before.
+
 ### blockwrite
 ```
 blockwrite <device>
 ```
 
-`hd-backup write-tape` writes its tarballs through `mbuffer` and `blockwrite`. `blockwrite` reads a stream from its standard input and writes it to the device in blocks of exactly 4 MiB, one `write` per block, with `O_DIRECT`, so every block is one record on the tape. The last block is filled up with zeros. A short write is an error and is never continued. At the end, also on an error, it prints `Total bytes written: <N>` on standard error, the bytes written in full blocks, from which `hd-backup` knows how much of a tarball is on a tape that ran full.
+`hd-backup write-tape` writes its tarballs through `age`, `mbuffer` and `blockwrite`. `blockwrite` reads a stream from its standard input and writes it to the device in blocks of exactly 4 MiB, one `write` per block, with `O_DIRECT`, so every block is one record on the tape. The last block is filled up with zeros. A short write is an error and is never continued. At the end, also on an error, it prints `Total bytes written: <N>` on standard error, the bytes written in full blocks, from which `hd-backup` knows how much of a tarball is on a tape that ran full.
 
 ## Work lock
 `hd-backup write`, `hd-backup write-tape`, `hd-backup-vm`, `hd-backup-vms` and `hd-restore-vm` hold the [work lock](hd-base.md#work-lock) of `hd-base` while they run, so a reboot job waits for them. When a reboot job has the lock, they stop with the error that the system is about to reboot, and change nothing. The other commands of `hd-backup`, also those that scan a fileset, do not hold it.
@@ -180,7 +208,7 @@ The NVRAM goes to `/var/lib/libvirt/qemu/nvram/<name>_VARS.fd`, with the name of
 Removing the package stops the timer and keeps the list of VMs and the backups. Purging it also removes the key `hd-backup` of `/etc/hyprdebian/config.json`. The backups and the snapshot of the last backup of each disk stay.
 
 ## Tests
-The tests are in `packages/hd-backup/tests`. The tests of `hd-backup` cover the scan, the write, the estimate of the tarball sizes when a carrier runs full and every command, on a database in memory or a temporary one, and write and restore backups end to end with `tar`, with stubs in place of the tape drive. In the tests of the drive tools, the commands they run are replaced by mocks; in the tests of the VM tools, `virsh`, `zfs` and `zstd` are replaced by `tests/fake-command`, which logs its calls and keeps the snapshots, the datasets and the defined VMs in a temporary folder, so they run as a normal user, without libvirt or ZFS. The tests of `blockwrite` build it first, in the container of `make deb`, and run it on this computer, writing to a file in `/var/tmp`, as `O_DIRECT` does not work on tmpfs:
+The tests are in `packages/hd-backup/tests`. The tests of `hd-backup` cover the scan, the write, the estimate of the tarball sizes when a carrier runs full, the sizes of the age stream on tape and every command, on a database in memory or a temporary one, and write and restore backups end to end with `tar`, with stubs in place of the tape drive. `age` is replaced by `tests/fake-age`, which writes the layout of an age stream without encryption, and fails with `-d` where `age` does: on a chunk that was cut off and on data after the stream. One test writes and restores a tape with the real `age`, in a pseudo terminal that types the passphrase; it is skipped when `age` is not installed. In the tests of the drive tools, the commands they run are replaced by mocks; in the tests of the VM tools, `virsh`, `zfs` and `zstd` are replaced by `tests/fake-command`, which logs its calls and keeps the snapshots, the datasets and the defined VMs in a temporary folder, so they run as a normal user, without libvirt or ZFS. The tests of `blockwrite` build it first, in the container of `make deb`, and run it on this computer, writing to a file in `/var/tmp`, as `O_DIRECT` does not work on tmpfs:
 ```
 cd packages/hd-backup
 make test

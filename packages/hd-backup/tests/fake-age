@@ -1,0 +1,99 @@
+#!/usr/bin/python3
+"""A fake of age for the tests, without encryption, called through a symlink named age:
+
+    age -p    from standard input to standard output
+    age -d    back
+
+It writes the layout of age-encryption.org/v1: a header of text lines that ends with the line of the
+MAC and a nonce of 16 bytes, then the payload in chunks of 64 KiB, each followed by a tag of 16 bytes;
+only the last chunk can be shorter, and it is never empty unless the whole payload is. The tag is
+16 times C for a chunk and 16 times L for the last one, so -d fails as age does: on a chunk that was
+cut off, on a stream without a last chunk, and on data after the last one. Like age, it writes the
+header before it reads its input, and -d writes every chunk as soon as it is checked.
+
+$FAKE_AGE_HEADER makes the header that many bytes longer, $FAKE_AGE_FAIL makes -p fail before it
+writes anything, and $FAKE_AGE_EXTRA adds that many bytes after the stream."""
+
+import os
+import sys
+
+CHUNK = 64 * 1024
+TAG = 16
+MID_TAG = b"C" * TAG
+LAST_TAG = b"L" * TAG
+
+stdin = sys.stdin.buffer
+stdout = sys.stdout.buffer
+
+
+def error(text):
+    sys.stderr.write(f"age: error: {text}\n")
+    sys.exit(1)
+
+
+def read_full(size):
+    data = b""
+    while len(data) < size:
+        part = stdin.read(size - len(data))
+        if not part:
+            break
+        data += part
+    return data
+
+
+def encrypt():
+    if os.environ.get("FAKE_AGE_FAIL"):
+        # age writes why on the terminal, which the tests do not have.
+        sys.exit(1)
+    padding = "A" * int(os.environ.get("FAKE_AGE_HEADER", "0"))
+    stdout.write(f"age-encryption.org/v1\n-> scrypt FAKESALT{padding} 18\nBODY\n--- MAC\n".encode())
+    stdout.write(b"N" * 16)
+    stdout.flush()
+    # A full chunk is kept until more data comes, as it can be the last one.
+    pending = read_full(CHUNK)
+    while True:
+        following = read_full(CHUNK)
+        if not following:
+            stdout.write(pending + LAST_TAG)
+            break
+        stdout.write(pending + MID_TAG)
+        stdout.flush()
+        pending = following
+    stdout.write(b"x" * int(os.environ.get("FAKE_AGE_EXTRA", "0")))
+    stdout.flush()
+
+
+def decrypt():
+    header = b""
+    while not header.endswith(b"\n") or b"\n--- " not in header:
+        byte = stdin.read(1)
+        if not byte:
+            error("failed to read header")
+        header += byte
+    if not header.startswith(b"age-encryption.org/v1\n"):
+        error("not an age file")
+    read_full(16)
+    while True:
+        chunk = read_full(CHUNK + TAG)
+        if len(chunk) == 0:
+            error("unexpected EOF")
+        payload, tag = chunk[:-TAG], chunk[-TAG:]
+        if tag == MID_TAG and len(chunk) == CHUNK + TAG:
+            stdout.write(payload)
+            stdout.flush()
+        elif tag == LAST_TAG:
+            stdout.write(payload)
+            stdout.flush()
+            if stdin.read(1):
+                error("trailing data after end of encrypted file")
+            return
+        else:
+            error("failed to decrypt and authenticate payload chunk")
+
+
+if "-p" in sys.argv[1:]:
+    encrypt()
+elif "-d" in sys.argv[1:]:
+    decrypt()
+else:
+    error("unsupported arguments")

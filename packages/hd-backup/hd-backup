@@ -22,12 +22,13 @@ import hashlib
 import os
 import pwd
 import re
-import shlex
+import shutil
 import sqlite3
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from collections import namedtuple
@@ -40,13 +41,31 @@ from colorama import Fore
 sys.dont_write_bytecode = True
 from hyprdebian import work
 
-TOOL_VERSION = 13
-DB_VERSION = 8
+TOOL_VERSION = 14
+DB_VERSION = 9
 DB_PATH = '~/.local/share/hyprdebian/hd-backup.db'
 
 # tar writes records of 8192 blocks of 512 bytes: 4 MiB. On tape, every record is one block of the drive.
 TAR_BLOCKING_FACTOR = 8192
 TAPE_BLOCK_SIZE = TAR_BLOCKING_FACTOR * 512
+
+# On tape, the tarball is encrypted with a passphrase by age, in the format age-encryption.org/v1
+# (https://age-encryption.org/v1). The stream is a header of text lines that ends with the line of its MAC, which
+# starts with "--- ", and a nonce of 16 bytes, then the tarball in chunks of 64 KiB, each with a tag of 16 bytes. Only
+# the last chunk can be shorter. age -d refuses any data after the stream, so the stream must end exactly at the end of
+# a tape block, where blockwrite adds no zeros of its own.
+AGE_INTRO = b'age-encryption.org/v1\n'
+AGE_MAC_LINE = b'\n--- '
+AGE_NONCE_SIZE = 16
+AGE_CHUNK_SIZE = 64 * 1024
+AGE_TAG_SIZE = 16
+AGE_SEALED_CHUNK_SIZE = AGE_CHUNK_SIZE + AGE_TAG_SIZE
+
+# The programs a write to tape runs, besides tar and blockwrite.
+TAPE_PROGRAMS = ('age', 'mbuffer', 'mt-st')
+
+# The bytes the tape pipeline moves at once.
+PIPE_CHUNK = 1024 * 1024
 
 #----------------------------------------------------------------------------------------------------------------------
 # Helpers
@@ -278,7 +297,8 @@ SCHEMA = '''
         files INTEGER NOT NULL,
         symlinks INTEGER NOT NULL,
         overhead INTEGER NOT NULL,
-        written INTEGER NOT NULL
+        written INTEGER NOT NULL,
+        encrypted INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE version(
@@ -303,8 +323,34 @@ def create_db(db, version):
     db.commit()
 
 
+# The changes that bring a database of an older version to the next one, by the version they start from.
+MIGRATIONS = {
+    # The tarballs record whether they are encrypted. The tarballs before version 9 are not.
+    8: ['ALTER TABLE tarballs ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0'],
+}
+
+
+def migrate_db(db, version):
+    # Brings the database from version to DB_VERSION, in one transaction, so a migration that fails leaves the
+    # database as it was.
+    old_version = version
+    db.execute('BEGIN')
+    try:
+        while version < DB_VERSION:
+            for statement in MIGRATIONS[version]:
+                db.execute(statement)
+            version += 1
+        db.execute('UPDATE version SET version=?', (version,))
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    printc(f'Database migrated from version {old_version} to version {version}.', Fore.YELLOW)
+
+
 def open_db(path):
-    # Opens the database, and creates it when it is new. Rows can be read by column name.
+    # Opens the database, creates it when it is new and migrates it when it is of an older version that can be
+    # migrated. Rows can be read by column name.
     db = sqlite3.connect(path)
     db.row_factory = sqlite3.Row
 
@@ -317,9 +363,13 @@ def open_db(path):
     if has_version == 0:
         create_db(db, DB_VERSION)
         printc('New database created.', Fore.YELLOW)
-    elif get_first_value(db, 'SELECT version FROM version') != DB_VERSION:
-        db.close()
-        fail('Incompatible database version')
+    else:
+        version = get_first_value(db, 'SELECT version FROM version')
+        if version in MIGRATIONS:
+            migrate_db(db, version)
+        elif version != DB_VERSION:
+            db.close()
+            fail('Incompatible database version')
 
     return db
 
@@ -856,9 +906,165 @@ def parse_tar_output(lines, returncode):
     return TarResult(bytes_written, full, changed, failed)
 
 
+def age_header_size(data):
+    # The bytes of the header of the age stream that starts with data, with the nonce after it, or None while data does
+    # not hold all of them yet, or when it does not start like an age stream.
+    if not data.startswith(AGE_INTRO):
+        return None
+
+    mac_line = data.find(AGE_MAC_LINE)
+    if mac_line < 0:
+        return None
+
+    mac_line_end = data.find(b'\n', mac_line + 1)
+    if mac_line_end < 0:
+        return None
+
+    size = mac_line_end + 1 + AGE_NONCE_SIZE
+    if len(data) < size:
+        return None
+
+    return size
+
+
+def age_stream_size(header_size, plain_size):
+    # The bytes of the age stream of plain_size bytes. An empty stream still has one chunk.
+    chunks = max(1, -(-plain_size // AGE_CHUNK_SIZE))
+    return header_size + plain_size + chunks * AGE_TAG_SIZE
+
+
+def age_padding(header_size, plain_size):
+    # The zeros to add after plain_size bytes of tarball, so the age stream ends at the end of a tape block. tar ignores
+    # zeros after the end of the archive. A stream of n chunks holds more than (n - 1) * 64 KiB and at most n * 64 KiB
+    # bytes, so the end of a block that would fall within the tags of a new chunk cannot be reached: then the stream
+    # ends at the end of the next block.
+    stream_end = -(-age_stream_size(header_size, plain_size) // TAPE_BLOCK_SIZE) * TAPE_BLOCK_SIZE
+    while True:
+        payload_size = stream_end - header_size
+        chunks = -(-payload_size // AGE_SEALED_CHUNK_SIZE)
+        size = payload_size - chunks * AGE_TAG_SIZE
+        if size > (chunks - 1) * AGE_CHUNK_SIZE:
+            return size - plain_size
+        stream_end += TAPE_BLOCK_SIZE
+
+
+def age_readable_size(header_size, stream_bytes):
+    # The bytes of the tarball that age -d gives back from the first stream_bytes of an age stream: those of the
+    # chunks that are complete. A chunk that was cut off fails its tag, so nothing of it comes back.
+    if header_size is None or stream_bytes <= header_size:
+        return 0
+    return (stream_bytes - header_size) // AGE_SEALED_CHUNK_SIZE * AGE_CHUNK_SIZE
+
+
+def write_all(descriptor, data):
+    view = memoryview(data)
+    while len(view) > 0:
+        view = view[os.write(descriptor, view):]
+
+
+def move_all(source, destination):
+    # Moves everything from the pipe source to the pipe destination, without copying it through hd-backup, and returns
+    # the bytes moved.
+    moved = 0
+    while True:
+        count = os.splice(source, destination, PIPE_CHUNK)
+        if count == 0:
+            return moved
+        moved += count
+
+
+# How the tape pipeline ended: the messages of tar, mbuffer and blockwrite, with the problems hd-backup found itself
+# after them; the exit status of the pipeline, that of the last program that failed, as with pipefail; and the size of
+# the age header with its nonce, None when age wrote none.
+TapeResult = namedtuple('TapeResult', 'lines returncode header_size')
+
+
+def run_tape_pipeline(tar_command, target, mbuffer_log_name):
+    # Runs tar | age -p | mbuffer | blockwrite. hd-backup itself moves the stream from tar to age, to add the zeros that
+    # make the age stream end at the end of a tape block, and from age to mbuffer, to read the size of the age header
+    # and count the stream. age asks the passphrase on the terminal, twice, and writes its messages there.
+    with tempfile.TemporaryFile() as messages:
+        tar = subprocess.Popen(tar_command, stdout=subprocess.PIPE, stderr=messages)
+        age = subprocess.Popen(['age', '-p'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        mbuffer = subprocess.Popen(['mbuffer', '-m', '8G', '-P', '50', '-q', '-l', mbuffer_log_name],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=messages)
+        blockwrite = subprocess.Popen(['blockwrite', target], stdin=mbuffer.stdout, stderr=messages)
+        mbuffer.stdout.close()
+
+        header_known = threading.Event()
+        header = {'size': None}
+
+        def feed_age():
+            # tar to age. After the end of the tarball, the zeros, once the size of the header is known. When age
+            # stops, tar is stopped by closing its output.
+            try:
+                plain_size = move_all(tar.stdout.fileno(), age.stdin.fileno())
+                header_known.wait()
+                if header['size'] is not None:
+                    padding = age_padding(header['size'], plain_size)
+                    zeros = bytes(PIPE_CHUNK)
+                    while padding > 0:
+                        count = min(padding, PIPE_CHUNK)
+                        write_all(age.stdin.fileno(), zeros[:count])
+                        padding -= count
+            except BrokenPipeError:
+                pass
+            finally:
+                age.stdin.close()
+                tar.stdout.close()
+
+        feeder = threading.Thread(target=feed_age)
+        feeder.start()
+
+        # age to mbuffer. The header is read first; it is a few hundred bytes, and age writes it as soon as it has the
+        # passphrase.
+        stream_size = 0
+        age_stopped = False
+        try:
+            start = b''
+            try:
+                while header['size'] is None and len(start) < AGE_CHUNK_SIZE:
+                    data = os.read(age.stdout.fileno(), PIPE_CHUNK)
+                    if not data:
+                        break
+                    start += data
+                    header['size'] = age_header_size(start)
+            finally:
+                header_known.set()
+            write_all(mbuffer.stdin.fileno(), start)
+            stream_size = len(start) + move_all(age.stdout.fileno(), mbuffer.stdin.fileno())
+        except BrokenPipeError:
+            # mbuffer or blockwrite stopped, as when the tape is full. age would report the broken pipe on the
+            # terminal, so it is stopped without a word.
+            age.terminate()
+            age_stopped = True
+        finally:
+            age.stdout.close()
+            mbuffer.stdin.close()
+            feeder.join()
+            returncodes = [process.wait() for process in (tar, age, mbuffer, blockwrite)]
+
+        messages.seek(0)
+        lines = messages.read().decode(errors='replace').split('\n')
+
+    returncode = next((code for code in reversed(returncodes) if code != 0), 0)
+
+    # What went wrong with age is on the terminal.
+    if returncodes[1] != 0 and not age_stopped:
+        lines.append(f'age failed with exit status {returncodes[1]}.')
+    elif header['size'] is None:
+        lines.append('age did not write the header of an age stream.')
+    elif not age_stopped and stream_size % TAPE_BLOCK_SIZE != 0:
+        lines.append(f'The age stream of {stream_size} bytes does not end at the end of a tape block.')
+
+    return TapeResult(lines, returncode, header['size'])
+
+
 def write_tar(filelist_name, target, tarball_index, is_tape):
-    tar = (f'tar --no-recursion --hard-dereference -H pax -b {TAR_BLOCKING_FACTOR} --null --verbatim-files-from '
-           f'-C / -T {shlex.quote(filelist_name)}')
+    # Writes the tarball, and returns the bytes on the carrier, the bytes of the tarball that can be read back from
+    # them, and whether the carrier is full.
+    tar = ['tar', '--no-recursion', '--hard-dereference', '-H', 'pax', '-b', str(TAR_BLOCKING_FACTOR), '--null',
+           '--verbatim-files-from', '-C', '/', '-T', filelist_name]
     mbuffer_log_name = None
     if is_tape:
         # Every write has an mbuffer log of its own. It is removed after a write that worked.
@@ -867,18 +1073,16 @@ def write_tar(filelist_name, target, tarball_index, is_tape):
 
         # blockwrite reports the bytes that are on the tape. The totals of tar would also count what is still in the
         # buffer of mbuffer when the tape runs full.
-        command = (f'{tar} -cf - '
-                   f'| mbuffer -m 8G -P 50 -q -l {shlex.quote(mbuffer_log_name)} '
-                   f'| blockwrite {shlex.quote(target)}')
+        tape = run_tape_pipeline(tar + ['-cf', '-'], target, mbuffer_log_name)
+        lines = tape.lines
+        returncode = tape.returncode
     else:
         filename = f'{target}/backup-{tarball_index}.tar'
-        command = f'{tar} -cf {shlex.quote(filename)} --totals'
+        process = subprocess.run(tar + ['-cf', filename, '--totals'], capture_output=True, text=True)
+        lines = process.stdout.split('\n') + process.stderr.split('\n')
+        returncode = process.returncode
 
-    # With pipefail, a failure anywhere in the tape pipeline shows in the exit status.
-    process = subprocess.run(['bash', '-o', 'pipefail', '-c', command], capture_output=True, text=True)
-    lines = process.stdout.split('\n') + process.stderr.split('\n')
-
-    result = parse_tar_output(lines, process.returncode)
+    result = parse_tar_output(lines, returncode)
 
     # On a hard drive, the size of the tarball is what is on the carrier. The totals of tar leave out a record that
     # was only written in part when the drive ran full.
@@ -890,10 +1094,17 @@ def write_tar(filelist_name, target, tarball_index, is_tape):
             printc(line, Fore.RED)
         if mbuffer_log_name is not None:
             printc(f'The log of mbuffer is in {mbuffer_log_name}.', Fore.RED)
-        fail(f'Writing the tarball failed (exit status {process.returncode}). The database is not changed.')
+        fail(f'Writing the tarball failed (exit status {returncode}). The database is not changed.')
 
     if mbuffer_log_name is not None:
         os.remove(mbuffer_log_name)
+
+    # On tape, the bytes are those of the age stream. Of a tape that ran full, only the chunks that are complete on it
+    # can be read back.
+    if is_tape:
+        readable = age_readable_size(tape.header_size, result.bytes_written)
+    else:
+        readable = result.bytes_written
 
     for line in lines:
         if 'Total bytes written' in line:
@@ -905,29 +1116,30 @@ def write_tar(filelist_name, target, tarball_index, is_tape):
     for line in result.changed:
         printc(f'WARNING: {line}', Fore.YELLOW)
 
-    printc(f'bw = {result.bytes_written} f = {result.full}', Fore.CYAN)
+    printc(f'bw = {result.bytes_written} r = {readable} f = {result.full}', Fore.CYAN)
 
-    return result.bytes_written, result.full
+    return result.bytes_written, readable, result.full
 
 
-def write_determine_written(bytes_written, full, symlinks_to_write, files_to_write, deletelist_tar_size):
+def write_determine_written(bytes_written, readable, full, symlinks_to_write, files_to_write, deletelist_tar_size):
+    # bytes_written are the bytes on the carrier, readable those of the tarball that can be read back from them.
     if full:
-        # An item is on the carrier when it ends within the bytes that were written. tar writes the items in the order
-        # of the file list: the delete list, the symlinks, then the files.
+        # An item is on the carrier when it ends within the bytes of the tarball that can be read back. tar writes the
+        # items in the order of the file list: the delete list, the symlinks, then the files.
         symlinks_written = []
         files_written = []
         position = deletelist_tar_size
 
         for item in symlinks_to_write:
             position += item.tar_size
-            if position > bytes_written:
+            if position > readable:
                 break
             symlinks_written.append(item)
 
         if len(symlinks_written) == len(symlinks_to_write):
             for item in files_to_write:
                 position += item.tar_size
-                if position > bytes_written:
+                if position > readable:
                     break
                 files_written.append(item)
     else:
@@ -946,12 +1158,13 @@ def write_determine_written(bytes_written, full, symlinks_to_write, files_to_wri
     return symlinks_written, files_written, overhead, total_size
 
 
-def write_update_db(db, carrier_number, tarball_index, total_size, overhead, symlinks_written, files_written, full):
+def write_update_db(db, carrier_number, tarball_index, total_size, overhead, symlinks_written, files_written, full,
+                    encrypted):
     cursor = db.execute('''
-        INSERT INTO tarballs(carrier_number, idx, size, files, symlinks, overhead, written)
-        VALUES(?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO tarballs(carrier_number, idx, size, files, symlinks, overhead, written, encrypted)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?)
     ''', (carrier_number, tarball_index, total_size, len(files_written), len(symlinks_written), overhead,
-          int(time.time())))
+          int(time.time()), int(encrypted)))
 
     tarball_number = cursor.lastrowid
 
@@ -987,19 +1200,21 @@ def write_target(db, backup_name, target, is_tape):
         if is_tape:
             write_begin_tape(target, tarball_index)
             try:
-                bytes_written, full = write_tar(filelist_name, target, tarball_index, is_tape)
+                bytes_written, readable, full = write_tar(filelist_name, target, tarball_index, is_tape)
             finally:
                 write_finalize_tape(target)
         else:
-            bytes_written, full = write_tar(filelist_name, target, tarball_index, is_tape)
+            bytes_written, readable, full = write_tar(filelist_name, target, tarball_index, is_tape)
     finally:
         for name in temp_files:
             os.remove(name)
 
     symlinks_written, files_written, overhead, total_size = write_determine_written(
-        bytes_written, full, symlinks_to_write, files_to_write, deletelist_tar_size)
+        bytes_written, readable, full, symlinks_to_write, files_to_write, deletelist_tar_size)
 
-    write_update_db(db, carrier_number, tarball_index, total_size, overhead, symlinks_written, files_written, full)
+    # Only tape is encrypted, by age. A hard drive is an encrypted ZFS pool of hd-backup-prep.
+    write_update_db(db, carrier_number, tarball_index, total_size, overhead, symlinks_written, files_written, full,
+                    is_tape)
 
     printc(f'Finished write at {datetime.datetime.now().isoformat()}.', Fore.MAGENTA)
     printc(f'Tarball written. {len(symlinks_written)} symlinks and {len(files_written)} files backed up.', Fore.GREEN)
@@ -1131,6 +1346,10 @@ def write(db, backup_name, mountpoint):
 
 
 def write_tape(db, backup_name, device):
+    missing = [program for program in TAPE_PROGRAMS if shutil.which(program) is None]
+    if len(missing) > 0:
+        fail(f"Writing to tape needs {', '.join(TAPE_PROGRAMS)}. Not installed: {', '.join(missing)}.")
+
     write_target(db, backup_name, device, True)
 
 
@@ -1180,15 +1399,16 @@ def print_backup_summary(db, backup):
         printc(f"  carrier {index} labeled {label} [{'FULL' if full == 1 else 'NOT FULL'}]:", Fore.MAGENTA)
 
         tarballs = db.execute('''
-            SELECT idx, size, files, symlinks, overhead, written
+            SELECT idx, size, files, symlinks, overhead, written, encrypted
             FROM tarballs
             WHERE carrier_number=?
             ORDER BY idx ASC
         ''', (carrier_number,))
 
-        for tarball_index, size, files, symlinks, overhead, written in tarballs:
+        for tarball_index, size, files, symlinks, overhead, written, encrypted in tarballs:
             printc(f"    Tarball {tarball_index} stores {files} files and {symlinks} symlinks in {size} bytes with "
-                   f"{overhead} bytes of overhead. (Written {format_time(written)})", Fore.YELLOW)
+                   f"{overhead} bytes of overhead. (Written {format_time(written)}"
+                   f"{', encrypted' if encrypted else ''})", Fore.YELLOW)
 
 
 def summary(db, backup_names):
@@ -1236,14 +1456,15 @@ def list_tarballs(db):
     printc("List of tarballs:", Fore.YELLOW)
 
     rows = db.execute('''
-        SELECT tarballs.number, tarballs.size, files, symlinks, overhead, written, backups.name AS backup,
-            carrier.label AS carrier, tarballs.idx
+        SELECT tarballs.number, tarballs.size, files, symlinks, overhead, written, encrypted,
+            backups.name AS backup, carrier.label AS carrier, tarballs.idx
         FROM tarballs
             LEFT JOIN carrier ON carrier.number=tarballs.carrier_number
             LEFT JOIN backups ON backups.number=carrier.backup_number
         ORDER BY backups.name, label, tarballs.idx ASC
     ''')
-    print_table([dict(row, written=format_time(row['written'])) for row in rows])
+    print_table([dict(row, written=format_time(row['written']), encrypted='yes' if row['encrypted'] else 'no')
+                 for row in rows])
 
 
 def manifest(db, carrier_label):
@@ -1258,7 +1479,7 @@ def manifest(db, carrier_label):
         fail(f"carrier with label {carrier_label} is not in the database.")
 
     tarballs = db.execute('''
-        SELECT number, idx, size, files, symlinks, overhead, written
+        SELECT number, idx, size, files, symlinks, overhead, written, encrypted
         FROM tarballs
         WHERE carrier_number=?
         ORDER BY idx ASC
@@ -1277,6 +1498,10 @@ def manifest(db, carrier_label):
                f"{tarball['files']} files and {tarball['symlinks']} symlinks.", Fore.MAGENTA)
         printc(f"Tarball has a total size of {tarball['size']} bytes with an observed overhead of "
                f"{tarball['overhead']} bytes.", Fore.MAGENTA)
+        if tarball['encrypted']:
+            printc("Tarball is encrypted with a passphrase, in the format age-encryption.org/v1.", Fore.MAGENTA)
+        else:
+            printc("Tarball is not encrypted.", Fore.MAGENTA)
         printc("File list:", Fore.MAGENTA)
 
         files = db.execute('''

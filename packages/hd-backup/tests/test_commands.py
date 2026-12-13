@@ -28,12 +28,53 @@ class TestCommands(CliTestCase):
 
     def test_refuses_other_database_version(self):
         self.run_cli('list-filesets')
+        for version in (7, DB_VERSION + 1):
+            db = self.db()
+            db.execute('UPDATE version SET version=?', (version,))
+            db.commit()
+            db.close()
+            result = self.run_cli('list-filesets', expect=1)
+            self.assertIn('Incompatible database version', result.stdout)
+            self.assertEqual(self.query('SELECT version FROM version'), [(version,)])
+
+    def test_migrates_version_8(self):
+        # A database of version 8 has no column encrypted; its tarballs, all on hard drives, are not encrypted.
+        self.prepare()
+        self.run_cli('write', 'bk', self.target)
         db = self.db()
-        db.execute('UPDATE version SET version=?', (DB_VERSION - 1,))
+        db.execute('ALTER TABLE tarballs DROP COLUMN encrypted')
+        db.execute('UPDATE version SET version=8')
         db.commit()
         db.close()
-        result = self.run_cli('list-filesets', expect=1)
-        self.assertIn('Incompatible database version', result.stdout)
+        result = self.run_cli('list-tarballs')
+        self.assertIn('Database migrated from version 8 to version 9.', result.stdout)
+        self.assertEqual(self.query('SELECT version FROM version'), [(9,)])
+        self.assertEqual(self.query('SELECT encrypted FROM tarballs'), [(0,)])
+        self.assertNotIn('migrated', self.run_cli('list-tarballs').stdout)
+
+    def test_new_and_migrated_schema_are_the_same(self):
+        self.run_cli('list-filesets')
+        new_schema = self.query('PRAGMA table_info(tarballs)')
+        db = self.db()
+        db.execute('ALTER TABLE tarballs DROP COLUMN encrypted')
+        db.execute('UPDATE version SET version=8')
+        db.commit()
+        db.close()
+        self.run_cli('list-filesets')
+        self.assertEqual(self.query('PRAGMA table_info(tarballs)'), new_schema)
+
+    def test_manifest_and_lists_show_encryption(self):
+        self.prepare()
+        self.run_cli('write', 'bk', self.target)
+        self.assertIn('Tarball is not encrypted.', self.run_cli('manifest', 'c1').stdout)
+        db = self.db()
+        db.execute('UPDATE tarballs SET encrypted=1')
+        db.commit()
+        db.close()
+        self.assertIn('Tarball is encrypted with a passphrase, in the format age-encryption.org/v1.',
+                      self.run_cli('manifest', 'c1').stdout)
+        self.assertRegex(self.run_cli('list-tarballs').stdout, r'\|\s*encrypted\s*\|[^\n]*\n[^\n]*\n[^\n]*\|\s*yes\s*\|')
+        self.assertIn(', encrypted)', self.run_cli('summary').stdout)
 
     def test_every_command_succeeds(self):
         self.prepare()

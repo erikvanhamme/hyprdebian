@@ -245,9 +245,10 @@ class TestWriteUpdateDb(WriteTestCase):
         files = [self.hb.WriteItem(*row, 0) for row in self.rows('SELECT number, path, size FROM files')]
         symlinks = [self.hb.WriteItem(*row, 0, 0) for row in self.rows('SELECT number, path FROM symlinks')]
         with quiet():
-            self.hb.write_update_db(self.db, carrier, 0, 6, 100, symlinks, files, False)
-        self.assertEqual(self.rows('SELECT carrier_number, idx, size, files, symlinks, overhead FROM tarballs'),
-                         [(carrier, 0, 6, len(files), 1, 100)])
+            self.hb.write_update_db(self.db, carrier, 0, 6, 100, symlinks, files, False, False)
+        self.assertEqual(self.rows('SELECT carrier_number, idx, size, files, symlinks, overhead, encrypted '
+                                   'FROM tarballs'),
+                         [(carrier, 0, 6, len(files), 1, 100, 0)])
         self.assertEqual(self.value('SELECT COUNT(*) FROM file_tarball_links'), len(files))
         self.assertEqual(self.value('SELECT COUNT(*) FROM symlink_tarball_links'), 1)
         self.assertEqual(self.value('SELECT full FROM carrier WHERE number=?', (carrier,)), 0)
@@ -255,8 +256,14 @@ class TestWriteUpdateDb(WriteTestCase):
     def test_marks_carrier_full(self):
         carrier = self.value("SELECT number FROM carrier WHERE label='c1'")
         with quiet():
-            self.hb.write_update_db(self.db, carrier, 0, 0, 0, [], [], True)
+            self.hb.write_update_db(self.db, carrier, 0, 0, 0, [], [], True, False)
         self.assertEqual(self.value('SELECT full FROM carrier WHERE number=?', (carrier,)), 1)
+
+    def test_records_encrypted_tarball(self):
+        carrier = self.value("SELECT number FROM carrier WHERE label='c1'")
+        with quiet():
+            self.hb.write_update_db(self.db, carrier, 0, 0, 0, [], [], False, True)
+        self.assertEqual(self.value('SELECT encrypted FROM tarballs'), 1)
 
 
 class TestBackupCommands(WriteTestCase):

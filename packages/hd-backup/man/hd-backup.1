@@ -1,4 +1,4 @@
-.TH HD-BACKUP 1 "October 2026" "hd-backup" "HyprDebian"
+.TH HD-BACKUP 1 "December 2026" "hd-backup" "HyprDebian"
 .SH NAME
 hd-backup \- back up filesets to hard drives and tape
 .SH SYNOPSIS
@@ -59,12 +59,17 @@ Write a tarball of the backup to a mounted drive, as
 .IR mountpoint /backup\- N .tar.
 .TP
 .BI write\-tape " backup device"
-Write a tarball of the backup to a tape drive, through
+Write a tarball of the backup to a tape drive, encrypted with a passphrase by
+.BR age (1),
+through
 .BR mbuffer (1)
 and
 .BR blockwrite (1),
 on the non-rewinding device, like
 .IR /dev/nst0 .
+.B age
+asks the passphrase on the terminal, twice, at every
+.BR write\-tape .
 The tape must be rewound; it is rewound again at the end.
 .TP
 .BR summary " [\fIbackup\fR...]"
@@ -82,13 +87,86 @@ as a wildcard.
 List the filesets, backups, carriers or tarballs.
 .TP
 .BI manifest " label"
-List the tarballs on a carrier and every file and symlink in them.
+List the tarballs on a carrier, whether they are encrypted, and every file and
+symlink in them.
 .TP
 .BI remove\-carrier " label" ...
 .TQ
 .BI remove\-backups " backup" ...
 Remove carriers or backups, with what belongs to them, from the database.
 The files on the carriers are left alone.
+.SH ENCRYPTION
+What
+.B write\-tape
+writes is always encrypted; there is no option to write a plain tarball.
+.B write
+to a hard drive is not: the drive is an encrypted ZFS pool, see
+.BR hd\-backup\-prep (8).
+.PP
+The format is that of
+.BR age (1)
+with a passphrase:
+.B age\-encryption.org/v1
+(https://age\-encryption.org/v1), with the file key wrapped with a key from
+the passphrase by scrypt, and the tarball in chunks of 64 KiB encrypted with
+ChaCha20\-Poly1305.
+A tape that was damaged or changed gives an error, not wrong data.
+.B hd\-backup
+stores nothing about the passphrase; without it, the tape cannot be read.
+An empty passphrase makes
+.B age
+make one up and show it on the terminal.
+.PP
+.B age \-d
+refuses data after the end of the stream, and the tape holds whole blocks of
+4 MiB, so
+.B hd\-backup
+adds zeros after the end of the tarball, which
+.BR tar (1)
+ignores, until the stream ends exactly at the end of a block.
+When a tape runs full, only the files and symlinks that end within the chunks
+that are complete on the tape count as written; the rest goes on the next tape.
+.PP
+The database records which tarballs are encrypted;
+.BR manifest ,
+.B list\-tarballs
+and
+.B summary
+show it.
+.SH RESTORING FROM TAPE
+Tarball
+.I N
+of a tape, as
+.B manifest
+numbers them from 0, is file
+.I N
+on the tape.
+Read it in blocks of 4 MiB, decrypt it with the passphrase and unpack it:
+.PP
+.RS
+.nf
+mt\-st \-f /dev/nst0 rewind
+mt\-st \-f /dev/nst0 setblk 4194304
+mt\-st \-f /dev/nst0 fsf \fIN\fR
+dd if=/dev/nst0 bs=4M | age \-d | tar \-xf \- \-C \fIdir\fR
+.fi
+.RE
+.PP
+The paths in the tarball are relative to
+.IR / .
+Unpack the tarballs of a backup in the order they were written, then run the
+delete list of the last one, a Python script in
+.IR dir /tmp/.
+.PP
+The last tarball of a tape that ran full was cut off:
+.B age \-d
+gives back every chunk that is complete, then fails with
+.BR "failed to decrypt and authenticate payload chunk" ,
+and
+.B tar
+reports an unexpected end of file.
+Every file and symlink that the database records on that tape is in what came
+before.
 .SH EXIT STATUS
 0 on success; 1 when a command fails, or reports an error and goes on with
 the rest of its work; 2 on wrong arguments.
@@ -107,10 +185,18 @@ The work lock, of
 .BR hd-base (7).
 .SH NOTES
 Writing to tape needs
-.BR mt\-st (1)
+.BR age (1),
+.BR mbuffer (1)
 and
-.BR mbuffer (1).
+.BR mt\-st (1);
+.B write\-tape
+fails before it moves the tape when one of them is missing.
+The database is migrated from version 8 to version 9, which records whether a
+tarball is encrypted, the first time this version of
+.B hd\-backup
+opens it.
 .SH SEE ALSO
+.BR age (1),
 .BR blockwrite (1),
 .BR hd\-backup\-prep (8),
 .BR hd\-backup\-load (8),

@@ -1,14 +1,19 @@
 # End to end tests: write backups with hd-backup, restore them with tar and the delete list, and compare the
-# result with the live tree. Tape drives are replaced by stub programs.
+# result with the live tree. Tape drives are replaced by stub programs, and age by tests/fake-age; the tests with the
+# real age and blockwrite are skipped without them.
 
 import os
 import shlex
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import unittest
 
-from helpers import CliTestCase, is_root, snapshot, user_namespaces_work, write_file, write_stub
+from helpers import (BLOCKWRITE, FAKE_AGE, CliTestCase, decrypt, is_root, run_in_terminal, snapshot,
+                     user_namespaces_work, write_file, write_stub)
+
+BLOCK = 4 * 1024 * 1024
 
 # Stubs for the programs a tape write runs. mt-st logs its arguments. mbuffer passes the stream on.
 MT_ST_STUB = '#!/bin/sh\necho "$@" >> "$(dirname "$0")/mt-st.log"\n'
@@ -287,6 +292,7 @@ class TestTape(BackupTestCase):
         os.makedirs(self.bin)
         self.stub('mt-st', MT_ST_STUB)
         self.stub('mbuffer', MBUFFER_STUB)
+        os.symlink(FAKE_AGE, os.path.join(self.bin, 'age'))
         self.device = self.path('tape')
         write_file(self.device)
 
@@ -308,13 +314,22 @@ class TestTape(BackupTestCase):
         with open(os.path.join(self.bin, 'mt-st.log')) as file:
             return file.read().splitlines()
 
+    def decrypted(self, expect=0, age=FAKE_AGE):
+        # The tarball on the tape, as age -d gives it back.
+        plain = self.path('plain.tar')
+        result = decrypt(self.device, plain, age)
+        self.assertEqual(result.returncode, expect, result.stderr)
+        return plain
+
     def test_write(self):
         self.stub('blockwrite', BLOCKWRITE_STUB)
         self.write_tape()
         self.assertEqual(self.mt_calls(), [f'-f {self.device} setblk 4194304', f'-f {self.device} compression 1',
                                            f'-f {self.device} rewind'])
-        self.assertEqual(self.query('SELECT files, symlinks FROM tarballs'), [(3, 1)])
-        self.restore_and_compare([self.device])
+        self.assertEqual(self.query('SELECT files, symlinks, encrypted FROM tarballs'), [(3, 1, 1)])
+        # The age stream ends at the end of a block, so blockwrite would add no zeros.
+        self.assertEqual(os.path.getsize(self.device) % BLOCK, 0)
+        self.restore_and_compare([self.decrypted()])
         self.assertEqual(self.temp_files(), [])
 
         # The second tarball skips over the first file on the tape.
@@ -333,10 +348,12 @@ class TestTape(BackupTestCase):
         recorded |= {row[0] for row in self.query(
             'SELECT path FROM symlinks JOIN symlink_tarball_links ON symlink_number=number')}
 
-        # Read the tape up to where it stopped: every recorded item must be complete on it.
-        size = os.path.getsize(self.device)
+        # Read what age -d gives back of the tape up to where it stopped: every recorded item must be complete in it.
+        # age fails on the chunk that was cut off.
+        plain = self.decrypted(expect=1)
+        size = os.path.getsize(plain)
         complete = set()
-        with tarfile.open(self.device) as archive:
+        with tarfile.open(plain) as archive:
             while True:
                 try:
                     member = archive.next()
@@ -356,6 +373,20 @@ class TestTape(BackupTestCase):
         self.stub('blockwrite', BLOCKWRITE_STUB)
         self.write_tape()
         self.assertIn('All files of the fileset are on carrier', self.run_cli('summary').stdout)
+
+    def test_missing_tape_programs_fail_before_the_tape_moves(self):
+        self.stub('blockwrite', BLOCKWRITE_STUB)
+        os.remove(os.path.join(self.bin, 'age'))
+        # Only the stubs and what runs hd-backup, so an age of this computer is not found.
+        env_path = self.bin + os.pathsep + os.path.dirname(shutil.which('python3'))
+        if shutil.which('age', path=env_path) is not None:
+            self.skipTest('age is next to python3')
+        result = subprocess.run(self.tool('write-tape', 'bk', self.device), capture_output=True, text=True,
+                                env=dict(self.cli_env(), PATH=env_path))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Writing to tape needs age, mbuffer, mt-st. Not installed: age.', result.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.bin, 'mt-st.log')))
+        self.assertEqual(self.query('SELECT COUNT(*) FROM tarballs'), [(0,)])
 
     def test_mt_st_failure_before_writing(self):
         self.stub('blockwrite', BLOCKWRITE_STUB)
@@ -398,3 +429,86 @@ class TestTape(BackupTestCase):
         self.assertEqual(self.query('SELECT COUNT(*) FROM tarballs'), [(0,)])
         self.assertEqual(self.query('SELECT full FROM carrier'), [(0,), (0,)])
         self.assertEqual(self.mt_calls()[-1], f'-f {self.device} rewind')
+
+
+
+class TapeEncryptionTestCase(BackupTestCase):
+    # A tape write with the real blockwrite or the real age. mt-st and mbuffer are stubs.
+
+    def setUp(self):
+        super().setUp()
+        self.bin = self.path('bin')
+        write_stub(self.bin, 'mt-st', MT_ST_STUB)
+        write_stub(self.bin, 'mbuffer', MBUFFER_STUB)
+        self.device = self.path('tape')
+        write_file(self.device)
+
+        self.write('small', 'small')
+        self.write('big', os.urandom(5000000))
+        os.symlink('small', os.path.join(self.data, 'link'))
+        self.run_cli('add-fileset', 'fs', self.data)
+        self.run_cli('add-backup', 'bk', 'fs')
+        self.run_cli('add-carrier', 'bk', 't1')
+
+
+@unittest.skipIf(not BLOCKWRITE, 'BLOCKWRITE is not set; run the tests with make test')
+class TestTapeWithBlockwrite(TapeEncryptionTestCase):
+    # The real blockwrite fills up the last block with zeros, which age -d refuses after the stream. The stream ends at
+    # the end of a block, so there are none. It writes with O_DIRECT, which does not work on tmpfs, so the device is a
+    # file in /var/tmp.
+
+    def setUp(self):
+        super().setUp()
+        device_dir = tempfile.mkdtemp(prefix='hd-backup-test-', dir='/var/tmp')
+        self.addCleanup(shutil.rmtree, device_dir, ignore_errors=True)
+        self.device = os.path.join(device_dir, 'tape')
+        write_file(self.device)
+        os.symlink(BLOCKWRITE, os.path.join(self.bin, 'blockwrite'))
+        os.symlink(FAKE_AGE, os.path.join(self.bin, 'age'))
+        probe = subprocess.run([BLOCKWRITE, self.device], input=b'', capture_output=True)
+        if probe.returncode != 0:
+            self.skipTest(f'O_DIRECT does not work in /var/tmp: {probe.stderr.decode().strip()}')
+
+    def test_write_and_restore(self):
+        self.run_cli('write-tape', 'bk', self.device, path_prefix=self.bin)
+        self.assertEqual(os.path.getsize(self.device) % BLOCK, 0)
+        plain = self.path('plain.tar')
+        result = decrypt(self.device, plain)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.restore_and_compare([plain])
+
+
+@unittest.skipIf(shutil.which('age') is None, 'age is not installed')
+class TestTapeWithAge(TapeEncryptionTestCase):
+    # The real age, which asks the passphrase on the terminal: hd-backup and age -d run in a pseudo terminal of their
+    # own.
+
+    PASSPHRASE = 'tape test passphrase'
+
+    def setUp(self):
+        super().setUp()
+        write_stub(self.bin, 'blockwrite', BLOCKWRITE_STUB)
+
+    def test_write_and_restore(self):
+        status, terminal = run_in_terminal(self.tool('write-tape', 'bk', self.device), self.PASSPHRASE,
+                                           env=self.cli_env(self.bin))
+        self.assertEqual(status, 0, terminal)
+        # age asked the passphrase twice.
+        self.assertEqual(terminal.count('passphrase'), 2, terminal)
+        self.assertEqual(self.query('SELECT files, symlinks, encrypted FROM tarballs'), [(2, 1, 1)])
+        self.assertEqual(os.path.getsize(self.device) % BLOCK, 0)
+        with open(self.device, 'rb') as device:
+            self.assertTrue(device.read(22) == b'age-encryption.org/v1\n')
+
+        # The restore command of the documentation, with the file for the tape.
+        plain = self.path('plain.tar')
+        status, terminal = run_in_terminal(['age', '-d'], self.PASSPHRASE, stdin_path=self.device, stdout_path=plain)
+        self.assertEqual(status, 0, terminal)
+        listing = subprocess.run(['tar', '-tf', plain], capture_output=True, text=True, check=True)
+        self.assertIn(os.path.join(self.data, 'big').lstrip('/'), listing.stdout.splitlines())
+        self.restore_and_compare([plain])
+
+        # A wrong passphrase gives nothing back.
+        status, terminal = run_in_terminal(['age', '-d'], 'wrong', stdin_path=self.device, stdout_path=plain)
+        self.assertNotEqual(status, 0)
+        self.assertEqual(os.path.getsize(plain), 0)

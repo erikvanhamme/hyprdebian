@@ -7,6 +7,8 @@ import importlib.util
 import io
 import json
 import os
+import pty
+import select
 import shutil
 import sqlite3
 import stat
@@ -14,6 +16,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 
 from unittest import mock
@@ -23,6 +26,9 @@ PACKAGE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, os.path.join(PACKAGE, '..', 'hd-base', 'lib'))
 HD_BACKUP = os.path.join(PACKAGE, 'hd-backup')
 RUN_TOOL = os.path.join(PACKAGE, 'tests', 'run-tool')
+FAKE_AGE = os.path.join(PACKAGE, 'tests', 'fake-age')
+# blockwrite as make test builds it, or None.
+BLOCKWRITE = os.environ.get('BLOCKWRITE') and os.path.abspath(os.environ['BLOCKWRITE'])
 
 _module = None
 
@@ -114,6 +120,48 @@ def make_writable(root):
                 os.chmod(path, stat.S_IRWXU)
     if os.path.exists(root):
         os.chmod(root, stat.S_IRWXU)
+
+
+def decrypt(stream_path, plain_path, age=FAKE_AGE):
+    # Runs age -d on a stream, as the restore from tape does. Returns the result of age; what it decrypted is in
+    # plain_path, also when it failed.
+    with open(stream_path, 'rb') as stream, open(plain_path, 'wb') as plain:
+        return subprocess.run([age, '-d'], stdin=stream, stdout=plain, stderr=subprocess.PIPE, text=True)
+
+
+def run_in_terminal(argv, answer, env=None, stdin_path=None, stdout_path=None, timeout=300):
+    # Runs argv in a pseudo terminal of its own, as on the terminal of a person, and types answer after every prompt
+    # that ends in a colon, like the passphrase prompts of age. Standard input and output can be files. Returns the exit
+    # status and what was written on the terminal.
+    pid, terminal = pty.fork()
+    if pid == 0:
+        try:
+            if stdin_path is not None:
+                os.dup2(os.open(stdin_path, os.O_RDONLY), 0)
+            if stdout_path is not None:
+                os.dup2(os.open(stdout_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644), 1)
+            os.execvpe(argv[0], argv, env if env is not None else os.environ)
+        finally:
+            os._exit(127)
+
+    output = b''
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if select.select([terminal], [], [], 0.1)[0]:
+            try:
+                data = os.read(terminal, 4096)
+            except OSError:
+                break
+            if not data:
+                break
+            output += data
+            if data.rstrip().endswith(b':'):
+                os.write(terminal, answer.encode() + b'\n')
+    else:
+        os.kill(pid, 9)
+    os.close(terminal)
+    _, status = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(status), output.decode(errors='replace')
 
 
 def is_root():
@@ -221,7 +269,7 @@ class DbTestCase(TempDirTestCase):
         files = [self.hb.WriteItem(number, path, 0, 0) for number, path in written['file']]
         symlinks = [self.hb.WriteItem(number, path, 0, 0) for number, path in written['symlink']]
         with quiet():
-            self.hb.write_update_db(self.db, carrier_number, index, 0, 0, symlinks, files, full)
+            self.hb.write_update_db(self.db, carrier_number, index, 0, 0, symlinks, files, full, False)
         return written
 
     def file_records(self, path):
@@ -246,11 +294,15 @@ class CliTestCase(TempDirTestCase):
     def tool(self, *args):
         return [sys.executable, RUN_TOOL, HD_BACKUP, json.dumps({'LOCK_FILE': self.work_lock})] + list(args)
 
-    def run_cli(self, *args, expect=0, path_prefix=None, wrapper=()):
-        # wrapper is a command that runs hd-backup, given as its last arguments.
+    def cli_env(self, path_prefix=None):
         env = dict(os.environ, HOME=self.home, TMPDIR=self.tempdir)
         if path_prefix is not None:
             env['PATH'] = path_prefix + os.pathsep + env['PATH']
+        return env
+
+    def run_cli(self, *args, expect=0, path_prefix=None, wrapper=()):
+        # wrapper is a command that runs hd-backup, given as its last arguments.
+        env = self.cli_env(path_prefix)
         result = subprocess.run(list(wrapper) + self.tool(*args), env=env, capture_output=True, text=True)
         if expect is not None:
             self.assertEqual(result.returncode, expect,
