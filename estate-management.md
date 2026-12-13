@@ -1,13 +1,15 @@
 # Estate management: requirements
 
-The requirements of the estate management of HyprDebian, derived from the implementation of `hd-agent`, `hd-dashboard` and `hd-manager` (with the module `hyprdebian.job` of `hd-base` they share), from ADR 0001 and the glossary, and from the security tickets 03 and 04 in `.scratch/security/issues/`.
+The requirements of the estate management of HyprDebian, derived from the implementation of `hd-agent`, `hd-dashboard` and `hd-manager` (with the module `hyprdebian.job` of `hd-base` they share), from ADR 0001 and the glossary, and from the security tickets 20 and 21 in `.scratch/hd-2.0-security/issues/` (03 and 04 of the former `.scratch/security`).
 
 Each requirement is marked:
 
 - **[current]**: what the code does today.
-- **[ticket 03]**, **[ticket 04]**: what the security ticket adds or changes. Where a ticket replaces a current requirement, both are listed and the current one says so.
+- **[ticket 03]**, **[ticket 04]**: what the security ticket (now 20 and 21) adds or changes. Where a ticket replaces a current requirement, both are listed and the current one says so.
 
-Ticket 03 makes a sequence number the time its job was signed, bounded by the clocks of the estate, instead of a counter the dashboard hands out. Ticket 04 makes the owner allow a host name before it registers, with one command that also serves reinstalled systems.
+Ticket 03 makes a sequence number the time its job was signed, bounded by the clocks of the estate, instead of a counter the dashboard hands out. Ticket 04 makes the pages of the dashboard survive any report.
+
+The token and the way a host registers are replaced in 2.0 by the machine certificate (ticket 11 of `.scratch/hd-2.0-security`): the dashboard takes the host from the certificate of the report, and the token goes. The requirements on the token below describe the code of 1.x.
 
 The terms are those of `GLOSSARY.md`: estate, managed system, dashboard, manager, manager key, agent, token, report, command, job, sequence number, scheduled, cancelled, result.
 
@@ -69,8 +71,7 @@ The estate is every HyprDebian system of the owner on the local network. Estate 
 
 ### Token
 
-- **AG-7** [current, replaced by ticket 04] The token is 64 hex digits, generated once on installation in `/etc/hyprdebian/hd-agent/token`, mode 0600, never in `config.json`. It is never replaced, and survives a purge, as the dashboard only accepts the first token of a host name.
-- **AG-7a** [ticket 04] The token is 64 hex digits, generated on installation when there is none, in `/etc/hyprdebian/hd-agent/token`, mode 0600, never in `config.json`. A purge removes it with the rest; a system installed again gets a new token and reports once the owner allows its host name on the dashboard (DB-27).
+- **AG-7** [current] The token is 64 hex digits, generated once on installation in `/etc/hyprdebian/hd-agent/token`, mode 0600, never in `config.json`. It is never replaced, and survives a purge, as the dashboard only accepts the first token of a host name.
 - **AG-8** [current] Installing over `hd-report` takes over its token, its settings and the enabled state of its timer.
 
 ### Accepting jobs
@@ -92,8 +93,7 @@ The estate is every HyprDebian system of the owner on the local network. Estate 
 - **AG-20** [current] Commands map to fixed programs: `upgrade` runs `hd-up --unattended` (never reboots); `reboot` starts `reboot.target` with `--job-mode=replace-irreversibly`, bypassing logind inhibitors and logged-in users.
 - **AG-21** [current] Results: `ok` (exit 0), `failed` (non-zero, broken off, signature no longer valid, reboot not done), `expired` (expiry passed before it could run), `cancelled` (replaced while scheduled). A running job is reported as `scheduled`.
 - **AG-22** [current] A reboot job waits for the work lock of `hd-base` (no upgrade, backup or restore running), keeps it until the system goes down, and records the boot ID before rebooting. It is `ok` when a later boot is seen, `failed` if the system has not restarted within 15 minutes. A reboot job is also `ok` without rebooting when the system already booted after its `not_before`.
-- **AG-23** [current, replaced by ticket 04] A job does not run after the agent package is removed; removal stops the job timers and leaves a running job alone. Purge removes the settings and the stored jobs, but keeps the token.
-- **AG-23a** [ticket 04] A job does not run after the agent package is removed; removal stops the job timers and leaves a running job alone. Purge removes the settings, the stored jobs, the highest accepted number and the token.
+- **AG-23** [current] A job does not run after the agent package is removed; removal stops the job timers and leaves a running job alone. Purge removes the settings and the stored jobs, but keeps the token.
 
 ## 5. Dashboard (`hd-dashboard`)
 
@@ -108,8 +108,8 @@ The estate is every HyprDebian system of the owner on the local network. Estate 
 
 - **DB-5** [current] `POST /report`: body at most 256 KiB, JSON object, valid host name, integer `format` not newer than the dashboard knows (400 otherwise). Formats 1 (`hd-report`) and 2 (`hd-agent`) are accepted.
 - **DB-6** [current] The token must be 16–128 letters and digits (401 otherwise). Only its SHA-256 hash is stored.
-- **DB-7** [current, replaced by ticket 04] The first report of a host name registers its token; later reports must bring the same token (403 otherwise).
-- **DB-8** [current] `hd-dashboard forget <host>` removes a host, its token, its history and its jobs (not the highest sequence number), so a reinstalled system can register a new token. With ticket 04, `forget` is for a system that leaves the estate; a reinstalled system is allowed again instead (DB-27).
+- **DB-7** [current] The first report of a host name registers its token; later reports must bring the same token (403 otherwise).
+- **DB-8** [current] `hd-dashboard forget <host>` removes a host, its token, its history and its jobs (not the highest sequence number), so a reinstalled system can register a new token.
 - **DB-9** [current] Each report updates the host's last report, last seen time and source address, and appends load per CPU, memory % and fullest pool % to the history. History older than `history_days` is removed.
 - **DB-10** [current] Job states in a report (format ≥ 2) must be well formed (400 otherwise). A report only changes jobs of its own host, and never a job that ended `ok`, `failed` or `cancelled`. An ended state without `ended` ends at the time of the report.
 - **DB-11** [current] The reply carries the waiting jobs of the host as they were signed, in order of sequence, until a report shows them scheduled or ended; and `open`, every job of the host that has not ended.
@@ -129,7 +129,7 @@ The estate is every HyprDebian system of the owner on the local network. Estate 
 - **DB-19** [current] `GET /api/hosts` gives the `format` of each host's last report, so a manager can leave out systems that cannot run jobs.
 - **DB-20** [current, replaced by ticket 03] `GET /sequence` answers `{"sequence": N}`, the highest number seen, 0 when none.
 - **DB-21** [ticket 03] There is no `GET /sequence`: no one asks the dashboard for a sequence number.
-- **DB-22** [current] `hd-dashboard hosts` lists the hosts with level, version, address and last seen; it and `forget` only open an existing database. With ticket 04, it also lists the host names that are allowed but have not reported yet.
+- **DB-22** [current] `hd-dashboard hosts` lists the hosts with level, version, address and last seen; it and `forget` only open an existing database.
 
 ### Judging hosts
 
@@ -143,12 +143,6 @@ The estate is every HyprDebian system of the owner on the local network. Estate 
 
 - **DB-25** [ticket 04] The pages and `/api/hosts` keep working whatever a report holds: a report whose fields do not have the types the dashboard reads is refused with 400 on arrival, or rendered without failing. One bad host never breaks the page or `/api/hosts` for the others (today `"pools": [1]` breaks both, and with them `hd-manager schedule`).
 - **DB-26** [ticket 04] Out-of-range times (such as `boot_time: 1e20`) and NaN or Infinity in a report do not break a page.
-
-### Registering hosts
-
-- **DB-27** [ticket 04] A host name registers only after the owner allows it with `hd-dashboard allow <host>`. The next report of an allowed name registers the token it brings, also when the host has a token already (a reinstalled system); the history and the jobs of the host stay. The allowance stays open until that report.
-- **DB-28** [ticket 04] A report of a host name that is neither registered nor allowed is refused with 403 and stores nothing. This stops anyone on the LAN from claiming the name of a host that has not reported yet, and from growing the database without limit with new names.
-- **DB-29** [ticket 04] Hosts that are registered when the dashboard is upgraded stay registered with their tokens.
 
 ## 6. Manager (`hd-manager`)
 
@@ -186,7 +180,6 @@ What the design must guarantee, and the threat each one answers.
 | SEC-13 | Only a signed job carries a sequence number, and no one accepts a job more than 5 minutes ahead of their own clock. One report, a hacked dashboard or a forged reply cannot push the sequence to 2^63−1 and block all scheduling, or poison agents near the top. | Denial of service of all scheduling. | ticket 03 |
 | SEC-14 | An agent never accepts a job signed before it was installed, also after a purge. | Replay of a signed job, which `/api/jobs` publishes, to an agent that lost its state. | ticket 03 |
 | SEC-15 | No report content can break the pages or `/api/hosts`. | Denial of service of the dashboard and of `hd-manager`. | ticket 04 |
-| SEC-16 | Registering a host name, new or again, requires the owner's consent. | Name squatting and unbounded database growth by anyone on the LAN. | ticket 04 |
 
 Accepted risks, as the code stands: the pages and the API are unauthenticated and show every report (including source addresses) to anyone who can reach the port; transport is plain HTTP on the LAN, so tokens and reports can be read there; the dashboard is a single point of failure for reporting, but not for running jobs already accepted.
 
@@ -195,8 +188,7 @@ Accepted risks, as the code stands: the pages and the API are unauthenticated an
 - **REC-1** [current, replaced by ticket 03] A lost manager counter is recovered from the dashboard; a lost dashboard database is recovered from the manager counter and from the agents' reports.
 - **REC-2** [ticket 03] There is no sequence to recover: a lost manager or dashboard database loses nothing the numbers depend on, as they come from the clock.
 - **REC-3** [ticket 03] Repairing a dashboard, manager or agent that is already poisoned is done by hand and is out of scope.
-- **REC-4** [current, replaced by ticket 04] A reinstalled system gets a new token and needs `hd-dashboard forget <host>` on the dashboard first.
-- **REC-5** [ticket 04] A reinstalled system gets a new token and needs `hd-dashboard allow <host>` on the dashboard; its history stays.
+- **REC-4** [current] A reinstalled system gets a new token and needs `hd-dashboard forget <host>` on the dashboard first.
 
 ## 9. Compatibility
 
@@ -207,4 +199,4 @@ Accepted risks, as the code stands: the pages and the API are unauthenticated an
 
 ## 10. Related open tickets
 
-Not part of this summary, but on the same components: 09 (an agent away from home does not send its token to whoever answers), 10 (dashboard request timeouts), 11 (agent reply size limit and a cap on jobs per reply).
+Not part of this summary, but on the same components: 22 (dashboard request timeouts), 23 (agent reply size limit and a cap on jobs per reply), in `.scratch/hd-2.0-security/issues/`.

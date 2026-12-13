@@ -50,16 +50,40 @@ _Avoid_: Screen saver, idle screen, lock screen (hyprlock locks; a screensaver d
 All HyprDebian systems of the owner on the local network.
 _Avoid_: Fleet, network, park
 
+**Estate domain**:
+The DNS domain under which every system of the estate has its full name, set once per estate. The Estate CA signs only names in it, and the systems of the estate trust only the Estate CA for names in it.
+_Avoid_: Domain (alone), FQDN (that is one system's full name)
+
 **Estate CA**:
-The one certificate authority of an estate, limited to the domain of the estate, which signs the certificates its servers use for HTTPS and the ssh certificates of its systems and users. Every system of the estate trusts it.
+The one certificate authority of an estate, limited to the domain of the estate: a set of keys under one policy, with a key of its own for the HTTPS certificates of its servers, for the ssh certificates of its systems and for the ssh certificates of its users, so that no key signs for more than one of these. Every system of the estate trusts it.
 _Avoid_: Root CA, self-signed certificate
+
+**Issuer**:
+The always-on part of the Estate CA, inside the estate, that renews the certificates of identities that already exist without anyone present, and makes a certificate for a new identity only on a request signed with a manager key.
+_Avoid_: Online CA, signing server, ACME server
+
+**Machine certificate**:
+The one certificate that proves a system of the estate is that system, by its full name, to the issuer and the dashboard. It exists only after the owner approved the system's enrolment.
+_Avoid_: Client certificate, host certificate (that is the ssh one), agent token
+
+**Enrolment**:
+The one-time step, approved by the owner on a manager after comparing the system's host key with its console, by which a newly installed system, or one coming from 1.x, gets the trust anchors of the estate and new keys with their first certificates. A system enrolled again always gets new keys.
+_Avoid_: Registration, onboarding, provisioning, linking
+
+**Role**:
+A task of the estate that a system takes on, such as serving the repository, the dashboard or the issuer, or uploading as the build server, which needs a key and certificate of its own besides the machine certificate, given at enrolment.
+_Avoid_: Service (for the certificate), function, profile
+
+**Cut-off**:
+The one action, approved by the owner on a manager, that revokes every certificate of one system of the estate, after which within an hour no other system trusts it. It is undone only by enrolling the system again.
+_Avoid_: Revoke (that is one certificate), ban, block, decommission
 
 **Offline vault**:
 The encrypted store, kept off every network in a drawer, that holds the few private keys of an estate that are used rarely or need a second copy. No running system holds it, and no service hands its keys out.
 _Avoid_: Vault (alone), key server, secret store
 
 **Managed system**:
-A system of the estate whose agent has a token the dashboard knows.
+A system of the estate whose agent reports to the dashboard with the system's machine certificate.
 _Avoid_: Host, machine, node, client
 
 **Firmware key pin**:
