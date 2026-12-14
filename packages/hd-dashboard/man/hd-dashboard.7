@@ -194,6 +194,8 @@ number: 1 from
 2 from
 .BR hd-agent ;
 reports with a newer format are refused.
+A report that is not valid JSON, has NaN, Infinity or a number too large for
+a float, or is nested more than 16 levels deep is refused with 400.
 .B host
 is the host name, by which the dashboard knows the system.
 The other parts are
@@ -216,6 +218,12 @@ the state of each part that
 hardens, which the card shows in green when it is on, in orange when it is
 off or changed and in grey when it is unknown or an exception;
 the documentation in the repository describes them.
+A part of another type than the dashboard reads is stored, but the pages and
+the issues treat it as not reported, so a malformed report does not break the
+pages or
+.I /api/hosts
+of the other systems.
+A time out of the range of a date shows as ?.
 A report of format 2 also has
 .BR jobs ,
 a list with the state of every job the agent has scheduled and the end of

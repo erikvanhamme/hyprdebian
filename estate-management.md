@@ -7,7 +7,7 @@ Each requirement is marked:
 - **[current]**: what the code does today.
 - **[ticket 03]**, **[ticket 04]**: what the security ticket (now 20 and 21) adds or changes. Where a ticket replaces a current requirement, both are listed and the current one says so.
 
-Ticket 03, now implemented and marked [current], made a sequence number the time its job was signed, bounded by the clocks of the estate, instead of a counter the dashboard hands out. Ticket 04 makes the pages of the dashboard survive any report.
+Ticket 03, now implemented and marked [current], made a sequence number the time its job was signed, bounded by the clocks of the estate, instead of a counter the dashboard hands out. Ticket 04, now implemented and marked [current], made the pages of the dashboard survive any report.
 
 The token and the way a host registers are replaced in 2.0 by the machine certificate (ticket 11 of `.scratch/hd-2.0-security`): the dashboard takes the host from the certificate of the report, and the token goes. The requirements on the token below describe the code of 1.x.
 
@@ -139,8 +139,8 @@ The estate is every HyprDebian system of the owner on the local network. Estate 
 
 ### Robustness of the pages
 
-- **DB-25** [ticket 04] The pages and `/api/hosts` keep working whatever a report holds: a report whose fields do not have the types the dashboard reads is refused with 400 on arrival, or rendered without failing. One bad host never breaks the page or `/api/hosts` for the others (today `"pools": [1]` breaks both, and with them `hd-manager schedule`).
-- **DB-26** [ticket 04] Out-of-range times (such as `boot_time: 1e20`) and NaN or Infinity in a report do not break a page.
+- **DB-25** [current] The pages and `/api/hosts` keep working whatever a report holds: a field that does not have the type the dashboard reads is stored, but the pages and the issues treat it as not reported. One bad host never breaks the page or `/api/hosts` for the others.
+- **DB-26** [current] Out-of-range times (such as `boot_time: 1e20`) show as `?`. A report with NaN, Infinity or a number too large for a float, or nested more than 16 levels deep, is refused with 400, so every report stored is valid JSON; one stored before is read with null for such numbers.
 
 ## 6. Manager (`hd-manager`)
 
@@ -174,7 +174,7 @@ What the design must guarantee, and the threat each one answers.
 | SEC-12 | Reports are at most 256 KiB, and numbers are bounded to what SQLite stores. | Oversized or overflowing input. | current |
 | SEC-13 | Only a signed job carries a sequence number, and no one accepts a job more than 5 minutes ahead of their own clock. One report, a hacked dashboard or a forged reply cannot push the sequence to 2^63−1 and block all scheduling, or poison agents near the top. | Denial of service of all scheduling. | ticket 03 |
 | SEC-14 | An agent never accepts a job signed before it was installed, also after a purge. | Replay of a signed job, which `/api/jobs` publishes, to an agent that lost its state. | ticket 03 |
-| SEC-15 | No report content can break the pages or `/api/hosts`. | Denial of service of the dashboard and of `hd-manager`. | ticket 04 |
+| SEC-15 | No report content can break the pages or `/api/hosts`. | Denial of service of the dashboard and of `hd-manager`. | current |
 
 Accepted risks, as the code stands: the pages and the API are unauthenticated and show every report (including source addresses) to anyone who can reach the port; transport is plain HTTP on the LAN, so tokens and reports can be read there; the dashboard is a single point of failure for reporting, but not for running jobs already accepted.
 

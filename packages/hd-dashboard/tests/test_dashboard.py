@@ -147,6 +147,26 @@ class TestAccept(unittest.TestCase):
                     dash.accept_report(self.db, body, authorization, "10.0.0.2", NOW, 30)
                 self.assertEqual(refused.exception.status, status)
 
+    def test_reports_with_numbers_outside_json_are_refused(self):
+        for body in [b'{"format": 1, "host": "box", "load": [NaN]}', b'{"format": 1, "host": "box", "cpus": Infinity}',
+                     b'{"format": 1, "host": "box", "cpus": -Infinity}', b'{"format": 1, "host": "box", "cpus": 1e400}']:
+            with self.subTest(body=body):
+                with self.assertRaises(dash.Refused) as refused:
+                    dash.accept_report(self.db, body, "Bearer " + TOKEN, "10.0.0.2", NOW, 30)
+                self.assertEqual(refused.exception.status, 400)
+
+    def test_deeply_nested_reports_are_refused(self):
+        for levels in [dash.MAX_DEPTH, 100000]:
+            body = b'{"format": 1, "host": "box", "x": ' + b"[" * levels + b"]" * levels + b"}"
+            with self.subTest(levels=levels):
+                with self.assertRaises(dash.Refused) as refused:
+                    dash.accept_report(self.db, body, "Bearer " + TOKEN, "10.0.0.2", NOW, 30)
+                self.assertEqual(refused.exception.status, 400)
+
+        report = agent_report()
+        report["x"] = [[[[[[[[[[[[[[["deep"]]]]]]]]]]]]]]]
+        post(self.db, report)
+
     def test_history_keeps_the_metrics_and_drops_old_rows(self):
         post(self.db, healthy(), now=NOW - 40 * 86400)
         post(self.db, healthy())
@@ -156,6 +176,113 @@ class TestAccept(unittest.TestCase):
 
     def test_metrics_of_a_sparse_report(self):
         self.assertEqual(dash.metrics({"load": "x", "memory": {"total": 0}, "pools": [{}]}), (None, None, None))
+        self.assertEqual(dash.metrics({"load": [1e20], "cpus": 0.5, "memory": {"total": 1e-300, "used": 1e18},
+                                       "pools": [1, {"capacity": "x"}]}), (None, None, None))
+        self.assertEqual(dash.metrics({"load": [2.0], "cpus": True, "pools": [{"capacity": 40}, None]}), (2.0, None, 40))
+
+
+def paths(value, path=()):
+    """Every path to a field of a report, with a list followed into its first item."""
+    yield path
+    if isinstance(value, dict):
+        for key, child in value.items():
+            yield from paths(child, path + (key,))
+    elif isinstance(value, list) and value:
+        yield from paths(value[0], path + (0,))
+
+
+def replaced(report, path, value):
+    report = json.loads(json.dumps(report))
+    parent = report
+    for key in path[:-1]:
+        parent = parent[key]
+    parent[path[-1]] = value
+    return report
+
+
+class TestMalformedReports(unittest.TestCase):
+    """A report with fields of the wrong type, which the dashboard stores, breaks neither the pages
+    nor /api/hosts, of its own host or of the others."""
+
+    WRONG = [1, -1, 0, "x", "", [1], ["x"], [[]], {"a": 1}, {}, None, True, False, 1e20, -1e20, 10 ** 30, 0.5]
+
+    def setUp(self):
+        self.db = dash.connect(":memory:")
+        post(self.db, healthy("good"), token="b" * 32)
+        version = unittest.mock.patch.object(dash, "hyprdebian_version", return_value="1.3")
+        version.start()
+        self.addCleanup(version.stop)
+
+    def check_pages(self):
+        overview = dash.overview_page(self.db, NOW, 45, 14)
+        self.assertIn('href="/host/good"', overview)
+        self.assertIn('href="/host/box"', overview)
+        self.assertIsNotNone(dash.host_page(self.db, "box", NOW, 45, 14, 30))
+        self.assertIsNotNone(dash.host_page(self.db, "good", NOW, 45, 14, 30))
+        hosts = json.loads(json.dumps(dash.load_hosts(self.db, NOW, 45, 14), allow_nan=False))
+        self.assertEqual(sorted(host["name"] for host in hosts), ["box", "good"])
+        self.assertEqual([host["level"] for host in hosts if host["name"] == "good"], ["ok"])
+
+    def test_the_example_of_the_ticket(self):
+        report = agent_report()
+        report.update(pools=[1], hyprdebian="x", os={"boot_time": 1e20})
+        post(self.db, report)
+        self.check_pages()
+
+        host = [host for host in dash.load_hosts(self.db, NOW, 45, 14) if host["name"] == "box"][0]
+        self.assertIn(("bad", "Secure Boot not reported"), host["issues"])
+        self.assertEqual(host["report"]["pools"], [1])
+
+    def test_every_field_with_every_wrong_type(self):
+        report = agent_report()
+        report["arrays"] = [{"name": "swap", "state": "clean", "degraded": 0}]
+        for path in paths(report):
+            if path in [(), ("host",), ("format",)] or path[0] == "jobs":
+                continue
+            for value in self.WRONG:
+                with self.subTest(path=path, value=value):
+                    post(self.db, replaced(report, path, value))
+                    self.check_pages()
+
+    def test_times_out_of_range(self):
+        for value in [1e20, -1e20, 10 ** 18, -(10 ** 18), dash.MAX_INTEGER]:
+            report = agent_report()
+            report["os"]["boot_time"] = value
+            report["updates"].update(last_upgrade=value, lists_time=value)
+            report["snapshot"]["time"] = value
+            report["timers"][0].update(last=value, next=value)
+            with self.subTest(value=value):
+                post(self.db, report)
+                self.check_pages()
+
+    def test_a_stored_report_with_nan_and_infinity(self):
+        # As a dashboard before 0.17 stored them.
+        post(self.db, agent_report())
+        self.db.execute("UPDATE hosts SET report = ? WHERE name = 'box'",
+                        ('{"format": 2, "host": "box", "load": [NaN, Infinity, 1e400], "cpus": -Infinity, '
+                         '"os": {"boot_time": NaN}}',))
+        self.check_pages()
+
+        host = [host for host in dash.load_hosts(self.db, NOW, 45, 14) if host["name"] == "box"][0]
+        self.assertEqual(host["report"]["load"], [None, None, None])
+
+    def test_hosts_command(self):
+        report = agent_report()
+        report.update(hyprdebian={"version": {"a": 1}})
+        post(self.db, report)
+        with unittest.mock.patch("sys.stdout") as stdout:
+            config = dict(DEFAULTS)
+            with tempfile.TemporaryDirectory() as tmp:
+                database = os.path.join(tmp, "dashboard.db")
+                db = dash.connect(database)
+                post(db, report)
+                db.close()
+                self.assertEqual(dash.list_hosts(config, database), 0)
+        self.assertIn("box", "".join(call.args[0] for call in stdout.write.call_args_list))
+
+    def test_when_out_of_range(self):
+        self.assertEqual(dash.when(1e18, NOW), '<span class="dim">?</span>')
+        self.assertIn("ago", dash.when(NOW - 60, NOW))
 
 
 class TestAssess(unittest.TestCase):
@@ -694,6 +821,25 @@ class TestServer(unittest.TestCase):
         jobs = json.loads(self.request("/api/jobs")[1])
         self.assertEqual([(value["sequence"], value["host"], value["state"]) for value in jobs], [(1, "box", "waiting")])
         self.assertEqual(json.loads(self.request("/api/hosts")[1])[0]["format"], 2)
+
+    def test_a_malformed_report_leaves_the_pages_working(self):
+        good = healthy("good")
+        self.request("/report", json.dumps(good).encode(), {"Authorization": "Bearer " + "b" * 32})
+        report = healthy()
+        report.update(pools=[1], hyprdebian="x", os={"boot_time": 1e20})
+        self.assertEqual(self.request("/report", json.dumps(report).encode(), {"Authorization": "Bearer " + TOKEN})[0], 200)
+
+        status, body = self.request("/")
+        self.assertEqual(status, 200)
+        self.assertIn('href="/host/good"', body)
+        self.assertEqual(self.request("/host/box")[0], 200)
+
+        status, body = self.request("/api/hosts")
+        self.assertEqual(status, 200)
+        self.assertEqual(sorted(host["name"] for host in json.loads(body)), ["box", "good"])
+
+        nan = b'{"format": 1, "host": "box", "load": [NaN]}'
+        self.assertEqual(self.request("/report", nan, {"Authorization": "Bearer " + TOKEN})[0], 400)
 
 
 class TestCommands(unittest.TestCase):
