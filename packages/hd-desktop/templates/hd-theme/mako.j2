@@ -7,3 +7,9 @@ background-color={{ theme["dark"] }}{{ alpha }}
 border-size={{ theme["border"] }}
 border-color={{ theme["normal"] }}
 border-radius={{ theme["radius"] }}
+
+# hd-askpass shows that ssh waits for a touch of a security key, until ssh closes it: it does not
+# expire. mako applies the settings at the top of its config first, wherever they are, so the
+# default-timeout there does not change this; a criteria section after the include does.
+[app-name=hd-askpass]
+default-timeout=0

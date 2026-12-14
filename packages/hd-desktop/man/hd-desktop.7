@@ -239,6 +239,23 @@ The menus above and the application launcher use
 .BR hd-menu (1),
 which has a lock of its own, so a second press of a key binding opens no
 second menu.
+.SS Security keys and ssh
+.I /usr/lib/environment.d/60-hd-askpass.conf
+sets
+.B SSH_ASKPASS
+to
+.BR hd-askpass (1)
+for the user manager of systemd, and so for the desktop session.
+When ssh waits for a touch of a FIDO2 key, it shows that in a notification
+that stays until ssh closes it.
+It handles no other prompt: passphrases are typed in a terminal.
+An upgrade from a version before 1.148 writes the theme files of the user
+who is logged in to Hyprland again with
+.BR "hd-theme \-\-apply \-\-no\-reload" ,
+as the theme file of mako holds the section that keeps the notification;
+mako reads it at the next login.
+Other users run
+.BR "hd-theme \-\-apply" .
 .SH MOUNT MENUS
 .B SUPER + M
 runs
@@ -588,9 +605,16 @@ The mount points of the drives of the mount menus.
 .TP
 .I ~/.config/hypr/hyprtoolkit.conf
 The colours and the font of the dialogs of Hyprland.
+.TP
+.I /usr/lib/environment.d/60-hd-askpass.conf
+Sets
+.B SSH_ASKPASS
+to
+.BR hd-askpass (1).
 .SH SEE ALSO
 .BR hd-desktop-render (8),
 .BR hd-launcher-cache (1),
+.BR hd-askpass (1),
 .BR hd-art (7),
 .BR hd-fonts (7),
 .BR hd-menu (1),

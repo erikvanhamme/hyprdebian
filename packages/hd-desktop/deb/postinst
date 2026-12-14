@@ -70,6 +70,11 @@ installed automatically and left for apt autoremove. An upgrade from such a vers
 says to mark the ones that are still used as installed by hand first, such as git. The postinst
 runs inside apt, which holds the lock, so it cannot do that itself.
 
+Versions before ASKPASS_SINCE had no hd-askpass. Its notification lasts until ssh closes it
+through a section of the theme file of mako, ~/.config/mako/hd-theme, so an upgrade from such a
+version writes the theme files of the user who gets /etc/skel again with hd-theme --apply. mako
+reads it at the next login, or at makoctl reload.
+
 hd-reboot-notify.path gets the steps that debhelper adds for a user unit: it is enabled for every
 user on its first installation, by its preset, and keeps the state that the admin gave it over
 upgrades. It starts at the next login. The unmask undoes the mask of a removal, see the postrm.
@@ -134,6 +139,10 @@ THEMED_TOOLKITS_SKEL = [".config/gtk-3.0/gtk.css", ".config/gtk-4.0/gtk.css"]
 # the theme behind the wallpaper instead of the logo of Hyprland.
 HANDOFF_SINCE = "1.59~"
 
+# The first version of hd-desktop with hd-askpass, whose criteria section is in the theme file of
+# mako.
+ASKPASS_SINCE = "1.148~"
+
 # The first version of hd-desktop that scales the theme for the monitor, with Hyprland at scale 1.
 SCALED_SINCE = "1.61~"
 
@@ -156,19 +165,29 @@ def older_than(version, than):
     return subprocess.run(["dpkg", "--compare-versions", version, "lt", than]).returncode == 0
 
 
+def desktop_user(purpose):
+    """The user who is logged in to Hyprland and their home directory, or None when there is no
+    such user or home directory; the purpose names what is not done then."""
+    user = subprocess.run(["/usr/sbin/hd-desktop-render", "--print-user"], capture_output=True,
+                          text=True, check=True).stdout.strip()
+    if user == "":
+        print(f"No user to {purpose}.")
+        return None
+    home = pwd.getpwnam(user).pw_dir
+    if not os.path.isdir(home):
+        print(f"The home directory {home} of {user} does not exist; nothing to {purpose} it.")
+        return None
+    return user, home
+
+
 def copy_skel(paths=None):
     """Copies the files of /etc/skel that the user does not have to their home directory: all of
     them, or those below the paths, relative to /etc/skel. Returns the home directory, or None
     when there is no user to copy to."""
-    user = subprocess.run(["/usr/sbin/hd-desktop-render", "--print-user"], capture_output=True,
-                          text=True, check=True).stdout.strip()
-    if user == "":
-        print(f"No user to copy {SKEL_DIR} to.")
+    found = desktop_user(f"copy {SKEL_DIR} to")
+    if found is None:
         return None
-    home = pwd.getpwnam(user).pw_dir
-    if not os.path.isdir(home):
-        print(f"The home directory {home} of {user} does not exist; not copying {SKEL_DIR}.")
-        return None
+    user, home = found
     if paths is None:
         # The entries of /etc/skel, not /etc/skel/.: cp -a of the directory itself gives the home
         # directory the mode of /etc/skel, 0755, where the installer made it 0700.
@@ -295,6 +314,10 @@ def main():
               f"{CONFIG_FILE} (man hd-theme), in the place of Hyprland. Set scale = 1 in the "
               "monitor rule of ~/.config/hypr/hyprland.lua, as in "
               f"{SKEL_DIR}, so the theme is not scaled twice, and run hd-theme --apply.")
+    if previous != "" and older_than(previous, ASKPASS_SINCE):
+        found = desktop_user("write the theme files in")
+        if found is not None:
+            apply_theme(*found)
     if previous != "" and older_than(previous, DROPPED_SINCE):
         print(f"hd-desktop no longer depends on {', '.join(DROPPED)}. apt autoremove removes "
               "them; mark the ones you use as installed by hand first, such as apt-mark manual "

@@ -1,0 +1,108 @@
+#!/usr/bin/python3
+"""The askpass program of ssh in the desktop session: shows that ssh waits for a touch of a
+security key, and nothing else.
+
+The package hd-desktop installs this as /usr/bin/hd-askpass and sets SSH_ASKPASS to it in the
+user environment of systemd, /usr/lib/environment.d/60-hd-askpass.conf. ssh runs it with the
+prompt as its argument and the kind of prompt in SSH_ASKPASS_PROMPT:
+
+- none, a notice such as "Confirm user presence for key ...": it shows a notification with
+  notify-send that does not expire and waits until ssh ends it with SIGTERM, or until ssh is gone,
+  then closes the notification with makoctl and exits 0.
+- anything else, a passphrase or a question: it prints nothing and exits 1, so ssh asks in the
+  terminal or fails. Passphrases are typed in a terminal.
+
+The signals that end it are blocked from the start, so one that comes while notify-send runs
+still closes the notification. The config of mako of the theme, ~/.config/mako/hd-theme, gives
+the app name hd-askpass a default-timeout of 0, as the config of mako ignores the timeout that a
+notification asks for.
+"""
+
+import argparse
+import os
+import re
+import signal
+import subprocess
+import sys
+
+APP_NAME = "hd-askpass"
+SUMMARY = "Security key"
+# ssh names the key at the end of its notices: "Confirm user presence for key ED25519-SK SHA256:...".
+KEY = re.compile(r"\bfor key (.+)$")
+# The signals with which ssh, or a user, ends it.
+SIGNALS = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
+# How often, in seconds, it looks whether ssh is still there.
+POLL = 1
+NOTIFY_TIMEOUT = 10
+
+
+def body(prompt):
+    """The text of the notification: a fact, with the key that ssh names, if it names one."""
+    lines = ["ssh waits for a touch of the security key."]
+    found = KEY.search(prompt.strip())
+    if found is not None:
+        lines.append(f"Key: {found.group(1)}")
+    return "\n".join(lines)
+
+
+def notify(prompt):
+    """Shows the notification. Returns its id, or None when it could not be shown."""
+    try:
+        result = subprocess.run(["notify-send", f"--app-name={APP_NAME}", "--print-id",
+                                 "--urgency=critical", "--expire-time=0", SUMMARY, body(prompt)],
+                                capture_output=True, text=True, timeout=NOTIFY_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"Could not show the notification: {error}", file=sys.stderr)
+        return None
+    if result.returncode != 0:
+        print(f"Could not show the notification: {result.stderr.strip()}", file=sys.stderr)
+        return None
+    notification = result.stdout.strip()
+    if not notification.isdigit():
+        print(f"notify-send printed no id: {notification!r}", file=sys.stderr)
+        return None
+    return notification
+
+
+def close(notification):
+    """Closes the notification, without keeping it in the history of mako."""
+    try:
+        result = subprocess.run(["makoctl", "dismiss", "-n", notification, "-h"],
+                                capture_output=True, text=True, timeout=NOTIFY_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"Could not close the notification: {error}", file=sys.stderr)
+        return
+    if result.returncode != 0:
+        print(f"Could not close the notification: {result.stderr.strip()}", file=sys.stderr)
+
+
+def wait(parent):
+    """Waits for one of SIGNALS, which are blocked, or until the parent is gone."""
+    while True:
+        if signal.sigtimedwait(SIGNALS, POLL) is not None:
+            return
+        if os.getppid() != parent:
+            return
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Show that ssh waits for a touch of a security key, in a notification that "
+                    "stays until ssh ends this program. Any other prompt of ssh is refused.")
+    parser.add_argument("prompt", nargs="?", default="", help="the prompt of ssh")
+    args = parser.parse_args()
+
+    if os.environ.get("SSH_ASKPASS_PROMPT") != "none":
+        sys.exit(1)
+
+    signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+    parent = os.getppid()
+    notification = notify(args.prompt)
+    if notification is None:
+        sys.exit(1)
+    wait(parent)
+    close(notification)
+
+
+if __name__ == "__main__":
+    main()

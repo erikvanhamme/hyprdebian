@@ -54,7 +54,10 @@ Description: HyprDebian desktop
  menus also mount and unmount the entries of /etc/fstab with the option
  user or users, without sudo; network volumes are best fstab entries with
  x-systemd.automount. A notification in the desktop session says when a reboot is
- needed, as after a new kernel.
+ needed, as after a new kernel. SSH_ASKPASS is hd-askpass in the desktop
+ session: it shows that ssh waits for a touch of a security key in a
+ notification until ssh closes it, and refuses every other prompt, so
+ passphrases are typed in a terminal.
  .
  It holds the parts of the desktop:
   - the wallpapers Emerald of Debian 12, Soft Waves of Debian 9 in the

@@ -185,6 +185,13 @@ the image of the background that fits the monitors of Hyprland.
 .I ~/.config/mako/hd-theme
 The config of mako has
 .BR include=~/.config/mako/hd-theme .
+It also holds the section
+.B [app-name=hd-askpass]
+with
+.BR default-timeout=0 ,
+so the notice of
+.BR hd-askpass (1)
+does not expire.
 .TP
 .I ~/.config/hypr/hd-theme-hyprtoolkit.conf
 hyprtoolkit.conf sources it, for the dialogs of Hyprland.

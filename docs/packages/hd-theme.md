@@ -119,7 +119,7 @@ hd-theme --apply
 | `~/.config/hypr/hd-theme.lua` | `pcall(require, "hd-theme")` in `hyprland.lua` |
 | `~/.config/hypr/hd-theme-hyprlock.conf` | `source` in `hyprlock.conf`, which uses its variables `$hd_font`, `$hd_highlight`, `$hd_normal`, `$hd_light`, `$hd_dark`, `$hd_border`, `$hd_radius` and `$hd_background` |
 | `~/.config/hypr/hd-theme-hyprpaper.conf` | `source` in `hyprpaper.conf`, which uses its variable `$hd_background`, the image of the background that fits the monitors of Hyprland |
-| `~/.config/mako/hd-theme` | `include=~/.config/mako/hd-theme` in the config of mako |
+| `~/.config/mako/hd-theme` | `include=~/.config/mako/hd-theme` in the config of mako; it also holds the section `[app-name=hd-askpass]` with `default-timeout=0`, so the notice of [hd-askpass](hd-desktop.md#security-keys-and-ssh) does not expire |
 | `~/.config/hypr/hd-theme-hyprtoolkit.conf` | `source` in `hyprtoolkit.conf`, for the dialogs of Hyprland: the colours, the fonts and the radius |
 | `~/.config/qt5ct/colors/hd-theme.conf`, `~/.config/qt6ct/colors/hd-theme.conf` | `color_scheme_path` in `qt5ct.conf` and `qt6ct.conf`: the colour scheme of the Qt applications |
 | `~/.config/gtk-3.0/hd-theme.css`, `~/.config/gtk-4.0/hd-theme.css` | `@import url("hd-theme.css")` in `gtk.css` of GTK 3 and GTK 4: the named colours of Adwaita and libadwaita |

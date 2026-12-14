@@ -57,6 +57,10 @@ packages/hd-desktop/hd-ask-poweroff, hd-ask-reboot, hd-mode-select, hd-mount, hd
 hd-unmount, hd-volume-down, hd-volume-mute, hd-volume-up
 packages/hd-desktop/lib/hd_mount.py
 packages/hd-desktop/tests/test_mount.py
+packages/hd-desktop/hd-askpass
+packages/hd-desktop/tests/test_askpass.py
+packages/hd-desktop/usr/lib/environment.d/60-hd-askpass.conf
+packages/hd-desktop/templates/hd-theme/mako.j2
 packages/hd-desktop/etc/...
 packages/hd-desktop/usr/lib/systemd/system/greetd.service.d/hd-desktop.conf
 packages/hd-desktop/usr/lib/systemd/system/hd-plymouth-handoff.service
@@ -70,11 +74,12 @@ packages/hd-desktop/usr/lib/systemd/user/hd-reboot-notify.service
 packages/hd-desktop/man/hd-desktop.7
 packages/hd-desktop/man/hd-desktop-render.8
 packages/hd-desktop/man/hd-launcher-cache.1
+packages/hd-desktop/man/hd-askpass.1
 ```
 
 The files of the parts are listed on their pages.
 
-`make test` runs the tests in `packages/hd-desktop/tests`, which need Python only; see [Mount menus](#mount-menus).
+`make test` runs the tests in `packages/hd-desktop/tests`, which need Python only; see [Mount menus](#mount-menus) and [Security keys and ssh](#security-keys-and-ssh).
 
 ## Booting into Hyprland
 greetd logs the user in to Hyprland on tty1 at the boot, without a password, with `uwsm start hyprland.desktop`. The output of Hyprland goes to `/var/log/hyprland.log`, which belongs to the user. greetd does this once per boot: after a logout from Hyprland, it starts the console on tty1 and stops.
@@ -183,6 +188,21 @@ The user unit `hd-reboot-notify.path` starts `hd-reboot-notify.service` in the d
 ```
 systemctl --user disable --now hd-reboot-notify.path
 ```
+
+## Security keys and ssh
+`/usr/lib/environment.d/60-hd-askpass.conf` sets `SSH_ASKPASS` to `/usr/bin/hd-askpass` for the user manager of systemd, and so for the desktop session; `SSH_ASKPASS_REQUIRE` stays at its default, so ssh asks for a passphrase in the terminal when it has one. ssh runs `hd-askpass` with the prompt as its argument and its kind in `SSH_ASKPASS_PROMPT`.
+
+- A notice, of the kind `none`, such as `Confirm user presence for key ...` when a FIDO2 key has to be touched: `hd-askpass` shows a notification of the app `hd-askpass` with `notify-send`, *ssh waits for a touch of the security key.*, with the key that the prompt names below it. It stays until ssh ends `hd-askpass` with SIGTERM, or until ssh is gone; `hd-askpass` then closes it with `makoctl dismiss`, without keeping it in the history of mako. SIGINT and SIGHUP do the same.
+- Any other prompt, a passphrase or a question: `hd-askpass` prints nothing and exits 1, so ssh asks in the terminal or fails. Passphrases are typed in a terminal.
+
+The config of mako ignores the timeout that a notification asks for, so the theme file of mako, `~/.config/mako/hd-theme`, holds a section `[app-name=hd-askpass]` with `default-timeout=0`. mako applies the global settings of its config first, so the `default-timeout` of `~/.config/mako/config` does not change it. An upgrade from a version before 1.148 writes the theme files of the user who is logged in to Hyprland again with `hd-theme --apply --no-reload`; mako reads them at the next login. Other users run `hd-theme --apply`.
+
+To see the notification, until Ctrl+C:
+```
+SSH_ASKPASS_PROMPT=none hd-askpass "Confirm user presence for key ED25519-SK SHA256:..."
+```
+
+`make test` runs `hd-askpass` as ssh does, with a fake `notify-send` and `makoctl`. See `man hd-askpass`.
 
 ## Application launcher
 `SUPER + SPACE` opens the application launcher: the menu that `hd-launcher-cache` prints, in [hd-menu](hd-menu.md), 40% of the width and the height of the screen unless the key `hd-launcher` sets its size, see below. The application or item chosen is started with `uwsm app --`, as a systemd user unit of its own: its own cgroup, its output in the journal and a clean stop at the logout. The other applications of the key bindings, such as the terminal, the browser and VSCodium, are started with `uwsm app` too; the menus and short commands are not.
@@ -297,6 +317,7 @@ Removing the package removes the greetd config of `hd-desktop-render` and puts b
 | `/run/media/<user>/<UUID>` | The mount points of the drives. |
 | `/usr/libexec/hd-desktop/hd-reboot-notify`, `/usr/lib/systemd/user/hd-reboot-notify.*` | The notification of a pending reboot. |
 | `/usr/libexec/hd-desktop/hd-shutdown` | Closes the applications before a reboot or power off. |
+| `/usr/bin/hd-askpass`, `/usr/lib/environment.d/60-hd-askpass.conf` | The askpass program of ssh, which shows the touch notice of a security key, and the setting of `SSH_ASKPASS`. |
 | `/etc/sudoers.d/hd-desktop` | Lets the group `sudo` run `hd-mount-helper` without a password. |
 | `/etc/dconf/profile/user`, `/etc/dconf/db/local.d/00-dark-theme`, `01-font` | The dark theme and the font for GTK applications. |
 | `/etc/gtk-3.0/settings.ini`, `/etc/gtk-4.0/settings.ini` | The same, for GTK applications on XWayland. |

@@ -1,0 +1,101 @@
+.TH HD-ASKPASS 1 "December 2026" "hd-desktop" "HyprDebian"
+.SH NAME
+hd-askpass \- show that ssh waits for a touch of a security key
+.SH SYNOPSIS
+.B hd-askpass
+.RI [ prompt ]
+.SH DESCRIPTION
+.B hd-askpass
+is the askpass program of
+.BR ssh (1)
+in the HyprDebian desktop session.
+.B hd-desktop
+sets
+.B SSH_ASKPASS
+to it in
+.IR /usr/lib/environment.d/60-hd-askpass.conf ,
+which the user manager of systemd reads at the login, so the programs of the
+session have it.
+.B SSH_ASKPASS_REQUIRE
+is left at its default, so ssh asks for a passphrase in the terminal when it
+has one, and runs
+.B hd-askpass
+for it only without a terminal.
+ssh runs it for its notices in a session with a display, next to the text in
+the terminal.
+.PP
+ssh runs it with the prompt as its argument, and the kind of prompt in
+.BR SSH_ASKPASS_PROMPT .
+.B hd-askpass
+handles only the notices, of the kind
+.BR none ,
+such as
+.I Confirm user presence for key ...
+when a FIDO2 key has to be touched.
+It shows a notification of the app
+.BR hd-askpass ,
+with
+.BR notify-send (1):
+.IR "ssh waits for a touch of the security key." ,
+and below it the key that the prompt names, after
+.IR Key: .
+The notification stays until ssh ends
+.B hd-askpass
+with SIGTERM, when the key was touched or the wait is over, or until ssh is
+gone; it then closes it with
+.BR makoctl (1),
+without keeping it in the history of
+.BR mako (1),
+and exits 0.
+SIGINT and SIGHUP end it in the same way.
+.PP
+Any other prompt, of a passphrase or a question, is refused:
+.B hd-askpass
+prints nothing and exits 1, so ssh asks in the terminal or fails.
+Passphrases are typed in a terminal.
+.PP
+mako ignores the timeout that a notification asks for, with
+.B ignore-timeout
+in
+.IR ~/.config/mako/config .
+The theme file of mako,
+.IR ~/.config/mako/hd-theme ,
+written by
+.BR hd-theme (1)
+.BR \-\-apply ,
+holds the section
+.B [app-name=hd-askpass]
+with
+.BR default-timeout=0 ,
+so the notification does not expire.
+.SH ENVIRONMENT
+.TP
+.B SSH_ASKPASS_PROMPT
+The kind of prompt that ssh gives.
+Only
+.B none
+shows a notification.
+.SH EXIT STATUS
+0 when the notification was shown and closed; 1 for any other prompt, or when
+the notification could not be shown.
+.SH EXAMPLES
+Show the notification that ssh shows for a FIDO2 key, until Ctrl+C:
+.PP
+.EX
+SSH_ASKPASS_PROMPT=none hd-askpass "Confirm user presence for key ED25519-SK SHA256:..."
+.EE
+.PP
+Use a terminal for every prompt of ssh, without the notification, in a shell:
+.PP
+.EX
+unset SSH_ASKPASS
+.EE
+.SH SEE ALSO
+.BR ssh (1),
+.BR ssh-add (1),
+.BR notify-send (1),
+.BR makoctl (1),
+.BR mako (5),
+.BR environment.d (5),
+.BR hd-theme (7),
+.BR hd-desktop (7)

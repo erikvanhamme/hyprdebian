@@ -10,8 +10,9 @@
 #                                             that the key bindings and
 #                                             hypridle run, hd-theme and
 #                                             hd-theme-card of the theme
-#                                             engine, and the commands of
-#                                             the screensaver
+#                                             engine, the commands of the
+#                                             screensaver, and hd-askpass,
+#                                             the askpass program of ssh
 #                 /usr/bin/hd-menu            the menu, compiled from menu/
 #                 /usr/bin/hd-message         the message box, compiled from
 #                                             message/; common/build.sh
@@ -144,9 +145,11 @@
 #                                             warning icon of
 #                                             hd-launcher-cache, the
 #                                             colour scheme hyprdebian of
-#                                             qt5ct and qt6ct and the user
+#                                             qt5ct and qt6ct, the user
 #                                             units that notify of a
-#                                             pending reboot
+#                                             pending reboot, and the
+#                                             environment.d file that sets
+#                                             SSH_ASKPASS to hd-askpass
 #                 /usr/share/doc/hd-desktop/copyright
 #                                             deb/copyright
 #                 /usr/share/doc/hd-desktop/nerd-fonts/OFL.txt
@@ -187,7 +190,8 @@
 #               relative to this directory, for the Makefile in the root
 #   make test   run the unittest tests in tests/, which need Python only:
 #               they give the checks of the mount menus in lib/hd_mount.py
-#               made-up output of lsblk and findmnt
+#               made-up output of lsblk and findmnt, and run hd-askpass
+#               with a fake notify-send and makoctl
 #   make clean  remove build/, also the compiled hd-menu and hd-message and
 #               the downloaded zips of the fonts, and menu/build/ and
 #               message/build/ of make all in menu/ and message/
@@ -217,14 +221,14 @@ SUDOERS := etc/sudoers.d/hd-desktop
 # The commands, installed in /usr/bin.
 COMMANDS := hd-ask-poweroff hd-ask-reboot hd-mode-select hd-mount hd-unmount hd-volume-down \
 	hd-volume-mute hd-volume-up hd-theme hd-theme-card hd-launch-screensaver hd-cmd-screensaver \
-	hd-kill-screensaver hd-launcher-cache
+	hd-kill-screensaver hd-launcher-cache hd-askpass
 # The commands for root, installed in /usr/sbin.
 SBIN_COMMANDS := hd-desktop-render hd-plymouth-render
 TEMPLATES := $(wildcard templates/*.j2)
 # The man pages, named <page>.<section>.
 MANPAGES := man/hd-desktop.7 man/hd-desktop-render.8 man/hd-launcher-cache.1 man/hd-art.7 \
 	man/hd-fonts.7 man/hd-menu.1 man/hd-message.1 man/hd-theme.7 man/hd-theme.1 man/hd-theme-card.1 \
-	man/hd-screensaver.7 man/hd-plymouth.7 man/hd-plymouth-render.8
+	man/hd-screensaver.7 man/hd-plymouth.7 man/hd-plymouth-render.8 man/hd-askpass.1
 
 # The theme engine: the templates of the theme files, and the themes.
 THEME_TEMPLATE_DIR := /usr/share/hd-theme/templates

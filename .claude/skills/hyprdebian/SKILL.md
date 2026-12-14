@@ -89,7 +89,7 @@ password; any other `ufw` command stays owner-only.
 | `hd-logo` | The bouncing logo screensaver (`man 6 hd-logo`). | `--window` U; the rest O |
 
 The other `hd-*` commands of the desktop are what the key bindings run, for the owner at the
-keyboard. The screensaver is set by the key `hd-screensaver` (`man 7 hd-screensaver`).
+keyboard, and `hd-askpass`, which ssh runs (`man hd-askpass`). The screensaver is set by the key `hd-screensaver` (`man 7 hd-screensaver`).
 
 ### hd-backup
 
