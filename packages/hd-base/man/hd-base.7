@@ -297,6 +297,19 @@ when the field is missing and
 .B hostname \-d
 gives a name; see
 .BR hd-network (7).
+An upgrade from a version before 1.146 moves the Debian mirrors in
+.I /etc/apt/sources.list.d/debian.sources
+from
+.B http://
+to
+.BR https:// ,
+once: the URIs on
+.I http://deb.debian.org/
+and
+.IR http://security.debian.org/ .
+Other URIs and other sources, such as
+.IR hyprdebian.sources ,
+stay as they are.
 It diverts
 .I /etc/issue
 of base-files to

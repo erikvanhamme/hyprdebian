@@ -4,7 +4,8 @@ the name servers of systemd-resolved, leaves the message after a login to 00-hyp
 the login banner in /etc/issue, generates the Secure Boot keys, removes the files that dpkg leaves
 out on HyprDebian from the packages installed before, takes the group write permission off the
 conffiles of older versions, and enables the timers that scrub and trim the ZFS pools and upgrade
-the system every week. It also makes the lock file of the work lock.
+the system every week. It also makes the lock file of the work lock, and moves the Debian sources
+to https once.
 
 The units are masked on the first installation only, or on an upgrade from a version before
 MASKED_SINCE, which did not mask them, so a unit that the admin unmasked stays unmasked on later
@@ -80,6 +81,12 @@ missing and hostname -d gives a name. After that the config is the source: later
 the field alone, also when it was cleared. A domain that hd-network-domain refuses is not set, and
 the postinst goes on. A first installation does not fill it: the installer sets it.
 
+Versions before HTTPS_SINCE left the Debian sources that the installer wrote on http. An upgrade
+from such a version rewrites the URIs of DEBIAN_SOURCES on the Debian mirrors of DEBIAN_URIS from
+http:// to https://, once, so apt checks them against the public CAs of ca-certificates. Any other
+URI, and every other source, such as hyprdebian.sources of hd-link-repo, is left alone, and so is a
+source that the admin moves back to http later.
+
 The Secure Boot keys in /etc/hyprdebian/secboot are generated with hd-secboot --generate when
 they are not there yet. Existing keys are never replaced, so an upgrade or a reinstall keeps keys
 that may already be enrolled in the firmware.
@@ -153,6 +160,12 @@ DOMAIN_SINCE = "1.145"
 CONFIG_FILE = "/etc/hyprdebian/config.json"
 NETWORK_KEY = "hd-network"
 NETWORK_DOMAIN = "/usr/sbin/hd-network-domain"
+
+# The Debian sources of the installer, the mirrors in them that are moved to https, and the first
+# version of hd-base that does it.
+DEBIAN_SOURCES = "/etc/apt/sources.list.d/debian.sources"
+DEBIAN_URIS = ["http://deb.debian.org/", "http://security.debian.org/"]
+HTTPS_SINCE = "1.146"
 
 # The tmpfiles.d file of the work lock, which holds the path of the lock file.
 TMPFILES = "hd-base.conf"
@@ -237,6 +250,43 @@ def fill_domain():
         return
     if subprocess.run([NETWORK_DOMAIN, "set", domain]).returncode != 0:
         print(f"The estate domain is not set to {domain}.")
+
+
+def https_uri(uri):
+    """The URI on https when it is one of the Debian mirrors of DEBIAN_URIS, else the URI itself."""
+    for prefix in DEBIAN_URIS:
+        if uri.startswith(prefix):
+            return "https://" + uri[len("http://"):]
+    return uri
+
+
+def https_sources():
+    """Rewrites the URIs of DEBIAN_SOURCES on the Debian mirrors to https, in place, keeping the
+    mode of the file and every other line as it is."""
+    if not os.path.exists(DEBIAN_SOURCES):
+        return
+    with open(DEBIAN_SOURCES, encoding="utf-8") as f:
+        lines = f.readlines()
+
+    changed = False
+    for i, line in enumerate(lines):
+        field, sep, value = line.partition(":")
+        if not sep or field.strip() != "URIs":
+            continue
+        uris = value.split()
+        rewritten = [https_uri(uri) for uri in uris]
+        if rewritten != uris:
+            lines[i] = f"{field}: {' '.join(rewritten)}\n"
+            changed = True
+    if not changed:
+        return
+
+    tmp = DEBIAN_SOURCES + ".hd-base"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.writelines(lines)
+    shutil.copymode(DEBIAN_SOURCES, tmp)
+    os.replace(tmp, DEBIAN_SOURCES)
+    print(f"Moved the Debian mirrors of {DEBIAN_SOURCES} to https.")
 
 
 def link_resolv_conf():
@@ -375,6 +425,8 @@ def main():
         fix_modes()
     if previous != "" and older_than(previous, DOMAIN_SINCE):
         fill_domain()
+    if previous != "" and older_than(previous, HTTPS_SINCE):
+        https_sources()
     subprocess.run(["systemd-tmpfiles", "--create", TMPFILES], check=True)
     link_resolv_conf()
     divert(UNAME, UNAME_DIVERTED)

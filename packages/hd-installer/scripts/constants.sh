@@ -4,6 +4,12 @@
 # Where the new system is mounted while it is installed.
 TARGET_DIR="/mnt"
 
+# The Debian mirror of debootstrap, over https, and its host, which b_clock takes the date from.
+# The certificates are checked against the public CAs of ca-certificates in CA_FILE.
+DEBIAN_HOST="deb.debian.org"
+DEBIAN_MIRROR="https://${DEBIAN_HOST}/debian"
+CA_FILE="/etc/ssl/certs/ca-certificates.crt"
+
 # The local repository of the live cd, which the hd-* packages are installed from, and where it is
 # bound in the new system while it is installed. The live cd puts it there in livecd/build.sh.
 LIVE_REPO_DIR="/srv/hyprdebian/repo"

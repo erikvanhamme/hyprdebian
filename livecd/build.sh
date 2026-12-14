@@ -35,10 +35,28 @@ if [[ -z "${DEBS:-}" ]]; then
 fi
 
 # The live-build configuration. Recommends are left out to keep the image small, so the package
-# lists in config/ name everything the live system needs.
+# lists in config/ name everything the live system needs. Every mirror of live-build is set, so
+# the build and the live system fetch Debian over https only, checked against the public CAs of
+# ca-certificates: debootstrap includes ca-certificates, so apt in the chroot has them before its
+# first fetch. The debian-installer mirrors are not used, as there is no debian-installer.
+DEBIAN_MIRROR=https://deb.debian.org/debian/
+SECURITY_MIRROR=https://security.debian.org/debian-security/
 mkdir "${BUILD}/live" && cd "${BUILD}/live"
 lb config \
     --distribution trixie \
+    --debootstrap-options "--include=ca-certificates" \
+    --mirror-bootstrap "${DEBIAN_MIRROR}" \
+    --mirror-chroot "${DEBIAN_MIRROR}" \
+    --mirror-chroot-security "${SECURITY_MIRROR}" \
+    --mirror-binary "${DEBIAN_MIRROR}" \
+    --mirror-binary-security "${SECURITY_MIRROR}" \
+    --mirror-debian-installer "${DEBIAN_MIRROR}" \
+    --parent-mirror-bootstrap "${DEBIAN_MIRROR}" \
+    --parent-mirror-chroot "${DEBIAN_MIRROR}" \
+    --parent-mirror-chroot-security "${SECURITY_MIRROR}" \
+    --parent-mirror-binary "${DEBIAN_MIRROR}" \
+    --parent-mirror-binary-security "${SECURITY_MIRROR}" \
+    --parent-mirror-debian-installer "${DEBIAN_MIRROR}" \
     --archive-areas "main contrib non-free-firmware" \
     --apt-recommends false \
     --apt-indices false \

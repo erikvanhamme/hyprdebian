@@ -18,7 +18,7 @@ sudo usermod -aG docker $USER
 
 `make test` and the tryouts also need the runtime libraries of their binaries, see [The tests and the tryouts](#the-tests-and-the-tryouts-make-test). On a HyprDebian desktop on unstable they are installed already.
 
-The computer needs internet access while it builds: the build images pull `debian:trixie` and `debian:unstable` and the packages of the Dockerfile, and some builds download releases, sources and toolchains from GitHub, Debian and rustup.
+The computer needs internet access while it builds: the build images pull `debian:trixie` and `debian:unstable` and the packages of the Dockerfile, which come from `https://deb.debian.org/debian` and `https://security.debian.org/debian-security`: the Dockerfile moves the Debian sources of the image to https, after it installs `ca-certificates`, the one package that comes over the plain http of the image's own sources, checked by apt against the Debian archive key, and some builds download releases, sources and toolchains from GitHub, Debian and rustup.
 
 ## What the computer needs to build
 | Tool | Debian package | Used for |

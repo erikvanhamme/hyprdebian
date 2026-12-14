@@ -6,3 +6,8 @@ dosfstools
 gdisk
 mdadm
 parted
+# The clock step of the installer checks the certificate of deb.debian.org with
+# openssl s_client; debootstrap and apt fetch Debian over https. Both need the
+# public CAs of ca-certificates.
+ca-certificates
+openssl

@@ -7,7 +7,12 @@
 # that computer, for make test and the tryouts, is listed in docs/HyprDebian/Build requirements.md.
 #
 # The first layer is shared: the build tools of the kernel, and the deb-src entries that apt
-# source needs, also in contrib for zfs-linux and in the stanzas of the security updates. After it
+# source needs, also in contrib for zfs-linux and in the stanzas of the security updates. It also
+# moves the Debian sources of the image to https://deb.debian.org/debian and
+# https://security.debian.org/debian-security, checked against the public CAs of ca-certificates,
+# and fails when a URI is left on http. debian:<suite> has no ca-certificates, so that one package
+# comes first from the image's own http sources, whose packages apt checks against the archive key;
+# every apt-get update after it, in this layer and those of the suites, uses https only. After it
 # comes only the layer of the suite itself, so a change to the packages of one suite does not
 # install the kernel tools again, nor touch the image of the other suite. The release of the
 # kernels has the shared layer in its sha256, without comments, so a change to it builds new
@@ -26,8 +31,15 @@ FROM debian:${SUITE} AS shared
 
 LABEL org.hyprdebian.image=hd-build
 
-RUN sed -i -e 's/^Types: deb$/Types: deb deb-src/' -e 's/^Components: main$/Components: main contrib/' \
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates \
+    && sed -i -e 's/^Types: deb$/Types: deb deb-src/' -e 's/^Components: main$/Components: main contrib/' \
+        -e 's|^URIs: http://deb\.debian\.org/debian/\?$|URIs: https://deb.debian.org/debian|' \
+        -e 's|^URIs: http://deb\.debian\.org/debian-security/\?$|URIs: https://security.debian.org/debian-security|' \
         /etc/apt/sources.list.d/debian.sources \
+    && if grep -q '^URIs:.*http://' /etc/apt/sources.list.d/debian.sources; then \
+        echo "/etc/apt/sources.list.d/debian.sources has a URI that is not https" >&2; exit 1; fi \
+    && rm -rf /var/lib/apt/lists/* \
     && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         build-essential bc bison flex libssl-dev libelf-dev libdw-dev kmod cpio rsync python3 perl \

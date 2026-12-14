@@ -18,18 +18,23 @@ b_post() {
 
 # Sets the clock of the live system from the Date header of the Debian mirror. A wrong clock
 # breaks debootstrap and apt, which refuse Release files that are not yet or no longer valid, and
-# https. The header is fetched over plain http, which works with a wrong clock, from the mirror
-# that debootstrap uses, so no other host has to be reachable. The hardware clock is set too, when
-# hwclock is there, so the new system boots with the right time. It runs on every run, as the
-# live system may have been booted again with the wrong clock.
+# https. The header is fetched over https from DEBIAN_HOST, the mirror that debootstrap uses, so no
+# other host has to be reachable, with openssl s_client: the chain of the certificate is checked
+# against the public CAs of ca-certificates, and its name, but not its validity dates, which a wrong
+# clock cannot check, so the date comes from deb.debian.org and from no one in between. The
+# hardware clock is set too, when hwclock is there, so the new system boots with the right time.
+# It runs on every run, as the live system may have been booted again with the wrong clock.
 b_clock() {
-    local now
-    now="$(python3 -c '
-import urllib.request
-request = urllib.request.Request("http://deb.debian.org/debian/", method="HEAD")
-with urllib.request.urlopen(request, timeout=30) as response:
-    print(response.headers["Date"])
-')" || return 1
+    local reply now
+    if ! reply="$(printf 'HEAD /debian/ HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' "${DEBIAN_HOST}" \
+        | timeout 30 openssl s_client -quiet -connect "${DEBIAN_HOST}:443" \
+            -servername "${DEBIAN_HOST}" -verify_hostname "${DEBIAN_HOST}" -verify_return_error \
+            -no_check_time -CAfile "${CA_FILE}" 2> /dev/null)"; then
+        echo "ERROR: Cannot get the date from https://${DEBIAN_HOST}/: no connection, or its certificate does not check out."
+        return 1
+    fi
+
+    now="$(printf '%s\n' "${reply}" | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]: *//p' | head -n 1)"
     if [[ -z "${now}" ]]; then
         echo "ERROR: The Debian mirror sent no date."
         return 1
@@ -53,7 +58,7 @@ b_bootstrap() {
     mkdir -p "${TARGET_DIR}/var/lib" || return 1
 
     debootstrap --arch=amd64 --variant=minbase --include=ca-certificates,systemd,whiptail \
-        "${Q_SUITE}" "${TARGET_DIR}" http://deb.debian.org/debian
+        "${Q_SUITE}" "${TARGET_DIR}" "${DEBIAN_MIRROR}"
 }
 
 b_templates() {
