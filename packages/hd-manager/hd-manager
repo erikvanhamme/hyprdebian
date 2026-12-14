@@ -4,7 +4,9 @@ see hd-manager(1) and hd-dashboard(7).
 
 The package hd-manager installs this as /usr/bin/hd-manager. It runs as the user, never as root:
 the manager key is a passphrase-protected Ed25519 key in ~/.ssh, and the settings are the key
-hd-manager of ~/.config/hyprdebian/config.json. The dashboard only relays the jobs; the agents
+hd-manager of ~/.config/hyprdebian/config.json. hd-manager key refuses a new key without a
+passphrase, and hd-manager warns when it signs with a key that opens without one; a key on a
+security key, of type sk-ssh-ed25519@openssh.com, needs none. The dashboard only relays the jobs; the agents
 run a job when it is signed by one of their manager_keys.
 
     hd-manager key                       make the manager key when there is none, and print its
@@ -15,6 +17,8 @@ run a job when it is signed by one of their manager_keys.
 """
 
 import argparse
+import base64
+import binascii
 import datetime
 import json
 import os
@@ -47,6 +51,13 @@ HIGHEST_SEEN = re.compile(r"the highest seen is (\d+)")
 # format 1 and are left out.
 AGENT_FORMAT = 2
 TIME_OF_DAY = re.compile(r"^(\d{1,2}):(\d{2})$")
+# A private key in the format of OpenSSH: a header with the cipher that encrypts it, none without a
+# passphrase, and the type of each key.
+OPENSSH_PRIVATE_KEY = re.compile(
+    r"-----BEGIN OPENSSH PRIVATE KEY-----(.*?)-----END OPENSSH PRIVATE KEY-----", re.DOTALL)
+OPENSSH_MAGIC = b"openssh-key-v1\0"
+# The types of the keys on a security key, which need a touch to sign and no passphrase.
+SECURITY_KEY_TYPE = b"sk-"
 
 
 class Failure(Exception):
@@ -203,7 +214,7 @@ def schedule(settings, command, targets, at=None, expires=None, now=None):
     and sends them to the dashboard. The sequence numbers are the time of signing in
     microseconds, consecutive for the jobs of one run. Takes new numbers from the clock and signs
     again when another manager took them, and stops when the dashboard has seen a number ahead of
-    the clock. Returns the jobs."""
+    the clock. Warns when the manager key opens without a passphrase. Returns the jobs."""
     url = settings["url"]
     now = int(time.time()) if now is None else now
 
@@ -224,6 +235,7 @@ def schedule(settings, command, targets, at=None, expires=None, now=None):
         raise Failure(f"The dashboard at {url} sent no list of hosts.")
     picked = pick_hosts(hosts, targets)
 
+    warn_without_passphrase(settings["key"])
     last = 0
     for _ in range(TRIES):
         # The sequence is one for the estate: the time of signing in microseconds, which every
@@ -251,18 +263,80 @@ def schedule(settings, command, targets, at=None, expires=None, now=None):
     raise Failure(f"The sequence numbers were taken {TRIES} times; no jobs were stored.")
 
 
+# --- The passphrase of the manager key ----------------------------------------------------------
+
+def read_string(data, offset):
+    """The string of the SSH wire format at offset, a length of 4 bytes and the bytes, and the
+    offset after it. Raises ValueError when the data ends before it."""
+    if len(data) < offset + 4:
+        raise ValueError("the data ends in a length")
+    end = offset + 4 + int.from_bytes(data[offset:offset + 4], "big")
+    if len(data) < end:
+        raise ValueError("the data ends in a string")
+    return data[offset + 4:end], end
+
+
+def private_key_header(path):
+    """The cipher of the private key in the file and the type of its first key, as bytes, such as
+    (b"none", b"ssh-ed25519"). None when the file cannot be read or is no private key in the
+    format of OpenSSH."""
+    try:
+        with open(path, encoding="ascii") as f:
+            match = OPENSSH_PRIVATE_KEY.search(f.read())
+        if match is None:
+            return None
+        data = base64.b64decode("".join(match.group(1).split()), validate=True)
+        if not data.startswith(OPENSSH_MAGIC):
+            return None
+        cipher, offset = read_string(data, len(OPENSSH_MAGIC))
+        # The name and the options of the KDF, then the number of keys and the first public key,
+        # which starts with its type.
+        _, offset = read_string(data, offset)
+        _, offset = read_string(data, offset)
+        offset += 4
+        public, _ = read_string(data, offset)
+        key_type, _ = read_string(public, 0)
+        return cipher, key_type
+    except (OSError, UnicodeDecodeError, binascii.Error, ValueError):
+        return None
+
+
+def opens_without_passphrase(path):
+    """True when the private key in the file opens without a passphrase and is not on a security
+    key. False when it has a passphrase, is on a security key, or cannot be read."""
+    header = private_key_header(path)
+    if header is None:
+        return False
+    cipher, key_type = header
+    return cipher == b"none" and not key_type.startswith(SECURITY_KEY_TYPE)
+
+
+def warn_without_passphrase(path):
+    """Warns on stderr when the manager key opens without a passphrase."""
+    if opens_without_passphrase(path):
+        print(f"Warning: the manager key {path} opens without a passphrase.", file=sys.stderr)
+
+
 # --- Commands -----------------------------------------------------------------------------------
 
 def make_key(path):
     """Makes the manager key with ssh-keygen when there is none, which asks for a passphrase.
+    Removes a new key that opens without a passphrase and stops, and warns about an existing one.
     Returns the public key."""
-    if not os.path.exists(path):
+    if os.path.exists(path):
+        warn_without_passphrase(path)
+    else:
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         # What ssh-keygen prints goes to stderr, so stdout has only the public key.
         result = subprocess.run([job.SSH_KEYGEN, "-t", "ed25519", "-C", f"hd-manager@{socket.gethostname()}",
                                  "-f", path], stdout=sys.stderr)
         if result.returncode != 0:
             raise Failure(f"Making the key {path} failed.")
+        if opens_without_passphrase(path):
+            for name in (path, path + ".pub"):
+                if os.path.exists(name):
+                    os.remove(name)
+            raise Failure(f"The manager key needs a passphrase; {path} was removed.")
 
     try:
         with open(path + ".pub", encoding="utf-8") as f:

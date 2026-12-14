@@ -197,6 +197,12 @@ The timer is enabled on its first installation.
 Turns Num Lock on for a console before its login prompt shows, with
 .BR setleds (1).
 .TP
+.I /usr/lib/systemd/system/getty@.service.d/issue.conf
+Writes the login banner again with
+.BR hd-issue (8)
+before a console shows its login prompt, so it has the fingerprint of the
+Ed25519 host key that sshd has then.
+.TP
 .I /etc/update\-motd.d/00\-hyprdebian
 Shows the HyprDebian banner after a login on the console or over ssh, with
 the version of HyprDebian from
@@ -626,6 +632,9 @@ after a kernel is installed, a conffile.
 .TP
 .I /usr/lib/systemd/system/getty@.service.d/numlock.conf
 Num Lock on the console.
+.TP
+.I /usr/lib/systemd/system/getty@.service.d/issue.conf
+The login banner before each login prompt.
 .TP
 .I /usr/lib/systemd/zram\-generator.conf.d/hyprdebian.conf
 The zram swap.

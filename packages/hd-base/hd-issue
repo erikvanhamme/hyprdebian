@@ -1,17 +1,21 @@
 #!/usr/bin/python3
 """Writes the login banner in /etc/issue, which the console shows above the login prompt.
 
-The package hd-base installs this as /usr/sbin/hd-issue. Its postinst runs it on every installation
-and upgrade.
-
     hd-issue   write /etc/issue
+
+The package hd-base installs this as /usr/sbin/hd-issue. Its postinst runs it on every installation
+and upgrade, and the drop-in issue.conf of getty@.service before every login prompt of a console,
+so the banner has the host key that sshd has now.
 
 The banner is "HyprDebian <version> · <suite> · <tty>": the version of HyprDebian from
 /etc/hyprdebian/version.json, the suite of the HyprDebian packages from their apt source, and the
-console. A system that is not linked to a HyprDebian repository, as after an installation, has no
-such source; then the suite is the first one of the Debian source. agetty replaces \\e{...} with
-a color, \\e with the escape character and \\l with the name of the console. A value that cannot
-be found shows as unknown. Run it as root, after a change of the suite.
+console. A system that is not linked to a HyprDebian repository, as after an installation, has
+no such source; then the suite is the first one of the Debian source. Below it is
+"Host key SHA256:<fingerprint> (ED25519)", the fingerprint of the Ed25519 host key of sshd as
+ssh-keygen -l shows it, 43 characters after SHA256: on one line, without the randomart, so it can
+be compared with that of ssh-keyscan before the first ssh connection. agetty replaces \\e{...}
+with a color, \\e with the escape character and \\l with the name of the console. A value that
+cannot be found shows as unknown. Run it as root, after a change of the suite.
 
 The banner starts with CURSOR_ON, which shows the cursor of the console: the kernel command line of
 hd-bootloader hides it with vt.global_cursor_default=0 for the boot splash, and every reset of the
@@ -20,15 +24,21 @@ reset, so the login prompt and the shell after it have the cursor.
 """
 
 import argparse
+import base64
+import binascii
+import hashlib
 import json
 import os
 import re
 import sys
+import tempfile
 
 ISSUE = "/etc/issue"
 VERSION = "/etc/hyprdebian/version.json"
 SOURCES = "/etc/apt/sources.list.d/hyprdebian.sources"
 DEBIAN_SOURCES = "/etc/apt/sources.list.d/debian.sources"
+HOST_KEY = "/etc/ssh/ssh_host_ed25519_key.pub"
+HOST_KEY_TYPE = "ssh-ed25519"
 UNKNOWN = "unknown"
 # Shows the cursor of the console, as agetty prints it: \e is the escape character.
 CURSOR_ON = "\\e[?25h"
@@ -66,21 +76,49 @@ def suite():
     return UNKNOWN
 
 
+def fingerprint(path=None):
+    """The SHA256 fingerprint of the Ed25519 public key in the file, as ssh-keygen -l shows it:
+    SHA256: and the hash of the key in base64 without padding, 43 characters. None when the file
+    cannot be read or holds no Ed25519 key."""
+    try:
+        with open(path or HOST_KEY, encoding="ascii") as f:
+            fields = f.read().split()
+        if len(fields) < 2 or fields[0] != HOST_KEY_TYPE:
+            return None
+        blob = base64.b64decode(fields[1], validate=True)
+    except (OSError, UnicodeDecodeError, binascii.Error):
+        return None
+    # The key blob starts with the type of the key, as a string of the SSH wire format.
+    if not blob.startswith(len(HOST_KEY_TYPE).to_bytes(4, "big") + HOST_KEY_TYPE.encode()):
+        return None
+    digest = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+    return f"SHA256:{digest}"
+
+
+def banner():
+    """The text of /etc/issue."""
+    return (f"{CURSOR_ON}\\e{{brown}}HyprDebian\\e{{reset}} {version()} · {suite()} · \\l\n"
+            f"Host key {fingerprint() or UNKNOWN} (ED25519)\n\n")
+
+
 def main():
     argparse.ArgumentParser(
-        description=f"Write the login banner in {ISSUE}: the version of HyprDebian and "
-        "the suite.").parse_args()
+        description=f"Write the login banner in {ISSUE}: the version of HyprDebian, "
+        "the suite and the fingerprint of the Ed25519 host key.").parse_args()
     if os.geteuid() != 0:
         print("Error: This script must be run as root.", file=sys.stderr)
         sys.exit(1)
 
-    banner = (f"{CURSOR_ON}\\e{{brown}}HyprDebian\\e{{reset}} {version()} · {suite()} · \\l\n\n")
-
-    tmp = ISSUE + ".hd-issue"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(banner)
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, ISSUE)
+    # A file of its own for each run, as the gettys of several consoles can run it at once.
+    fd, tmp = tempfile.mkstemp(prefix=".issue.", dir=os.path.dirname(ISSUE))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(banner())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, ISSUE)
+    except BaseException:
+        os.unlink(tmp)
+        raise
 
 
 if __name__ == "__main__":

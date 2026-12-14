@@ -32,6 +32,13 @@ passphrase-protected Ed25519 key in
 Make the manager key with
 .B ssh-keygen \-t ed25519
 when there is none, which asks for its passphrase, and print its public key.
+A new key without a passphrase is removed again, and
+.B key
+fails.
+An existing key that opens without a passphrase gives a warning; a key on a
+security key, of type
+.BR sk\-ssh\-ed25519@openssh.com ,
+needs none.
 Put that in
 .B manager_keys
 of the key
@@ -50,6 +57,10 @@ or restarts it once no upgrade, backup or restore runs on it, see
 .BR hd-agent (8).
 Sign them all with one passphrase prompt, and send
 them to the dashboard.
+When the manager key opens without a passphrase and is not on a security
+key,
+.B schedule
+warns before it signs.
 With
 .BR all ,
 every host whose last report is from

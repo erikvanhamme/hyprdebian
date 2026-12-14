@@ -36,7 +36,8 @@ on. --ufw adds a rule of ufw
 that lets ssh in from each IPv4 network of the interfaces that systemd-networkd configures, or
 from the networks given with --network, and then deletes the rules that let ssh in from
 anywhere; the same for the port of hd-dashboard, when that is installed. --recpwd asks for a
-password twice, writes its yescrypt hash to /etc/hyprdebian/hd-base/recovery-password with mode
+password of at least 16 characters twice, writes its yescrypt hash, with cost 11 in place of
+the 5 of libxcrypt, to /etc/hyprdebian/hd-base/recovery-password with mode
 0600 and rebuilds the initrds of all kernels, into which the initramfs-tools hook of hd-base copies
 it; running it again replaces the password. --all leaves it out, as it asks for input. The options
 can be combined, and running them again changes nothing but the recovery password. Run it as root.
@@ -100,10 +101,16 @@ OPEN_RULE = re.compile(r"ufw ((?:allow|limit)(?: in)? (\S+))")
 # initrd, and the command that rebuilds those.
 RECOVERY_PASSWORD = "/etc/hyprdebian/hd-base/recovery-password"
 UPDATE_INITRAMFS = ["update-initramfs", "-u", "-k", "all"]
-# The prefix of a yescrypt setting of crypt(3), with the default cost of libxcrypt, and the size
-# of the buffer for it.
+# The prefix of a yescrypt setting of crypt(3), and the size of the buffer for it.
 YESCRYPT = b"$y$"
 SETTING_SIZE = 256
+# The cost of the yescrypt hash of the recovery password, which lies on the unencrypted ESP in
+# every initrd: 11, the highest of libxcrypt, in place of its default 5. It takes 1 GiB of memory
+# and about half a second in libxcrypt on a desktop, and about a second in the mkpasswd of BusyBox
+# that checks it in the initrd.
+RECOVERY_COST = 11
+# The fewest characters of a recovery password.
+RECOVERY_MIN_LENGTH = 16
 
 TEMPLATE_DIR = "/usr/share/hd-base/templates"
 TEMPLATES = jinja2.Environment(loader=jinja2.FileSystemLoader(TEMPLATE_DIR),
@@ -528,9 +535,9 @@ def harden_ufw(networks):
         print(f"ufw: {name} (port {port}) comes in from {', '.join(networks)} alone.")
 
 
-def yescrypt(password):
-    """The yescrypt hash of the password, with a new random salt, from crypt(3) of libxcrypt,
-    as passwd makes them."""
+def yescrypt(password, cost=RECOVERY_COST):
+    """The yescrypt hash of the password, with a new random salt and the cost, from crypt(3) of
+    libxcrypt; 0 is the default cost of libxcrypt, as passwd makes them."""
     libcrypt = ctypes.CDLL("libcrypt.so.1")
     libcrypt.crypt_gensalt_rn.restype = ctypes.c_char_p
     libcrypt.crypt_gensalt_rn.argtypes = [ctypes.c_char_p, ctypes.c_ulong, ctypes.c_char_p,
@@ -539,7 +546,7 @@ def yescrypt(password):
     libcrypt.crypt.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
     buffer = ctypes.create_string_buffer(SETTING_SIZE)
     # Without random bytes, libxcrypt takes them from the kernel.
-    setting = libcrypt.crypt_gensalt_rn(YESCRYPT, 0, None, 0, buffer, SETTING_SIZE)
+    setting = libcrypt.crypt_gensalt_rn(YESCRYPT, cost, None, 0, buffer, SETTING_SIZE)
     if not setting:
         fail("libcrypt could not make a yescrypt salt.")
     hashed = libcrypt.crypt(password.encode("utf-8"), setting)
@@ -561,10 +568,12 @@ def write_secret(path, content):
 
 
 def ask_recovery_password(ask=getpass.getpass):
-    """The new recovery password, asked twice; stops when it is empty or the two differ."""
+    """The new recovery password, asked twice; stops when it has fewer than 16 characters or the
+    two differ."""
     password = ask("New recovery password: ")
-    if not password:
-        fail("The recovery password cannot be empty.")
+    if len(password) < RECOVERY_MIN_LENGTH:
+        fail(f"The recovery password needs at least {RECOVERY_MIN_LENGTH} characters; the "
+             "recovery password is as it was.")
     if ask("Recovery password again: ") != password:
         fail("The two passwords differ; the recovery password is as it was.")
     return password
@@ -684,8 +693,9 @@ def parse_args(argv=None):
                         help="let ssh, and the dashboard when hd-dashboard is installed, in "
                         "from the local IPv4 networks alone, in place of from anywhere")
     parser.add_argument("--recpwd", action="store_true",
-                        help="ask for a recovery password, which the recovery rows of the boot "
-                        "menu ask for before their shell, and rebuild the initrds")
+                        help="ask for a recovery password of at least 16 characters, which the "
+                        "recovery rows of the boot menu ask for before their shell, and rebuild "
+                        "the initrds")
     parser.add_argument("--all", action="store_true",
                         help="all of --ssh, --sysctl, --modules, --zfs and --ufw, not --recpwd")
     parser.add_argument("--json", action="store_true",

@@ -11,6 +11,8 @@ which the console shows above the login prompt:
 .PP
 .RS
 .BI "HyprDebian " version " \(md " suite " \(md " console
+.br
+.BI "Host key SHA256:" fingerprint " (ED25519)"
 .RE
 .PP
 with the version of HyprDebian from
@@ -30,9 +32,27 @@ so the login prompt and the shell after it have a cursor.
 A value that cannot be found shows as
 .BR unknown .
 .PP
+The second line is the fingerprint of the Ed25519 host key of
+.BR sshd (8),
+.IR /etc/ssh/ssh_host_ed25519_key.pub ,
+as
+.B ssh\-keygen \-lf
+shows it:
+.B SHA256:
+and 43 characters, on one line, without the randomart.
+Compare it with the fingerprint of the key that
+.BR ssh\-keyscan (1)
+gets over the network before the first ssh connection to the system is
+trusted.
+.PP
 The postinst of
 .B hd-base
-runs it on every installation and upgrade.
+runs it on every installation and upgrade, and the drop-in
+.I issue.conf
+of
+.B getty@.service
+before every login prompt of a console, so the banner has the host key
+that sshd has then.
 Run it after changing the suite yourself.
 .B hd-base
 diverts the
@@ -55,8 +75,17 @@ The banner of base-files.
 .TP
 .I /etc/hyprdebian/version.json
 The version of HyprDebian.
+.TP
+.I /etc/ssh/ssh_host_ed25519_key.pub
+The Ed25519 host key of sshd.
+.TP
+.I /usr/lib/systemd/system/getty@.service.d/issue.conf
+Runs
+.B hd-issue
+before every login prompt of a console.
 .SH SEE ALSO
 .BR hd-base (7),
+.BR ssh\-keygen (1),
 .BR agetty (8),
 .BR issue (5)
 .SH AUTHOR

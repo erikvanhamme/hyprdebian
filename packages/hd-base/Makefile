@@ -120,7 +120,10 @@
 #                                             /run/reboot-required
 #                 /usr/...                    the files in usr/, at the
 #                                             same path: the Num Lock
-#                                             drop-in of getty, the timers
+#                                             drop-in of getty, the one
+#                                             that writes the login
+#                                             banner before each login
+#                                             prompt, the timers
 #                                             that scrub and trim the ZFS
 #                                             pools and upgrade the
 #                                             system, the zram

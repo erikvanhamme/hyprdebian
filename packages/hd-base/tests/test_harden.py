@@ -4,8 +4,9 @@
 # already, the ZFS dataset of /home and its mounts without nosuid or nodev, the local IPv4
 # networks from networkctl, the services that --ufw limits, among them the port of hd-dashboard,
 # the rules of ufw that let them in from anywhere, the networks of --network, the options that
-# --all takes, and --recpwd: the password it asks for, the hash it writes, which the mkpasswd of
-# BusyBox in the initrd must accept, and the rebuild of the initrds.
+# --all takes, and --recpwd: the password of at least 16 characters it asks for, the hash with
+# cost 11 it writes, which the mkpasswd of BusyBox in the initrd must accept, and the rebuild of
+# the initrds.
 
 import argparse
 import importlib.machinery
@@ -464,6 +465,10 @@ class TestParseArgs(unittest.TestCase):
             harden.parse_args(['--json', '--recpwd'])
 
 
+# A recovery password of 16 characters, the fewest that --recpwd takes.
+SIXTEEN = 'right horse batt'
+
+
 def answers(*values):
     """An ask for getpass that answers the values in turn, and notes the prompts."""
     prompts = []
@@ -506,20 +511,21 @@ class TestRecoveryPassword(unittest.TestCase):
             return f.read()
 
     def test_sets_the_password(self):
-        ask = answers('right horse', 'right horse')
+        ask = answers(SIXTEEN, SIXTEEN)
         run = self.recpwd(ask)
         self.assertEqual(len(ask.prompts), 2)
         content = self.read()
-        self.assertTrue(content.startswith('$y$'))
+        # yescrypt with cost 11: N of 2^21 blocks, written as F.
+        self.assertTrue(content.startswith('$y$jFT$'))
         self.assertTrue(content.endswith('\n'))
         self.assertEqual(content.count('\n'), 1)
         self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
         self.assertEqual(run.commands, [['update-initramfs', '-u', '-k', 'all']])
 
     def test_replaces_the_password(self):
-        self.recpwd(answers('first one', 'first one'))
+        self.recpwd(answers(SIXTEEN, SIXTEEN))
         first = self.read()
-        self.recpwd(answers('second one', 'second one'))
+        self.recpwd(answers(SIXTEEN + 'x', SIXTEEN + 'x'))
         self.assertNotEqual(self.read(), first)
         self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
         self.assertEqual(os.listdir(os.path.dirname(self.path)), ['recovery-password'])
@@ -533,35 +539,64 @@ class TestRecoveryPassword(unittest.TestCase):
         self.assertFalse(os.path.exists(self.path))
         self.assertEqual(run.commands, [])
 
+    def test_fifteen_characters(self):
+        ask = answers(SIXTEEN[:15])
+        run = Runs()
+        with self.assertRaises(SystemExit):
+            self.recpwd(ask, run)
+        self.assertEqual(ask.prompts, ['New recovery password: '])
+        self.assertFalse(os.path.exists(self.path))
+        self.assertEqual(run.commands, [])
+
+    def test_sixteen_characters_not_bytes(self):
+        # Characters count, not bytes: 16 of them that take more bytes in UTF-8 are enough.
+        self.recpwd(answers('é' * 16, 'é' * 16))
+        self.assertTrue(self.read().startswith('$y$'))
+
+    def test_short_password_keeps_the_old(self):
+        self.recpwd(answers(SIXTEEN, SIXTEEN))
+        first = self.read()
+        with self.assertRaises(SystemExit):
+            self.recpwd(answers('short'))
+        self.assertEqual(self.read(), first)
+
     def test_passwords_differ(self):
-        self.recpwd(answers('first one', 'first one'))
+        self.recpwd(answers(SIXTEEN, SIXTEEN))
         first = self.read()
         run = Runs()
         with self.assertRaises(SystemExit):
-            self.recpwd(answers('second one', 'second oen'), run)
+            self.recpwd(answers(SIXTEEN + 'x', SIXTEEN + 'y'), run)
         self.assertEqual(self.read(), first)
         self.assertEqual(run.commands, [])
 
     def test_update_initramfs_fails(self):
         with self.assertRaises(SystemExit) as stop:
-            self.recpwd(answers('right horse', 'right horse'), Runs(1))
+            self.recpwd(answers(SIXTEEN, SIXTEEN), Runs(1))
         self.assertEqual(stop.exception.code, 1)
         self.assertTrue(self.read().startswith('$y$'))
 
     def test_state(self):
         self.assertEqual(harden.recpwd_state(self.path)[0], 'off')
-        self.recpwd(answers('right horse', 'right horse'))
+        self.recpwd(answers(SIXTEEN, SIXTEEN))
         self.assertEqual(harden.recpwd_state(self.path), ('on', self.path))
 
     def test_salt_is_new_each_time(self):
-        self.assertNotEqual(harden.yescrypt('same'), harden.yescrypt('same'))
+        self.assertNotEqual(harden.yescrypt('same', 0), harden.yescrypt('same', 0))
+
+    def test_default_cost(self):
+        # 0 is the default cost of libxcrypt, 5: N of 2^14 blocks, written as 9.
+        self.assertTrue(harden.yescrypt('same', 0).startswith('$y$j9T$'))
 
     @unittest.skipUnless(shutil.which('busybox'), 'needs busybox')
     def test_busybox_accepts_the_hash(self):
         # The check in the initrd hashes the password with the hash as salt, with the mkpasswd of
         # BusyBox, and compares.
-        for password in ('right horse', ' spaces around ', 'quote\'s and \\', 'été'):
-            hashed = harden.yescrypt(password)
+        # The cost of the recovery password once, as it takes 1 GiB and a second; the characters
+        # with the default cost.
+        cases = [(SIXTEEN, harden.RECOVERY_COST)] + [
+            (password, 0) for password in (' spaces around ', 'quote\'s and \\', 'été')]
+        for password, cost in cases:
+            hashed = harden.yescrypt(password, cost)
             for typed, same in ((password, True), (password + 'x', False)):
                 result = subprocess.run(['busybox', 'mkpasswd', '-P', '0', '-S', hashed],
                                         input=(typed + '\n').encode(), capture_output=True,

@@ -3,12 +3,15 @@
 # hd-dashboard of this repository on a free local port: for hosts and for all, sequence numbers
 # from the clock, a sequence number that another manager takes, and a dashboard that has seen a
 # number ahead of the clock. The jobs are signed with test keys made in a temporary directory, and
-# HOME is a temporary directory too.
+# HOME is a temporary directory too. Also the passphrase of the manager key: hd-manager key refuses
+# a new key without one, and a key that opens without one, but for a key on a security key, gives a
+# warning.
 
 import contextlib
 import datetime
 import importlib.machinery
 import importlib.util
+import base64
 import io
 import json
 import os
@@ -164,7 +167,8 @@ class TestScheduling(Home):
         patcher = unittest.mock.patch.object(dash.Handler, "log_message", lambda handler, format, *args: None)
         patcher.start()
         self.addCleanup(patcher.stop)
-        server = dash.ThreadingHTTPServer(("127.0.0.1", 0), dash.Handler)
+        # The read timeout, the deadline and the most connections of the defaults of hd-dashboard.
+        server = dash.Server(("127.0.0.1", 0), dash.Handler, 10, 30, 64)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -172,6 +176,12 @@ class TestScheduling(Home):
         # The clock of the manager, in microseconds, stands still unless a test moves it.
         self.now = job.sequence_at(int(time.time()))
         patcher = unittest.mock.patch.object(manager, "clock", lambda: self.now)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # The test keys have no passphrase, as ssh-keygen would ask for it; the warnings about that
+        # are noted here, not printed.
+        self.warn = unittest.mock.Mock()
+        patcher = unittest.mock.patch.object(manager, "warn_without_passphrase", self.warn)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -218,6 +228,10 @@ class TestScheduling(Home):
         self.assertGreaterEqual(jobs[0]["sequence"], before)
         self.assertLessEqual(jobs[0]["sequence"], times[0])
         self.assertEqual(jobs[1]["sequence"], jobs[0]["sequence"] + 1)
+
+    def test_signing_checks_the_passphrase(self):
+        manager.schedule(self.settings, "upgrade", ["web", "box"])
+        self.warn.assert_called_once_with(MANAGER)
 
     def test_scheduling_at_a_time(self):
         now = int(time.time())
@@ -358,6 +372,107 @@ class TestScheduling(Home):
 
         status, out, _ = run_main("key")
         self.assertEqual((status, out), (0, MANAGER_KEY + "\n"))
+
+
+def wire_string(data):
+    return len(data).to_bytes(4, "big") + data
+
+
+def security_key_file(path):
+    """Writes a private key file of OpenSSH for a key on a security key, without a passphrase, as
+    ssh-keygen -t ed25519-sk makes them; only its header matters here."""
+    key_type = b"sk-ssh-ed25519@openssh.com"
+    public = wire_string(key_type) + wire_string(b"k" * 32) + wire_string(b"ssh:")
+    data = (b"openssh-key-v1\0" + wire_string(b"none") + wire_string(b"none") + wire_string(b"")
+            + (1).to_bytes(4, "big") + wire_string(public) + wire_string(b"private part"))
+    with open(path, "w") as f:
+        f.write("-----BEGIN OPENSSH PRIVATE KEY-----\n")
+        encoded = base64.b64encode(data).decode()
+        for start in range(0, len(encoded), 70):
+            f.write(encoded[start:start + 70] + "\n")
+        f.write("-----END OPENSSH PRIVATE KEY-----\n")
+
+
+class TestPassphrase(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def key(self, name, passphrase, key_type="ed25519"):
+        path = os.path.join(self.dir.name, name)
+        subprocess.run([job.SSH_KEYGEN, "-q", "-t", key_type, "-N", passphrase, "-C", name, "-f", path],
+                       check=True)
+        return path
+
+    def test_key_without_passphrase(self):
+        path = self.key("open", "")
+        self.assertEqual(manager.private_key_header(path), (b"none", b"ssh-ed25519"))
+        self.assertTrue(manager.opens_without_passphrase(path))
+
+    def test_key_with_passphrase(self):
+        path = self.key("closed", "a passphrase")
+        self.assertEqual(manager.private_key_header(path)[1], b"ssh-ed25519")
+        self.assertNotEqual(manager.private_key_header(path)[0], b"none")
+        self.assertFalse(manager.opens_without_passphrase(path))
+
+    def test_other_key_type(self):
+        self.assertTrue(manager.opens_without_passphrase(self.key("ecdsa", "", "ecdsa")))
+
+    def test_security_key(self):
+        path = os.path.join(self.dir.name, "sk")
+        security_key_file(path)
+        self.assertEqual(manager.private_key_header(path), (b"none", b"sk-ssh-ed25519@openssh.com"))
+        self.assertFalse(manager.opens_without_passphrase(path))
+
+    def test_no_key(self):
+        path = os.path.join(self.dir.name, "nothing")
+        self.assertIsNone(manager.private_key_header(path))
+        with open(path, "w") as f:
+            f.write("no key\n")
+        self.assertIsNone(manager.private_key_header(path))
+        with open(path, "w") as f:
+            f.write("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEA\n-----END OPENSSH PRIVATE KEY-----\n")
+        self.assertIsNone(manager.private_key_header(path))
+        self.assertFalse(manager.opens_without_passphrase(path))
+
+    def test_warning(self):
+        path = self.key("open", "")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            manager.warn_without_passphrase(path)
+        self.assertEqual(err.getvalue(), f"Warning: the manager key {path} opens without a passphrase.\n")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            manager.warn_without_passphrase(self.key("closed", "a passphrase"))
+        self.assertEqual(err.getvalue(), "")
+
+    def make_key(self, path, passphrase):
+        """Runs make_key with an ssh-keygen that is given the passphrase in place of asking."""
+        run = subprocess.run
+
+        def keygen(command, stdout=None):
+            return run(command + ["-q", "-N", passphrase], stdout=subprocess.DEVNULL)
+        with unittest.mock.patch.object(manager.subprocess, "run", keygen), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            return manager.make_key(path), err.getvalue()
+
+    def test_new_key_without_passphrase_is_refused(self):
+        path = os.path.join(self.dir.name, "ssh", "manager")
+        with self.assertRaises(manager.Failure) as failure:
+            self.make_key(path, "")
+        self.assertEqual(str(failure.exception), f"The manager key needs a passphrase; {path} was removed.")
+        self.assertEqual(os.listdir(os.path.dirname(path)), [])
+
+    def test_new_key_with_passphrase(self):
+        path = os.path.join(self.dir.name, "ssh", "manager")
+        public, err = self.make_key(path, "a passphrase")
+        self.assertTrue(public.startswith("ssh-ed25519 "))
+        self.assertEqual(err, "")
+        self.assertFalse(manager.opens_without_passphrase(path))
+
+    def test_existing_key_without_passphrase_warns(self):
+        path = self.key("open", "")
+        public, err = self.make_key(path, "unused")
+        self.assertTrue(public.startswith("ssh-ed25519 "))
+        self.assertIn("opens without a passphrase", err)
 
 
 if __name__ == '__main__':

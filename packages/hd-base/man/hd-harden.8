@@ -271,15 +271,25 @@ key it does not need for that.
 The recovery password is a password of its own, not the passphrase of the
 pool and not the password of a user.
 .IP
-It asks for the password twice and refuses an empty one, writes its yescrypt
-hash, from
+It asks for the password twice and refuses one of fewer than 16 characters,
+writes its yescrypt hash, from
 .BR crypt (3)
-of libxcrypt, to
+of libxcrypt with cost 11, the highest it takes, in place of its default 5, to
 .IR /etc/hyprdebian/hd\-base/recovery\-password ,
 owned by root with mode 0600, and runs
 .BR "update-initramfs \-u \-k all" ,
 which puts it in the initrds of all kernels and writes the ESPs.
 Running it again replaces the password.
+.IP
+The hash lies on the ESPs, which are not encrypted, so whoever has the drive
+can try passwords against it.
+Cost 11 takes 1 GiB of memory for each try, about half a second in libxcrypt
+on a desktop and about a second in the
+.B mkpasswd
+of BusyBox that checks it in the initrd.
+A hash written by an older
+.B hd\-harden
+keeps the default cost until the password is set again.
 .IP
 With a recovery password, a recovery row asks for it; the right one opens
 the shell, and after 3 wrong ones it says so and reboots, without a shell.

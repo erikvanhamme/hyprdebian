@@ -6,7 +6,7 @@ The live cd contains:
 - The package `hd-installer`, built from this repository, and the tools it runs on the live system: debootstrap, dosfstools, gdisk, mdadm, parted, and openssl, with which `hd-installer` takes the clock from `deb.debian.org` over https.
 - ca-certificates, the public CAs that the https connections to the Debian mirrors are checked against.
 - A local repository in `/srv/hyprdebian/repo` with every package built from this repository, in the suites of the `deploy.json` of its package directory. The kernels of [hd-kernel](../packages/hd-kernel.md), [hd-kernel-vm](../packages/hd-kernel-vm.md), [hd-kernel-server](../packages/hd-kernel-server.md) and [hd-kernel-desktop](../packages/hd-kernel-desktop.md) are in it too, each in the suite it is built for, without their headers. `hd-installer` installs the hd-* packages and the kernel from it, so an installation needs no HyprDebian repository. The Debian packages still come from the Debian mirrors, over https.
-- ZFS support. The ZFS kernel module is built with DKMS while the ISO is built and is loaded at boot.
+- ZFS support. The ZFS kernel module is built with DKMS while the ISO is built and is loaded at boot. DKMS signs it with a key pair of its own, its MOK, which it makes on the first build; the private key `/var/lib/dkms/mok.key` is removed after the build, so it is not in every copy of the ISO. An installed system builds its modules itself and keeps its own MOK.
 - An ssh server, started at boot, which allows logging in with a password, so the installation can also be done from another machine.
 - NetworkManager. Wired networks come up by themselves, `nmtui` sets up wifi.
 - gpm, so the mouse works on the console for copy and paste.
@@ -52,7 +52,7 @@ livecd/config/includes.chroot/
 | `Makefile` | Builds `hd-build:trixie` with `buildenv/buildenv.mk`, pulling `debian:trixie` first, then runs `build.sh` in a container of it with the repository read-only at `/src`, `livecd/out` at `/out` and the packages of `DEBS` in its environment. docker only installs the packages of the image again when `debian:trixie` or `buildenv/Dockerfile` has changed. The image has live-build, debootstrap, the boot loaders and apt-utils for `apt-ftparchive`, in the layer of trixie. |
 | `build.sh` | Runs `lb config`, puts `config/` on top, makes the boot menus start the live system after 5 seconds, puts `hd-installer` from `build/` in `packages.chroot` and every package of `DEBS` in the local repository, runs `lb build` and copies the ISO to `/out`. |
 | `config/package-lists/` | The packages of the live system: `hyprdebian.list.chroot` for the installer and its tools, `zfs.list.chroot` for ZFS and `console.list.chroot` for the console, the network and ssh. |
-| `config/hooks/live/0100-zfs-dkms.hook.chroot` | Builds the ZFS module for the kernel of the image. |
+| `config/hooks/live/0100-zfs-dkms.hook.chroot` | Builds the ZFS module for the kernel of the image and removes the private key of the MOK of DKMS, `/var/lib/dkms/mok.key`, after it; the build fails when the key is still there. |
 | `config/hooks/live/0200-enable-services.hook.chroot` | Enables gpm and the ssh server. |
 | `config/includes.chroot/` | Files copied into the live system: `/etc/motd`, `/etc/modules-load.d/zfs.conf`, which loads ZFS at boot, and `/etc/ssh/sshd_config.d/hyprdebian-live.conf`, which allows ssh logins with a password. |
 

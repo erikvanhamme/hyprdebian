@@ -1,9 +1,12 @@
-# Tests for hd-issue, which writes the login banner, on the part that finds the suite: that of the
-# HyprDebian packages, or else the first one of Debian.
+# Tests for hd-issue, which writes the login banner, on the parts that find the suite, that of the
+# HyprDebian packages, or else the first one of Debian, and the fingerprint of the Ed25519 host
+# key, which must be the one of ssh-keygen -l, and the banner with both.
 
 import importlib.machinery
 import importlib.util
 import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -72,6 +75,68 @@ class TestSuite(unittest.TestCase):
 
     def test_no_source(self):
         self.assertEqual(issue.suite(), 'unknown')
+
+
+@unittest.skipUnless(shutil.which('ssh-keygen'), 'needs ssh-keygen')
+class TestFingerprint(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def key(self, key_type='ed25519'):
+        path = os.path.join(self.dir.name, f'ssh_host_{key_type}_key')
+        subprocess.run(['ssh-keygen', '-q', '-t', key_type, '-N', '', '-C', 'root@host', '-f', path],
+                       check=True)
+        return path + '.pub'
+
+    def test_same_as_ssh_keygen(self):
+        for _ in range(5):
+            path = self.key()
+            listed = subprocess.run(['ssh-keygen', '-lf', path], capture_output=True, text=True,
+                                    check=True).stdout.split()
+            value = issue.fingerprint(path)
+            self.assertEqual(value, listed[1])
+            self.assertRegex(value, r'^SHA256:[A-Za-z0-9+/]{43}$')
+            os.remove(path)
+            os.remove(path[:-len('.pub')])
+
+    def test_other_key_type(self):
+        self.assertIsNone(issue.fingerprint(self.key('ecdsa')))
+
+    def test_no_key(self):
+        path = os.path.join(self.dir.name, 'missing.pub')
+        self.assertIsNone(issue.fingerprint(path))
+        for text in ('', 'ssh-ed25519\n', 'ssh-ed25519 not*base64\n',
+                     'ssh-ed25519 AAAAB3NzaC1yc2EAAAADAQAB\n'):
+            with open(path, 'w') as f:
+                f.write(text)
+            self.assertIsNone(issue.fingerprint(path), text)
+
+
+class TestBanner(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        saved = (issue.HOST_KEY, issue.VERSION, issue.SOURCES, issue.DEBIAN_SOURCES)
+        self.addCleanup(self.restore, saved)
+        issue.VERSION = issue.SOURCES = issue.DEBIAN_SOURCES = os.path.join(self.dir.name, 'missing')
+        issue.HOST_KEY = os.path.join(self.dir.name, 'ssh_host_ed25519_key.pub')
+
+    def restore(self, saved):
+        issue.HOST_KEY, issue.VERSION, issue.SOURCES, issue.DEBIAN_SOURCES = saved
+
+    @unittest.skipUnless(shutil.which('ssh-keygen'), 'needs ssh-keygen')
+    def test_host_key_line(self):
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', issue.HOST_KEY[:-len('.pub')]],
+                       check=True)
+        lines = issue.banner().split('\n')
+        self.assertTrue(lines[0].endswith('HyprDebian\\e{reset} unknown · unknown · \\l'))
+        self.assertRegex(lines[1], r'^Host key SHA256:[A-Za-z0-9+/]{43} \(ED25519\)$')
+        self.assertEqual(lines[1].split()[2], issue.fingerprint())
+        self.assertEqual(lines[2:], ['', ''])
+
+    def test_no_host_key(self):
+        self.assertEqual(issue.banner().split('\n')[1], 'Host key unknown (ED25519)')
 
 
 if __name__ == '__main__':
