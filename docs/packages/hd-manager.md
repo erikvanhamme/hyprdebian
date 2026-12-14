@@ -12,7 +12,7 @@ cd packages/hd-manager
 make deb
 ```
 
-This builds `build/hd-manager_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `openssh-client` and `hd-base` 1.124 or later, whose module `hyprdebian.job` signs the jobs, see [hd-base](hd-base.md#jobs), and suggests `hd-dashboard`. Run from this repository, it takes that module from `packages/hd-base/lib`. Install it with:
+This builds `build/hd-manager_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `openssh-client` and `hd-base` 1.139 or later, whose module `hyprdebian.job` signs the jobs, see [hd-base](hd-base.md#jobs), and suggests `hd-dashboard`. Run from this repository, it takes that module from `packages/hd-base/lib`. Install it with:
 ```
 sudo apt install ./build/hd-manager_<version>_all.deb
 ```
@@ -81,15 +81,15 @@ hd-manager schedule upgrade all --at "2026-11-21 02:00" --expires "2026-11-21 06
 ```
 
 #### Sequence numbers
-Every job has a sequence number, one sequence for the estate, which only goes up: an agent never accepts a job whose number is not above that of the last one it accepted. `schedule` takes the next numbers above both the highest the dashboard has seen, from `GET /sequence`, and the highest this manager used, in `~/.local/state/hd-manager/sequence`. It stores the highest number it takes there before it sends the jobs, so a number is never used twice, even when the reply is lost.
+Every job has a sequence number, one sequence for the estate, which only goes up: an agent never accepts a job whose number is not above that of the last one it accepted. A sequence number is the time the job is signed, in microseconds since the Unix epoch, from the clock of the manager; the jobs of one run of `schedule` take consecutive numbers from that time. The agents and the dashboard refuse a job more than 5 minutes ahead of their clock, so the clock of the manager must be synchronised. `schedule` asks the dashboard for no number and keeps no counter; a file `~/.local/state/hd-manager/sequence` of an older version is no longer read and is left where it is.
 
-When another manager took the numbers in the meantime, the dashboard refuses the jobs with 409; `schedule` then takes new numbers and signs again, which asks for the passphrase again, up to 3 times. When `~/.local/state/hd-manager/sequence` is lost, the numbers of the dashboard are enough; when the dashboard lost its jobs, those of the manager.
+When another manager took the numbers in the meantime, the dashboard refuses the jobs with 409; `schedule` then takes new numbers from its clock and signs again, which asks for the passphrase again, up to 3 times. When the highest number the dashboard has seen, which the 409 names, is ahead of the clock of the manager, `schedule` stops with a message that its clock is behind.
 
 ### jobs
 `jobs` lists the jobs of `GET /api/jobs` of the dashboard, of all hosts or of one: their sequence number, host, command and state, `waiting`, `scheduled`, `ok`, `failed`, `expired` or `cancelled`, see [hd-dashboard](hd-dashboard.md#jobs), when they may run and expire, and when they started and ended.
 
 ## Tests
-The tests are in `packages/hd-manager/tests`: the settings, the times of `--at` and `--expires`, picking the hosts, and scheduling against a local test dashboard, `hd-dashboard` of this repository on a free local port: for hosts and for `all`, an upgrade and a reboot, a host with `hd-report`, a sequence number that another manager takes in the meantime, a lost counter and a counter above the dashboard, and listing the jobs. They sign the jobs with test keys that they make in a temporary directory, with a temporary `HOME`, and need nothing beyond Python and `ssh-keygen`:
+The tests are in `packages/hd-manager/tests`: the settings, the times of `--at` and `--expires`, picking the hosts, and scheduling against a local test dashboard, `hd-dashboard` of this repository on a free local port: for hosts and for `all`, an upgrade and a reboot, a host with `hd-report`, sequence numbers from the clock, consecutive within a run, a sequence number that another manager takes in the meantime, a dashboard that has seen a number ahead of the clock, a counter of an older version that is neither read nor written, and listing the jobs. They sign the jobs with test keys that they make in a temporary directory, with a temporary `HOME`, and need nothing beyond Python and `ssh-keygen`:
 ```
 cd packages/hd-manager
 make test
@@ -104,4 +104,3 @@ make test
 | `/usr/share/hd-manager/defaults.json` | The default settings. |
 | `~/.config/hyprdebian/config.json` | The settings, in the key `hd-manager`. |
 | `~/.ssh/hd-manager`, `~/.ssh/hd-manager.pub` | The manager key. |
-| `~/.local/state/hd-manager/sequence` | The highest sequence number this manager used. |

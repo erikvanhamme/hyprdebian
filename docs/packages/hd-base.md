@@ -432,15 +432,17 @@ Services are enabled on their installation as on Debian: a package that comes wi
 | `/usr/share/man/man7/hd-base.7.gz`, `/usr/share/man/man1/hd-up.1.gz`, `/usr/share/man/man1/hd-reboot-check.1.gz`, `/usr/share/man/man1/hd-reboot.1.gz`, `/usr/share/man/man1/hd-poweroff.1.gz`, `/usr/share/man/man1/hd-sync-skel.1.gz`, `/usr/share/man/man8/hd-issue.8.gz`, `/usr/share/man/man8/hd-link-repo.8.gz`, `/usr/share/man/man8/hd-firmware.8.gz`, `/usr/share/man/man8/hd-harden.8.gz`, `/usr/share/man/man8/hd-zfs-passphrase.8.gz`, `/usr/share/man/man8/hd-rollback.8.gz` | The man pages. |
 
 ## Jobs
-`hd-base` installs the Python package `hyprdebian` in `/usr/lib/python3/dist-packages/hyprdebian`, with the code that other hd-* packages share. Its module `hyprdebian.job` holds the format of the jobs of the estate and their signatures, see [ADR 0001](../adr/0001-jobs-signed-by-manager.md); `hd-agent`, `hd-dashboard` and `hd-manager` import it and depend on `hd-base` 1.124 or later, which brings the command `reboot`. A job is one command for one host, to run once, not before `not_before` and not after `expires`:
+`hd-base` installs the Python package `hyprdebian` in `/usr/lib/python3/dist-packages/hyprdebian`, with the code that other hd-* packages share. Its module `hyprdebian.job` holds the format of the jobs of the estate and their signatures, see [ADR 0001](../adr/0001-jobs-signed-by-manager.md); `hd-agent`, `hd-dashboard` and `hd-manager` import it and depend on `hd-base` 1.139 or later, which brings the limit on sequence numbers ahead of the clock. A job is one command for one host, to run once, not before `not_before` and not after `expires`, with a sequence number that is the time the manager signed it, in microseconds since the Unix epoch:
 ```json
 {
-    "job": {"sequence": 412, "host": "beast", "command": "upgrade", "not_before": 1795000000, "expires": 1795086400},
+    "job": {"sequence": 1795000000000000, "host": "beast", "command": "upgrade", "not_before": 1795000000, "expires": 1795086400},
     "signature": "-----BEGIN SSH SIGNATURE-----\n...\n-----END SSH SIGNATURE-----\n"
 }
 ```
 
 - `check` checks the fields: exactly these five, `sequence` a positive integer, `host` a host name, `command` one of the known commands, `upgrade` or `reboot`, and `not_before` and `expires` integers, `expires` after `not_before`.
+- `sequence_at` gives the sequence number of a job signed at a time: that time in microseconds.
+- `too_far_ahead` is true for a sequence number more than `AHEAD_LIMIT`, 5 minutes, ahead of a clock; `hd-agent` and `hd-dashboard` refuse such a job, so no job can push the sequence beyond the near future.
 - `canonical` gives the canonical JSON of a job, which is what is signed: sorted keys, no spaces.
 - `sign` signs a job with `ssh-keygen -Y sign -n hd-job` and a private key, which asks for its passphrase on the terminal.
 - `sign_all` signs a list of jobs in one run of `ssh-keygen`, so the passphrase is asked for once, as `hd-manager` does, see [hd-manager](hd-manager.md).

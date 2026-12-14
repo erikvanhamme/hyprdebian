@@ -179,11 +179,6 @@ of their last report, their jobs and issues as JSON.
 .TP
 .B GET /api/jobs
 All jobs and their states as JSON.
-.TP
-.B GET /sequence
-The highest sequence number the dashboard has seen, as
-.BR {"sequence":\ 412} ;
-0 when it has seen none.
 .PP
 The connection is plain HTTP, meant for the local network.
 .SH REPORTS
@@ -258,13 +253,18 @@ time and when it was stored.
 A manager POSTs a JSON array of signed jobs to
 .IR /jobs .
 The dashboard stores them all, as waiting, or none.
-It refuses them with 400 when one is malformed, 403 when the signature of one
-does not verify against any of
+It refuses them with 400 when one is malformed or its sequence number is more
+than 5 minutes ahead of the clock of the dashboard, 403 when the signature of
+one does not verify against any of
 .BR manager_keys ,
 422 when one is for a host it has no token for, and 409 when the sequence
-number of one is taken: not above the highest it has seen.
-It counts as seen the sequence numbers of the jobs it stores and those in the
-reports, and keeps the highest when the jobs are removed.
+number of one is taken: not above the highest it has seen, which the reply
+names.
+A sequence number is the time the manager signed the job, in microseconds
+since the Unix epoch.
+The dashboard counts as seen only the sequence numbers of the jobs it stores,
+and keeps the highest when the jobs are removed; the sequence numbers in the
+reports only change the states of the jobs it stored.
 .PP
 The reply to a report is a JSON object with
 .BR jobs ,

@@ -20,7 +20,7 @@ cd packages/hd-dashboard
 make deb
 ```
 
-This builds `build/hd-dashboard_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `systemd` and `hd-base` 1.124 or later, whose module `hyprdebian.job` checks the signatures of the jobs, see [hd-base](hd-base.md#jobs); the dashboard needs nothing beyond Python itself. Run from this repository, it takes that module from `packages/hd-base/lib`. On a system with `hd-base` before 1.1, which kept services from being enabled on their installation, enable `hd-dashboard.service` by hand after installing it: `sudo systemctl enable --now hd-dashboard.service`. Install it with:
+This builds `build/hd-dashboard_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `systemd`, `systemd-timesyncd` or another `time-daemon`, as the sequence numbers of the jobs are times, and `hd-base` 1.139 or later, whose module `hyprdebian.job` checks the signatures of the jobs, see [hd-base](hd-base.md#jobs); the dashboard needs nothing beyond Python itself. Run from this repository, it takes that module from `packages/hd-base/lib`. On a system with `hd-base` before 1.1, which kept services from being enabled on their installation, enable `hd-dashboard.service` by hand after installing it: `sudo systemctl enable --now hd-dashboard.service`. Install it with:
 ```
 sudo apt install ./build/hd-dashboard_<version>_all.deb
 ```
@@ -87,7 +87,6 @@ Its state of `ufw` is `off`, a warning on the dashboard, as long as a rule such 
 | `GET /host/<name>` | One system, with the charts of its history, its jobs and its last report. |
 | `GET /api/hosts` | The systems, their reports, the `format` of their last report, their jobs and issues as JSON. |
 | `GET /api/jobs` | All jobs and their states as JSON, for `hd-manager jobs`. |
-| `GET /sequence` | The highest sequence number the dashboard has seen, as `{"sequence": 412}`; 0 when it has seen none. |
 
 The connection is plain HTTP, meant for the local network.
 
@@ -155,16 +154,16 @@ A manager POSTs a JSON array of one or more signed jobs to `/jobs`. The dashboar
 
 | Status | When |
 | --- | --- |
-| 400 | The body is not a JSON array of signed jobs, or a job is malformed. |
+| 400 | The body is not a JSON array of signed jobs, a job is malformed, or the sequence number of a job is more than 5 minutes ahead of the clock of the dashboard. |
 | 403 | The signature of a job does not verify against any of `manager_keys`, also when there are none. |
 | 422 | A job is for a host the dashboard has no token for. |
-| 409 | The sequence number of a job is taken: not above the highest the dashboard has seen. The manager takes new numbers and signs again. |
+| 409 | The sequence number of a job is taken: not above the highest the dashboard has seen, which the reply names. The manager takes new numbers from its clock and signs again. |
 
-The sequence is one for the estate, shared by all managers. The dashboard counts as seen the sequence numbers of the jobs it stores and those in the reports, and remembers the highest even when the jobs are removed; so a reinstalled dashboard learns it from the agents. `GET /sequence` gives it.
+The sequence is one for the estate, shared by all managers: a sequence number is the time the manager signed the job, in microseconds since the Unix epoch. The dashboard counts as seen only the sequence numbers of the jobs it stores, and remembers the highest even when the jobs are removed. The sequence numbers in the reports change only the states of the jobs it stored, so no report can raise the sequence. As no job more than 5 minutes ahead of the clock is stored, the highest seen stays near the present.
 
 The reply to a report is JSON:
 ```json
-{"jobs": [{"job": {"sequence": 412, "host": "beast", ...}, "signature": "..."}], "open": [412]}
+{"jobs": [{"job": {"sequence": 1795000000000000, "host": "beast", ...}, "signature": "..."}], "open": [1795000000000000]}
 ```
 
 `jobs` has the waiting jobs of the system, in order of sequence, as they were signed; the dashboard hands a job out with every reply until a report shows it as scheduled or ended. `open` has the sequence numbers of the jobs of the system that have not ended, those waiting and those scheduled; the agent reports the end of each of them, so no end is lost.
@@ -201,7 +200,7 @@ It exits with 0 on success, 1 on an error and 2 on wrong arguments.
 Removing the package stops the service and keeps the settings and the database, so a new installation takes them over. Purging it also removes the key `hd-dashboard` of `/etc/hyprdebian/config.json` and the database. Firewall rules for the dashboard stay; remove them by hand.
 
 ## Tests
-The tests are in `packages/hd-dashboard/tests`: accepting and refusing reports and tokens, the history, judging the systems, accepting and refusing jobs, handing them out until they are scheduled, their expiry, judging and removal, escaping report values in the pages, the settings, the server on a free local port, and `hd-dashboard forget`. They sign the jobs with test keys that they make in a temporary directory, and need nothing beyond Python and `ssh-keygen`:
+The tests are in `packages/hd-dashboard/tests`: accepting and refusing reports and tokens, the history, judging the systems, accepting and refusing jobs, also those more than 5 minutes ahead of the clock, a highest sequence number that no report raises, handing them out until they are scheduled, their expiry, judging and removal, escaping report values in the pages, the settings, the server on a free local port, and `hd-dashboard forget`. They sign the jobs with test keys that they make in a temporary directory, and need nothing beyond Python and `ssh-keygen`:
 ```
 cd packages/hd-dashboard
 make test

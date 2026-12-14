@@ -121,8 +121,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     stored INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS jobs_host ON jobs (host);
--- The highest sequence number seen, in the jobs stored and in the reports. It stays when jobs are
--- removed, so it only goes up.
+-- The highest sequence number seen, in the jobs stored. It stays when jobs are removed, so it only
+-- goes up.
 CREATE TABLE IF NOT EXISTS sequence (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     highest INTEGER NOT NULL
@@ -287,7 +287,7 @@ def record_sequence(db, sequence):
 
 
 def highest_sequence(db):
-    """The highest sequence number seen, in the jobs and in the reports, or 0."""
+    """The highest sequence number of the jobs stored, also of those removed since, or 0."""
     return db.execute("SELECT max(coalesce((SELECT highest FROM sequence), 0), "
                       "coalesce((SELECT max(sequence) FROM jobs), 0))").fetchone()[0]
 
@@ -295,8 +295,8 @@ def highest_sequence(db):
 def update_jobs(db, host, reported, now):
     """Takes the states of the jobs of a host from its report. A job of another host, an unknown
     one and one that has ended ok, failed or cancelled already are left alone; an ended job
-    without an end time ends now. Every sequence number in the report counts as seen, so a new
-    dashboard learns the highest from the agents."""
+    without an end time ends now. A report only changes the states of jobs the dashboard stored:
+    its sequence numbers do not count as seen."""
     for entry in reported:
         row = db.execute("SELECT state FROM jobs WHERE sequence = ? AND host = ?", (entry["sequence"], host)).fetchone()
         if row is None or row["state"] in FINAL_STATES:
@@ -310,9 +310,6 @@ def update_jobs(db, host, reported, now):
                 ended = now
             db.execute("UPDATE jobs SET state = ?, started = ?, ended = ? WHERE sequence = ?",
                        (entry["state"], entry.get("started"), ended, entry["sequence"]))
-
-    if reported:
-        record_sequence(db, max(entry["sequence"] for entry in reported))
 
 
 def tidy_jobs(db, now, history_days):
@@ -385,9 +382,10 @@ def accept_report(db, body, authorization, address, now, history_days):
 def accept_jobs(db, body, manager_keys, now):
     """Checks the signed jobs a manager sends, a JSON array, and stores them as waiting: all of
     them or none. Returns their sequence numbers. Raises Refused with 400 when they are
-    malformed, 403 when the signature of one does not verify against manager_keys, 422 when one
-    is for a host the dashboard has no token for, and 409 when the sequence number of one is
-    taken: not above the highest seen."""
+    malformed or the sequence number of one is more than job.AHEAD_LIMIT ahead of now, 403 when
+    the signature of one does not verify against manager_keys, 422 when one is for a host the
+    dashboard has no token for, and 409 when the sequence number of one is taken: not above the
+    highest seen."""
     try:
         signed_jobs = json.loads(body)
     except (ValueError, UnicodeDecodeError):
@@ -408,6 +406,9 @@ def accept_jobs(db, body, manager_keys, now):
     for value, _ in jobs:
         if max(value["sequence"], value["expires"], -value["not_before"]) > MAX_INTEGER:
             raise Refused(400, f"job {value['sequence']} has a number too large to store")
+        if job.too_far_ahead(value["sequence"], now):
+            raise Refused(400, f"the sequence number {value['sequence']} is more than "
+                               f"{job.AHEAD_LIMIT // 60} minutes ahead of the clock of the dashboard")
 
     jobs.sort(key=lambda pair: pair[0]["sequence"])
     with db:
@@ -976,9 +977,6 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/jobs":
                 return self.respond(200, "application/json", json.dumps(load_jobs(db), indent=2))
-
-            if path == "/sequence":
-                return self.respond(200, "application/json", json.dumps({"sequence": highest_sequence(db)}))
 
             if path.startswith("/host/"):
                 name = urllib.parse.unquote(path[6:])

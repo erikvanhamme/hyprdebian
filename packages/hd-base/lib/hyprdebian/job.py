@@ -8,10 +8,11 @@ The package hd-base installs this as /usr/lib/python3/dist-packages/hyprdebian/j
     from hyprdebian import job
 
 A job is one command for one host, to run once, not before not_before and not after expires
-(Unix timestamps), with a sequence number that only goes up across the estate:
+(Unix timestamps), with a sequence number that only goes up across the estate: the time the
+manager signed it, in microseconds since the Unix epoch.
 
     {
-        "job": {"sequence": 412, "host": "beast", "command": "upgrade",
+        "job": {"sequence": 1795000000000000, "host": "beast", "command": "upgrade",
                 "not_before": 1795000000, "expires": 1795086400},
         "signature": "-----BEGIN SSH SIGNATURE-----\\n...\\n-----END SSH SIGNATURE-----\\n"
     }
@@ -36,6 +37,10 @@ PRINCIPAL = "hd-manager"
 COMMANDS = ["upgrade", "reboot"]
 FIELDS = ["sequence", "host", "command", "not_before", "expires"]
 HOST_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,62}$")
+# How far, in seconds, the sequence number of a job may be ahead of the clock of an agent or the
+# dashboard; they refuse a job further ahead, so no job can push the sequence beyond the near
+# future.
+AHEAD_LIMIT = 300
 # An Ed25519 public key as in a .pub file, also one on a security key: its type, the key in
 # base64 and an optional comment, on one line, so it cannot add options or lines to the
 # allowed-signers file.
@@ -56,6 +61,18 @@ class SignatureError(JobError):
 def is_integer(value):
     # A bool is an int in Python, but true and false are no numbers in JSON.
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def sequence_at(timestamp):
+    """The sequence number of a job signed at a time, a Unix timestamp: that time in
+    microseconds."""
+    return int(timestamp * 1_000_000)
+
+
+def too_far_ahead(sequence, now):
+    """True when a sequence number is more than AHEAD_LIMIT seconds ahead of now, a Unix
+    timestamp of the clock that checks it."""
+    return sequence > sequence_at(now + AHEAD_LIMIT)
 
 
 def check(job):

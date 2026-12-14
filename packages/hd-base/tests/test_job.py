@@ -77,6 +77,20 @@ class TestCheck(unittest.TestCase):
                 job.check(self.changed(**times))
 
 
+class TestSequence(unittest.TestCase):
+
+    def test_a_sequence_number_is_the_time_in_microseconds(self):
+        self.assertEqual(job.sequence_at(1795000000), 1795000000000000)
+        self.assertEqual(job.sequence_at(1795000000.25), 1795000000250000)
+
+    def test_up_to_5_minutes_ahead_of_the_clock(self):
+        now = 1795000000
+        self.assertFalse(job.too_far_ahead(job.sequence_at(now + 60), now))
+        self.assertFalse(job.too_far_ahead(job.sequence_at(now + 300), now))
+        self.assertTrue(job.too_far_ahead(job.sequence_at(now + 300) + 1, now))
+        self.assertTrue(job.too_far_ahead(2 ** 63 - 1, now))
+
+
 class TestCanonical(unittest.TestCase):
 
     def test_sorted_without_spaces(self):

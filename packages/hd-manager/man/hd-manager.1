@@ -63,11 +63,16 @@ is refused.
 An agent older than hd-agent 0.16 ignores a reboot job, which then expires.
 .RS
 .PP
-The sequence numbers are the next above both the highest the dashboard has
-seen and the highest this manager used, in
-.IR ~/.local/state/hd-manager/sequence .
+The sequence numbers are the time of signing, in microseconds since the Unix
+epoch, from the clock of this system, consecutive for the jobs of one run.
+The agents and the dashboard refuse a job more than 5 minutes ahead of their
+clock, so the clock must be synchronised.
 When the dashboard refuses them because another manager took them, the jobs
-get new numbers and are signed again, up to 3 times.
+get new numbers from the clock and are signed again, up to 3 times.
+When the highest number the dashboard has seen is ahead of the clock of this
+system,
+.B schedule
+stops with a message that its clock is behind.
 .RE
 .TP
 .BI "jobs " \fR[\fIhost\fR]
@@ -132,9 +137,6 @@ The default settings.
 .TQ
 .I ~/.ssh/hd-manager.pub
 The manager key.
-.TP
-.I ~/.local/state/hd-manager/sequence
-The highest sequence number this manager used.
 .SH SEE ALSO
 .BR hd-dashboard (7),
 .BR hd-agent (8),

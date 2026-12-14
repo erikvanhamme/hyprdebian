@@ -9,7 +9,10 @@ the key hd-agent of /etc/hyprdebian/config.json, with the token of this system f
 
 The reply has the jobs for this system. A job is accepted when it is signed by one of the
 manager_keys of the settings, is for this host and has a sequence number above that of the last
-job accepted; it is stored in /var/lib/hd-agent/jobs, and a transient timer of systemd-run runs it
+job accepted, and not more than 5 minutes ahead of the clock. A sequence number is the time the
+job was signed; without a last one, the agent takes the time of its first run with a synchronised
+clock, so it never accepts a job signed before it was installed. A job is stored in
+/var/lib/hd-agent/jobs, and a transient timer of systemd-run runs it
 at its time. Every run makes the timers of the stored jobs again, as a reboot loses them. The jobs
 run one at a time, those that are due in the order of their sequence numbers. A reboot job
 also waits for the work lock, see hyprdebian.work, and ends in the first run after the boot.
@@ -96,6 +99,8 @@ SIZE_UNITS = "BKMGTPE"
 
 # apt commands that upgrade the system, as they show up on the Commandline of the apt history.
 UPGRADE_COMMAND = re.compile(r"\b(upgrade|full-upgrade|dist-upgrade)\b")
+# Shows whether the system clock is synchronised, by systemd-timesyncd or another time daemon.
+NTP_SYNCHRONIZED = ("timedatectl", "show", "--property=NTPSynchronized", "--value")
 
 
 def run(*args, check=True):
@@ -655,10 +660,11 @@ class Store:
                 os.remove(os.path.join(self.jobs_dir, name))
 
     def highest(self):
-        """The highest sequence number accepted, or 0."""
+        """The highest sequence number accepted, or None when there is none, on a first
+        installation or after a purge."""
         value = read_json(os.path.join(self.directory, "sequence"))
 
-        return value if job.is_integer(value) else 0
+        return value if job.is_integer(value) else None
 
     def set_highest(self, sequence):
         path = os.path.join(self.directory, "sequence")
@@ -779,9 +785,32 @@ def reported_jobs(jobs):
     return reported
 
 
+def clock_synchronised():
+    """True when the system clock is synchronised, as systemd-timedated tells."""
+    return (run(*NTP_SYNCHRONIZED) or "").strip() == "yes"
+
+
+def start_sequence(store, now):
+    """Without a highest accepted sequence number, on a first installation or after a purge,
+    takes now as that number once the clock is synchronised, so no job signed before is
+    accepted. Returns False when there is none, as the clock is not synchronised yet."""
+    if store.highest() is not None:
+        return True
+
+    if not clock_synchronised():
+        print("Accepting no jobs: the clock is not synchronised yet, and the agent has no sequence number "
+              "of a last job.", file=sys.stderr)
+        return False
+
+    store.set_highest(job.sequence_at(now))
+    print(f"Accepting jobs signed after {show_time(now)}, the first time with a synchronised clock.")
+    return True
+
+
 def accept(store, units, signed, manager_keys, host, now):
-    """Accepts a job of the reply when it is signed by one of the manager_keys, is for this host
-    and has a sequence number above that of the last job accepted, and stores it as scheduled. It
+    """Accepts a job of the reply when it is signed by one of the manager_keys, is for this host,
+    has a sequence number above that of the last job accepted and is not more than
+    job.AHEAD_LIMIT ahead of now, and stores it as scheduled. It
     cancels a scheduled job with the same command; a running one is left alone. Any other job is
     ignored, with a line in the log unless it was accepted before."""
     try:
@@ -797,6 +826,11 @@ def accept(store, units, signed, manager_keys, host, now):
 
     if value["host"] != host:
         print(f"Ignoring job {sequence}: it is for {value['host']}, not for {host}.", file=sys.stderr)
+        return
+
+    if job.too_far_ahead(sequence, now):
+        print(f"Ignoring job {sequence}: its sequence number is more than {job.AHEAD_LIMIT // 60} minutes ahead "
+              "of the clock.", file=sys.stderr)
         return
 
     highest = store.highest()
@@ -820,8 +854,9 @@ def accept(store, units, signed, manager_keys, host, now):
 def take_reply(store, units, reply, manager_keys, host, now):
     """Takes the reply of the dashboard to a report, with the lock of the store: forgets the ended
     jobs that are not in open, as the dashboard has their end, then accepts the jobs in jobs and
-    schedules them. Without manager_keys no job is accepted. Returns False when the reply or
-    manager_keys is malformed."""
+    schedules them. Without manager_keys, or without a highest accepted sequence number while the
+    clock is not synchronised, no job is accepted. Returns False when the reply or manager_keys is
+    malformed."""
     if not isinstance(reply, dict) or not isinstance(reply.get("jobs"), list) or not isinstance(reply.get("open"), list):
         print("Error: The reply of the dashboard has no list of jobs and of open jobs.", file=sys.stderr)
         return False
@@ -829,6 +864,11 @@ def take_reply(store, units, reply, manager_keys, host, now):
     for sequence, entry in store.jobs().items():
         if entry["state"] in ENDED_STATES and sequence not in reply["open"]:
             store.remove(sequence)
+
+    # Before any job is accepted, also when this reply has none, so the start is the time of the
+    # installation.
+    if not start_sequence(store, now):
+        return True
 
     if not reply["jobs"]:
         return True

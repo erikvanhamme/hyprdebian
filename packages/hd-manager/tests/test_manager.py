@@ -1,8 +1,9 @@
 # Tests for hd-manager, the manager of the jobs of the package hd-manager: the settings, the times
 # of --at and --expires, picking the hosts, and scheduling jobs against a local test dashboard, the
-# hd-dashboard of this repository on a free local port: for hosts and for all, a sequence number
-# that another manager takes, and a lost counter. The jobs are signed with test keys made in a
-# temporary directory, and HOME is a temporary directory too.
+# hd-dashboard of this repository on a free local port: for hosts and for all, sequence numbers
+# from the clock, a sequence number that another manager takes, and a dashboard that has seen a
+# number ahead of the clock. The jobs are signed with test keys made in a temporary directory, and
+# HOME is a temporary directory too.
 
 import contextlib
 import datetime
@@ -56,6 +57,8 @@ def make_key(name):
 MANAGER, MANAGER_KEY = make_key("manager")
 # The signing itself, for the jobs of the other manager, when a test replaces job.sign_all.
 SIGN_ALL = job.sign_all
+# The clock of the sequence numbers, which the tests of scheduling replace.
+CLOCK = manager.clock
 OTHER, OTHER_KEY = make_key("other")
 
 DASHBOARD_DEFAULTS = {"listen": "127.0.0.1", "port": 80, "stale_minutes": 45, "offline_days": 14,
@@ -71,7 +74,7 @@ def report(host, format=2):
 
 
 class Home(unittest.TestCase):
-    """A temporary HOME, for the settings and the counter of the sequence numbers."""
+    """A temporary HOME, for the settings."""
 
     def setUp(self):
         self.home = tempfile.TemporaryDirectory()
@@ -166,6 +169,11 @@ class TestScheduling(Home):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.settings = {"url": f"http://127.0.0.1:{server.server_port}/", "key": MANAGER}
+        # The clock of the manager, in microseconds, stands still unless a test moves it.
+        self.now = job.sequence_at(int(time.time()))
+        patcher = unittest.mock.patch.object(manager, "clock", lambda: self.now)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def stored(self):
         """The jobs on the dashboard, as (sequence, host, state)."""
@@ -188,13 +196,28 @@ class TestScheduling(Home):
 
     def test_scheduling_for_hosts(self):
         before = int(time.time())
+        now = self.now
         jobs = manager.schedule(self.settings, "upgrade", ["web", "box"])
 
-        self.assertEqual([(value["sequence"], value["host"]) for value in jobs], [(1, "web"), (2, "box")])
-        self.assertEqual(self.stored(), [(1, "web", "waiting"), (2, "box", "waiting")])
+        self.assertEqual([(value["sequence"], value["host"]) for value in jobs], [(now, "web"), (now + 1, "box")])
+        self.assertEqual(self.stored(), [(now, "web", "waiting"), (now + 1, "box", "waiting")])
         self.assertGreaterEqual(jobs[0]["not_before"], before)
         self.assertEqual(jobs[0]["expires"], jobs[0]["not_before"] + 86400)
-        self.assertEqual(manager.read_sequence(), 2)
+
+    def test_the_numbers_are_the_time_of_signing_in_microseconds(self):
+        times = []
+
+        def sign(jobs, key):
+            times.append(time.time_ns() // 1000)
+            return SIGN_ALL(jobs, key)
+
+        before = time.time_ns() // 1000
+        with unittest.mock.patch.object(manager, "clock", CLOCK), unittest.mock.patch.object(job, "sign_all", sign):
+            jobs = manager.schedule(self.settings, "upgrade", ["web", "box"])
+
+        self.assertGreaterEqual(jobs[0]["sequence"], before)
+        self.assertLessEqual(jobs[0]["sequence"], times[0])
+        self.assertEqual(jobs[1]["sequence"], jobs[0]["sequence"] + 1)
 
     def test_scheduling_at_a_time(self):
         now = int(time.time())
@@ -213,19 +236,22 @@ class TestScheduling(Home):
     def test_scheduling_for_all_leaves_out_hd_report(self):
         jobs = manager.schedule(self.settings, "upgrade", ["all"])
 
-        self.assertEqual(self.stored(), [(1, "box", "waiting"), (2, "web", "waiting")])
+        self.assertEqual(self.stored(), [(self.now, "box", "waiting"), (self.now + 1, "web", "waiting")])
         self.assertEqual([value["host"] for value in jobs], ["box", "web"])
 
     def test_scheduling_a_reboot(self):
+        first = self.now
         for targets, hosts in ((["web"], ["web"]), (["all"], ["box", "web"])):
             with self.subTest(targets=targets):
+                self.now += 1000000
                 jobs = manager.schedule(self.settings, "reboot", targets)
 
                 self.assertEqual([(value["host"], value["command"]) for value in jobs],
                                  [(host, "reboot") for host in hosts])
                 self.assertEqual(jobs[0]["expires"], jobs[0]["not_before"] + 86400)
 
-        self.assertEqual(self.stored(), [(1, "web", "waiting"), (2, "box", "waiting"), (3, "web", "waiting")])
+        self.assertEqual(self.stored(), [(first + 1000000, "web", "waiting"), (first + 2000000, "box", "waiting"),
+                                         (first + 2000001, "web", "waiting")])
 
     def test_host_with_hd_report_is_refused(self):
         with self.assertRaisesRegex(manager.Failure, "old still runs hd-report"):
@@ -235,42 +261,60 @@ class TestScheduling(Home):
 
     def test_taken_sequence_number_is_signed_again(self):
         calls = []
+        now = self.now
 
         def sign_and_collide(jobs, key):
-            # Another manager stores a job with the first number between /sequence and /jobs.
+            # Another manager stores a job with the first number while this one signs; then the
+            # clock moves on by a millisecond.
             calls.append([value["sequence"] for value in jobs])
             if len(calls) == 1:
                 self.store_other(jobs[0]["sequence"])
+                self.now += 1000
             return SIGN_ALL(jobs, key)
 
         with unittest.mock.patch.object(job, "sign_all", sign_and_collide), \
                 contextlib.redirect_stderr(io.StringIO()) as stderr:
             jobs = manager.schedule(self.settings, "upgrade", ["box", "web"])
 
-        self.assertEqual(calls, [[1, 2], [3, 4]])
-        self.assertEqual([value["sequence"] for value in jobs], [3, 4])
-        self.assertEqual(self.stored(), [(1, "box", "waiting"), (3, "box", "waiting"), (4, "web", "waiting")])
+        self.assertEqual(calls, [[now, now + 1], [now + 1000, now + 1001]])
+        self.assertEqual([value["sequence"] for value in jobs], [now + 1000, now + 1001])
+        self.assertEqual(self.stored(), [(now, "box", "waiting"), (now + 1000, "box", "waiting"),
+                                         (now + 1001, "web", "waiting")])
         self.assertIn("Signing again with new numbers", stderr.getvalue())
-        self.assertEqual(manager.read_sequence(), 4)
 
-    def test_lost_counter_takes_the_sequence_of_the_dashboard(self):
+    def test_a_number_ahead_of_the_clock_stops(self):
+        # Another manager, whose clock is a minute ahead of this one, stored a job.
+        self.store_other(self.now + 60000000)
+        calls = []
+
+        def sign(jobs, key):
+            calls.append(jobs)
+            return SIGN_ALL(jobs, key)
+
+        with unittest.mock.patch.object(job, "sign_all", sign), \
+                self.assertRaisesRegex(manager.Failure, f"has seen sequence number {self.now + 60000000}, which is "
+                                       "ahead of the clock of this system: its clock is behind"):
+            manager.schedule(self.settings, "upgrade", ["box"])
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.stored(), [(self.now + 60000000, "box", "waiting")])
+
+    def test_the_counter_of_before_is_neither_read_nor_written(self):
+        counter = os.path.join(self.home.name, ".local", "state", "hd-manager", "sequence")
+        os.makedirs(os.path.dirname(counter))
+        with open(counter, "w") as f:
+            f.write("not a number\n")
+
+        jobs = manager.schedule(self.settings, "upgrade", ["box"])
+
+        self.assertEqual(jobs[0]["sequence"], self.now)
+        with open(counter) as f:
+            self.assertEqual(f.read(), "not a number\n")
+
+    def test_without_a_counter_none_is_written(self):
         manager.schedule(self.settings, "upgrade", ["box"])
-        self.store_other(2)
-        os.remove(manager.sequence_file())
 
-        jobs = manager.schedule(self.settings, "upgrade", ["box"])
-
-        self.assertEqual(jobs[0]["sequence"], 3)
-        self.assertEqual(manager.read_sequence(), 3)
-
-    def test_counter_above_the_dashboard_is_used(self):
-        # As after the dashboard lost its jobs: this manager used up to 7.
-        manager.write_sequence(7)
-
-        jobs = manager.schedule(self.settings, "upgrade", ["box"])
-
-        self.assertEqual(jobs[0]["sequence"], 8)
-        self.assertEqual(self.stored(), [(8, "box", "waiting")])
+        self.assertFalse(os.path.exists(os.path.join(self.home.name, ".local")))
 
     def test_dashboard_refusal_stops(self):
         # A dashboard without the key of this manager.
@@ -287,7 +331,7 @@ class TestScheduling(Home):
         lines = out.getvalue().splitlines()
         self.assertEqual(len(lines), 2)
         self.assertTrue(lines[0].split()[:4] == ["SEQUENCE", "HOST", "COMMAND", "STATE"])
-        self.assertEqual(lines[1].split()[:4], ["2", "web", "upgrade", "waiting"])
+        self.assertEqual(lines[1].split()[:4], [str(self.now + 1), "web", "upgrade", "waiting"])
 
         with contextlib.redirect_stdout(io.StringIO()) as out:
             manager.list_jobs(self.settings, "old")
@@ -303,7 +347,7 @@ class TestScheduling(Home):
 
         status, out, _ = run_main("schedule", "upgrade", "box")
         self.assertEqual(status, 0)
-        self.assertTrue(out.startswith("Stored job 1: upgrade on box, from "))
+        self.assertTrue(out.startswith(f"Stored job {self.now}: upgrade on box, from "))
 
         status, _, err = run_main("schedule", "upgrade", "old")
         self.assertEqual((status, err), (1, "Error: old still runs hd-report, which runs no jobs.\n"))

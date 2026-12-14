@@ -41,6 +41,8 @@ DEFAULTS_FILE = "/usr/share/hd-manager/defaults.json"
 EXPIRY = 24 * 3600
 # How often the jobs are signed again with new sequence numbers when another manager took them.
 TRIES = 3
+# The highest sequence number the dashboard has seen, in its reply 409.
+HIGHEST_SEEN = re.compile(r"the highest seen is (\d+)")
 # The format of the reports of hd-agent, which runs jobs. Systems that still run hd-report send
 # format 1 and are left out.
 AGENT_FORMAT = 2
@@ -53,12 +55,6 @@ class Failure(Exception):
 
 def config_file():
     return os.path.expanduser("~/.config/hyprdebian/config.json")
-
-
-def sequence_file():
-    """The highest sequence number this manager used, so it never uses one twice, even when the
-    dashboard lost its jobs."""
-    return os.path.expanduser("~/.local/state/hd-manager/sequence")
 
 
 def defaults_file():
@@ -135,41 +131,17 @@ def request_json(url, path):
         raise Failure(f"The dashboard at {url} sent no JSON for {path}.")
 
 
-def dashboard_sequence(url):
-    """The highest sequence number the dashboard has seen."""
-    value = request_json(url, "/sequence")
-    if not isinstance(value, dict) or not job.is_integer(value.get("sequence")):
-        raise Failure(f"The dashboard at {url} sent no sequence number.")
-    return value["sequence"]
-
-
 # --- The sequence numbers -----------------------------------------------------------------------
 
-def read_sequence():
-    """The highest sequence number this manager used, 0 when it has none."""
-    try:
-        with open(sequence_file(), encoding="utf-8") as f:
-            text = f.read().strip()
-    except FileNotFoundError:
-        return 0
-    except OSError as error:
-        raise Failure(f"Cannot read {sequence_file()}: {error}")
-
-    if not text.isdigit():
-        raise Failure(f"{sequence_file()} holds no sequence number.")
-    return int(text)
+def clock():
+    """The sequence number of a job signed now: the time in microseconds since the Unix epoch."""
+    return time.time_ns() // 1000
 
 
-# Writes a temporary file next to it and moves it into place, so it is never seen half written.
-def write_sequence(sequence):
-    path = sequence_file()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(f"{sequence}\n")
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+def highest_seen(message):
+    """The highest sequence number the dashboard has seen, as its reply 409 names it, or None."""
+    match = HIGHEST_SEEN.search(message)
+    return int(match.group(1)) if match else None
 
 
 # --- Scheduling ---------------------------------------------------------------------------------
@@ -228,8 +200,10 @@ def pick_hosts(hosts, targets):
 
 def schedule(settings, command, targets, at=None, expires=None, now=None):
     """Makes a job with the command for each target, signs them all with one passphrase prompt
-    and sends them to the dashboard. Takes new sequence numbers and signs again when another
-    manager took them. Returns the jobs."""
+    and sends them to the dashboard. The sequence numbers are the time of signing in
+    microseconds, consecutive for the jobs of one run. Takes new numbers from the clock and signs
+    again when another manager took them, and stops when the dashboard has seen a number ahead of
+    the clock. Returns the jobs."""
     url = settings["url"]
     now = int(time.time()) if now is None else now
 
@@ -250,23 +224,27 @@ def schedule(settings, command, targets, at=None, expires=None, now=None):
         raise Failure(f"The dashboard at {url} sent no list of hosts.")
     picked = pick_hosts(hosts, targets)
 
+    last = 0
     for _ in range(TRIES):
-        # The sequence is one for the estate: above the highest the dashboard has seen, and above
-        # the highest this manager used, in case the dashboard lost its jobs.
-        first = max(dashboard_sequence(url), read_sequence()) + 1
+        # The sequence is one for the estate: the time of signing in microseconds, which every
+        # manager takes from its own clock, consecutive for the jobs of one run.
+        first = max(clock(), last + 1)
         jobs = [{"sequence": first + number, "host": host, "command": command, "not_before": not_before,
                  "expires": until} for number, host in enumerate(picked)]
+        last = jobs[-1]["sequence"]
         try:
             signed = job.sign_all(jobs, settings["key"])
         except job.JobError as error:
             raise Failure(str(error))
 
-        # Stored before sending, so a number is never used twice, even when the reply is lost.
-        write_sequence(jobs[-1]["sequence"])
         try:
             request(url, "/jobs", json.dumps(signed).encode())
             return jobs
         except Taken as error:
+            highest = highest_seen(str(error))
+            if highest is not None and highest >= clock():
+                raise Failure(f"The dashboard has seen sequence number {highest}, which is ahead of the clock "
+                              "of this system: its clock is behind. No jobs were stored.")
             print(f"The dashboard refused the sequence numbers: {error}. Signing again with new numbers.",
                   file=sys.stderr)
 
@@ -304,10 +282,10 @@ def print_jobs(jobs):
         print("No jobs.")
         return
 
-    print(f"{'SEQUENCE':>8}  {'HOST':<20} {'COMMAND':<8} {'STATE':<9}  {'NOT BEFORE':<16}  {'EXPIRES':<16}  "
+    print(f"{'SEQUENCE':>16}  {'HOST':<20} {'COMMAND':<8} {'STATE':<9}  {'NOT BEFORE':<16}  {'EXPIRES':<16}  "
           f"{'STARTED':<16}  ENDED")
     for value in jobs:
-        print(f"{value['sequence']:>8}  {value['host']:<20} {value['command']:<8} {value['state']:<9}  "
+        print(f"{value['sequence']:>16}  {value['host']:<20} {value['command']:<8} {value['state']:<9}  "
               f"{show_time(value['not_before']):<16}  {show_time(value['expires']):<16}  "
               f"{show_time(value.get('started')):<16}  {show_time(value.get('ended'))}")
 

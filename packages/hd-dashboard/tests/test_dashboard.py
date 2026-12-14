@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 import urllib.error
@@ -352,16 +353,32 @@ class TestJobs(unittest.TestCase):
         self.assertEqual(self.refusal(signed(6), signed(7, key=OTHER)), 403)
         self.assertEqual(states(self.db), {5: "waiting"})
 
-    def test_the_highest_sequence_number_comes_from_the_jobs_and_the_reports(self):
+    def test_the_highest_sequence_number_comes_from_the_jobs_alone(self):
         self.assertEqual(dash.highest_sequence(self.db), 0)
         send_jobs(self.db, signed(3))
         self.assertEqual(dash.highest_sequence(self.db), 3)
 
-        # A job this dashboard never stored, as after a reinstallation.
-        post(self.db, agent_report(jobs=[{"sequence": 9, "state": "scheduled"}]))
-        self.assertEqual(dash.highest_sequence(self.db), 9)
-        self.assertEqual(self.refusal(signed(8)), 409)
-        self.assertEqual(send_jobs(self.db, signed(10)), [10])
+        # Jobs this dashboard never stored, up to the largest number there is.
+        for sequence in (9, 2 ** 63 - 1):
+            with self.subTest(sequence=sequence):
+                post(self.db, agent_report(jobs=[{"sequence": sequence, "state": "scheduled"}]))
+                self.assertEqual(dash.highest_sequence(self.db), 3)
+        self.assertEqual(send_jobs(self.db, signed(4)), [4])
+        self.assertEqual(states(self.db), {3: "waiting", 4: "waiting"})
+
+    def test_a_job_more_than_5_minutes_ahead_of_the_clock_is_refused(self):
+        ahead = job.sequence_at(NOW + 600)
+        with self.assertRaises(dash.Refused) as refused:
+            send_jobs(self.db, signed(ahead))
+        self.assertEqual(refused.exception.status, 400)
+        self.assertIn("more than 5 minutes ahead of the clock of the dashboard", str(refused.exception))
+        self.assertEqual(states(self.db), {})
+        self.assertEqual(dash.highest_sequence(self.db), 0)
+
+    def test_a_job_a_minute_ahead_of_the_clock_is_stored(self):
+        ahead = job.sequence_at(NOW + 60)
+        self.assertEqual(send_jobs(self.db, signed(ahead)), [ahead])
+        self.assertEqual(dash.highest_sequence(self.db), ahead)
 
     def test_the_sequence_stays_when_jobs_are_removed(self):
         send_jobs(self.db, signed(3))
@@ -668,7 +685,8 @@ class TestServer(unittest.TestCase):
         self.assertEqual(self.request("/jobs", json.dumps([signed(2, key=OTHER)]).encode())[0], 403)
         self.assertEqual(self.request("/jobs", b"[")[0], 400)
         self.assertEqual(self.request("/jobs", json.dumps([signed(2, host="nope")]).encode())[0], 422)
-        self.assertEqual(json.loads(self.request("/sequence")[1]), {"sequence": 1})
+        self.assertEqual(self.request("/jobs", json.dumps([signed(job.sequence_at(int(time.time()) + 600))]).encode())[0], 400)
+        self.assertEqual(self.request("/sequence")[0], 404)
 
         status, body = self.request("/report", json.dumps(agent_report()).encode(), authorization)
         self.assertEqual(json.loads(body), {"jobs": [first], "open": [1]})

@@ -165,10 +165,23 @@ signed by a manager.
 .B hd-agent
 accepts a job of the reply when its signature verifies against one of
 .BR manager_keys ,
-its host is the host name of this system, and its sequence number is higher
-than that of the last job it accepted.
+its host is the host name of this system, its sequence number is higher
+than that of the last job it accepted, and that number, the time the manager
+signed the job in microseconds, is not more than 5 minutes ahead of the clock
+of this system.
 It ignores any other job; one it accepted before silently, the others with a
 line in the journal.
+.PP
+Without
+.IR /var/lib/hd-agent/sequence ,
+on a first installation or after a purge,
+.B hd-agent
+takes the current time as the highest sequence number before it accepts any
+job, so it never accepts a job signed before it was installed.
+It does that only once the system clock is synchronised, as
+.B timedatectl show \-p NTPSynchronized
+tells; until then it accepts no job and says so in the journal, but still
+reports.
 .PP
 An accepted job is stored in
 .IR /var/lib/hd-agent/jobs/<sequence>.json ,

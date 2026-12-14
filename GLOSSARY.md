@@ -125,7 +125,7 @@ One command for one managed system, signed by the manager, to run once, not befo
 _Avoid_: Task, schedule, run
 
 **Sequence number**:
-The number of a job, given by the manager, which only goes up across the estate: an agent never accepts a job whose sequence number is not higher than that of the last job it accepted.
+The number of a job: the time the manager signed it, in microseconds since the Unix epoch, which only goes up across the estate. An agent never accepts a job whose sequence number is not higher than that of the last job it accepted, and an agent and the dashboard refuse one more than 5 minutes ahead of their clock. An agent without a last one starts at the time it was installed.
 _Avoid_: Job id, serial
 
 **Scheduled**:

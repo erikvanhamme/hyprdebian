@@ -1,5 +1,5 @@
 # Tests for hd-agent, the agent of the package hd-agent: parsing what the system tools print for
-# the report, the settings, sending a report, and the jobs: accepting and refusing them,
+# the report, the settings, sending a report, and the jobs: accepting and refusing them, the start of the sequence from the clock,
 # cancelling, expiry, running them one at a time, the reboot job, and the jobs in the report, also
 # against the hd-dashboard of this repository. The jobs are signed with test keys made in a temporary directory, and the
 # store of the jobs is a temporary directory too; the transient units are faked, and so is the reboot.
@@ -359,6 +359,7 @@ def signed_jobs(*jobs, key=MANAGER):
 COMMANDS = dict(agent.COMMANDS)
 BOOT_ID = agent.boot_id
 BOOT_TIME = agent.boot_time
+CLOCK_SYNCHRONISED = agent.clock_synchronised
 
 
 class FakeUnits:
@@ -403,6 +404,9 @@ class Jobs(unittest.TestCase):
         self.enterContext(unittest.mock.patch.object(work, "LOCK_FILE", os.path.join(tmp.name, "work.lock")))
         with open(work.LOCK_FILE, "w"):
             pass
+        # An agent that accepted jobs before, with the small numbers of the tests; the tests of
+        # the start of the sequence remove it.
+        self.store.set_highest(0)
 
     def take(self, jobs, open=None, manager_keys=(MANAGER_KEY,), now=NOW):
         """Takes a reply with jobs; open has the sequence numbers of the jobs, unless it is given."""
@@ -493,6 +497,81 @@ class TestAccepting(Jobs):
         for reply in (None, [], {"jobs": []}, {"jobs": {}, "open": []}):
             with self.subTest(reply=reply), self.store.lock():
                 self.assertFalse(agent.take_reply(self.store, self.units, reply, [MANAGER_KEY], HOST, NOW))
+
+
+class TestSequenceFromTheClock(Jobs):
+    def setUp(self):
+        super().setUp()
+        self.synchronised = True
+        self.enterContext(unittest.mock.patch.object(agent, "clock_synchronised", side_effect=lambda: self.synchronised))
+        self.sequence_file = os.path.join(self.store.directory, "sequence")
+
+    def test_a_job_more_than_5_minutes_ahead_of_the_clock_is_ignored(self):
+        ahead = job.sequence_at(NOW + 600)
+
+        self.assertTrue(self.take(signed_jobs((ahead, NOW, NOW + 3600))))
+
+        self.assertEqual(self.states(), {})
+        self.assertEqual(self.store.highest(), 0)
+        self.assertIn(f"Ignoring job {ahead}: its sequence number is more than 5 minutes ahead of the clock.",
+                      self.log.getvalue())
+
+    def test_a_job_a_minute_ahead_of_the_clock_is_accepted(self):
+        ahead = job.sequence_at(NOW + 60)
+
+        self.take(signed_jobs((ahead, NOW, NOW + 3600)))
+
+        self.assertEqual(self.states(), {ahead: "scheduled"})
+
+    def test_without_a_sequence_the_agent_starts_at_the_current_time(self):
+        os.remove(self.sequence_file)
+        before = job.sequence_at(NOW - 60)
+        after = job.sequence_at(NOW + 1)
+
+        self.assertTrue(self.take(signed_jobs((before, NOW, NOW + 3600), (after, NOW, NOW + 3600))))
+
+        self.assertEqual(self.store.highest(), after)
+        self.assertEqual(self.states(), {after: "scheduled"})
+        self.assertIn(f"Ignoring job {before}: its sequence number is not above {job.sequence_at(NOW)}",
+                      self.log.getvalue())
+
+    def test_the_start_is_taken_also_without_jobs(self):
+        os.remove(self.sequence_file)
+
+        self.assertTrue(self.take([]))
+
+        self.assertEqual(self.store.highest(), job.sequence_at(NOW))
+
+    def test_with_an_unsynchronised_clock_no_job_is_accepted(self):
+        os.remove(self.sequence_file)
+        self.synchronised = False
+
+        self.assertTrue(self.take(signed_jobs((job.sequence_at(NOW + 1), NOW, NOW + 3600))))
+
+        self.assertEqual(self.states(), {})
+        self.assertFalse(os.path.exists(self.sequence_file))
+        self.assertIn("Accepting no jobs: the clock is not synchronised yet", self.log.getvalue())
+
+        self.synchronised = True
+        self.take(signed_jobs((job.sequence_at(NOW + 1), NOW, NOW + 3600)))
+        self.assertEqual(self.states(), {job.sequence_at(NOW + 1): "scheduled"})
+
+    def test_an_existing_sequence_stays_as_it_is(self):
+        self.store.set_highest(7)
+        self.synchronised = False
+
+        self.take(signed_jobs((8, NOW, NOW + 3600)))
+
+        self.assertEqual(self.states(), {8: "scheduled"})
+        with open(self.sequence_file) as f:
+            self.assertEqual(f.read(), "8\n")
+
+    def test_the_clock_is_synchronised_when_timedatectl_says_yes(self):
+        for output, synchronised in (("yes\n", True), ("no\n", False), (None, False)):
+            with self.subTest(output=output), \
+                    unittest.mock.patch.object(agent, "run", return_value=output) as run:
+                self.assertEqual(CLOCK_SYNCHRONISED(), synchronised)
+                run.assert_called_once_with("timedatectl", "show", "--property=NTPSynchronized", "--value")
 
 
 class TestCancelling(Jobs):
