@@ -122,7 +122,8 @@ writes next to them; the user runs it after a theme is selected.
 The installation of the package copies the files of
 .I /etc/skel
 that are missing from the home directory of the user who is logged in to
-Hyprland, as that user; files that the user has are kept.
+Hyprland, as that user; files that the user has are kept, and so is the
+mode of the home directory.
 Then it writes the theme files of that user with
 .B hd-theme \-\-apply \-\-no\-reload
 as that user, so mako and hyprpaper, whose configs include them, start at
@@ -134,7 +135,7 @@ before 0.3, not on later upgrades.
 Other users copy the files they are missing with:
 .PP
 .RS
-cp \-a \-\-update=none /etc/skel/. ~/
+find /etc/skel \-mindepth 1 \-maxdepth 1 \-exec cp \-a \-\-update=none \-t ~/ {} +
 .RE
 .SH COMMANDS
 The key bindings of Hyprland run these commands, in

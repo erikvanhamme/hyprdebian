@@ -170,8 +170,12 @@ def copy_skel(paths=None):
         print(f"The home directory {home} of {user} does not exist; not copying {SKEL_DIR}.")
         return None
     if paths is None:
-        subprocess.run(["runuser", "-u", user, "--", "cp", "-a", "--update=none",
-                        SKEL_DIR + "/.", home + "/"], check=True)
+        # The entries of /etc/skel, not /etc/skel/.: cp -a of the directory itself gives the home
+        # directory the mode of /etc/skel, 0755, where the installer made it 0700.
+        entries = [os.path.join(SKEL_DIR, name) for name in sorted(os.listdir(SKEL_DIR))]
+        if entries:
+            subprocess.run(["runuser", "-u", user, "--", "cp", "-a", "--update=none",
+                            *entries, home + "/"], check=True)
         print(f"Copied the files of {SKEL_DIR} that {user} did not have to {home}.")
         apply_theme(user, home)
         return home
