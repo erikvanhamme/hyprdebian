@@ -1,6 +1,8 @@
 ## Introduction
 The package `hd-qemu-kvm` installs Qemu with KVM, from `qemu-system-x86`, with its modules for spice and OpenGL, `qemu-system-modules-spice` and `qemu-system-modules-opengl`, the graphics of virtual machines, the UEFI firmware OVMF and libvirt, from `libvirt-daemon-system`, and sets them up to run virtual machines on the network through the bridge `br0`. It conflicts with `qemu-system-gui`, which `qemu-system-x86` recommends: virtual machines are shown with `virt-manager` or another spice client. `virt-manager` is not installed with the package; install it on a desktop with `sudo apt install virt-manager`.
 
+The package also installs netcat, from `netcat-openbsd`. `virt-manager` on another system, connected over `qemu+ssh://`, shows the console of a virtual machine by running `nc` on the host, as the spice graphics of the virtual machines only listen on `127.0.0.1` of the host. Without it, `virt-manager` lists and controls the virtual machines, but their consoles stay empty.
+
 Installing the package:
 - makes the chosen wired interfaces ports of the bridge `br0` on the first installation, with the commands of [hd-network](hd-network.md); see below;
 - installs `/etc/skel/.config/libvirt/libvirt.conf`, so `virsh` and `virt-manager` of new users connect to `qemu:///system`;
@@ -25,7 +27,7 @@ cd packages/hd-qemu-kvm
 make deb
 ```
 
-This builds `build/hd-qemu-kvm_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `python3-debconf`, `debconf`, `hd-base`, `qemu-system-x86`, `qemu-system-modules-spice`, `qemu-system-modules-opengl`, `qemu-utils`, `ovmf`, `libvirt-daemon-system`, `libvirt-clients` and `bridge-utils`. Install it with:
+This builds `build/hd-qemu-kvm_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `python3-debconf`, `debconf`, `hd-base`, `qemu-system-x86`, `qemu-system-modules-spice`, `qemu-system-modules-opengl`, `qemu-utils`, `ovmf`, `libvirt-daemon-system`, `libvirt-clients`, `bridge-utils` and `netcat-openbsd`. Install it with:
 ```
 sudo apt install ./build/hd-qemu-kvm_<version>_all.deb
 ```

@@ -1,4 +1,4 @@
-.TH HD-QEMU-KVM 7 "October 2026" "hd-qemu-kvm" "HyprDebian"
+.TH HD-QEMU-KVM 7 "December 2026" "hd-qemu-kvm" "HyprDebian"
 .SH NAME
 hd-qemu-kvm \- Qemu/KVM on HyprDebian
 .SH DESCRIPTION
@@ -26,6 +26,21 @@ is not installed with the package; install it on a desktop:
 sudo apt install virt-manager
 .fi
 .RE
+.PP
+The package also installs
+.BR nc (1),
+from
+.BR netcat-openbsd .
+.B virt-manager
+on another system, connected over
+.BR qemu+ssh:// ,
+shows the console of a virtual machine by running
+.B nc
+on the host, as the spice graphics of the virtual machines only listen on
+127.0.0.1 of the host.
+Without it,
+.B virt-manager
+lists and controls the virtual machines, but their consoles stay empty.
 .SH BRIDGE
 Virtual machines reach the network through the bridge
 .BR br0 ,
@@ -203,6 +218,7 @@ and keep the traffic over bridges out of the firewall.
 .BR hd-network-render (8),
 .BR virsh (1),
 .BR virt-manager (1),
+.BR nc (1),
 .BR qemu-system-x86_64 (1),
 .BR debconf (7)
 .SH AUTHOR
