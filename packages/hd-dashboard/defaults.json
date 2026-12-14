@@ -4,6 +4,9 @@
     "stale_minutes": 45,
     "offline_days": 14,
     "history_days": 30,
+    "read_seconds": 10,
+    "connection_seconds": 30,
+    "max_connections": 64,
     "hardening_exceptions": {},
     "manager_keys": []
 }

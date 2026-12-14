@@ -3,8 +3,10 @@
 
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -37,7 +39,8 @@ dash = load_hd_dashboard()
 job = dash.job
 
 DEFAULTS = {"listen": "0.0.0.0", "port": 80, "stale_minutes": 45, "offline_days": 14, "history_days": 30,
-            "hardening_exceptions": {}, "manager_keys": []}
+            "read_seconds": 10, "connection_seconds": 30, "max_connections": 64, "hardening_exceptions": {},
+            "manager_keys": []}
 
 KEYS = tempfile.TemporaryDirectory()
 
@@ -730,6 +733,14 @@ class TestConfig(unittest.TestCase):
             {"hd-dashboard": {"manager_keys": MANAGER_KEY}},
             {"hd-dashboard": {"manager_keys": ["ssh-rsa AAAA"]}},
             {"hd-dashboard": {"manager_keys": [MANAGER_KEY + "\nssh-ed25519 AAAA"]}},
+            {"hd-dashboard": {"read_seconds": -1}},
+            {"hd-dashboard": {"read_seconds": 1.5}},
+            {"hd-dashboard": {"read_seconds": "10"}},
+            {"hd-dashboard": {"connection_seconds": -1}},
+            {"hd-dashboard": {"connection_seconds": False}},
+            {"hd-dashboard": {"max_connections": 0}},
+            {"hd-dashboard": {"max_connections": None}},
+            {"hd-dashboard": {"read_seconds": 20, "connection_seconds": 10}},
         ]
 
         for config in cases:
@@ -746,6 +757,14 @@ class TestConfig(unittest.TestCase):
         config = {"hd-dashboard": {"manager_keys": [MANAGER_KEY, OTHER_KEY]}}
         self.assertEqual(dash.parse_config(config, DEFAULTS)["manager_keys"], [MANAGER_KEY, OTHER_KEY])
 
+    def test_timings_of_the_connections(self):
+        # 0 disables a timing, and then the other may have any value.
+        for timings in [{"read_seconds": 0, "connection_seconds": 0}, {"read_seconds": 20, "connection_seconds": 0},
+                        {"read_seconds": 0, "connection_seconds": 5}, {"read_seconds": 5, "connection_seconds": 5},
+                        {"max_connections": 1}]:
+            with self.subTest(timings=timings):
+                self.assertEqual(dash.parse_config({"hd-dashboard": timings}, DEFAULTS), dict(DEFAULTS, **timings))
+
 
 class TestServer(unittest.TestCase):
     def setUp(self):
@@ -754,7 +773,7 @@ class TestServer(unittest.TestCase):
         dash.connect(database).close()
         dash.Handler.config = dict(DEFAULTS)
         dash.Handler.database_path = database
-        self.server = dash.ThreadingHTTPServer(("127.0.0.1", 0), dash.Handler)
+        self.server = dash.Server(("127.0.0.1", 0), dash.Handler, 10, 30, 64)
         self.url = f"http://127.0.0.1:{self.server.server_port}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
@@ -840,6 +859,167 @@ class TestServer(unittest.TestCase):
 
         nan = b'{"format": 1, "host": "box", "load": [NaN]}'
         self.assertEqual(self.request("/report", nan, {"Authorization": "Bearer " + TOKEN})[0], 400)
+
+
+class TestConnections(unittest.TestCase):
+    """The read timeout, the deadline and the cap on connections, with small values. The journal
+    is the standard error of the server, which is captured."""
+
+    def start(self, read_seconds, connection_seconds, max_connections=64):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        database = f"{self.tmp.name}/dashboard.db"
+        dash.connect(database).close()
+        dash.Handler.config = dict(DEFAULTS)
+        dash.Handler.database_path = database
+
+        self.journal = io.StringIO()
+        stderr = unittest.mock.patch("sys.stderr", self.journal)
+        stderr.start()
+        self.addCleanup(stderr.stop)
+
+        self.server = dash.Server(("127.0.0.1", 0), dash.Handler, read_seconds, connection_seconds, max_connections)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def connect(self):
+        connection = socket.create_connection(("127.0.0.1", self.server.server_port), timeout=10)
+        self.addCleanup(connection.close)
+        return connection
+
+    def request(self, body=None):
+        """A report of a host as an HTTP request, whole."""
+        body = json.dumps(healthy()).encode() if body is None else body
+        return (f"POST /report HTTP/1.0\r\nAuthorization: Bearer {TOKEN}\r\n"
+                f"Content-Length: {len(body)}\r\n\r\n").encode() + body
+
+    def reply(self, connection):
+        """Everything the server sends until it closes the connection: b"" when it closes it
+        without a reply."""
+        data = b""
+        try:
+            while chunk := connection.recv(65536):
+                data += chunk
+        except ConnectionResetError:
+            pass
+
+        return data
+
+    def closed_after(self, connection):
+        """Waits until the server closes the connection; returns the reply and the seconds it
+        took."""
+        start = time.monotonic()
+        data = self.reply(connection)
+        return data, time.monotonic() - start
+
+    def report_arrives(self):
+        connection = self.connect()
+        connection.sendall(self.request())
+        self.assertTrue(self.reply(connection).startswith(b"HTTP/1.0 200 "))
+
+    def journal_lines(self):
+        # The handler logs from its own thread; wait until it is done.
+        time.sleep(0.2)
+        return self.journal.getvalue().splitlines()
+
+    def test_a_connection_that_sends_nothing_is_closed_after_the_read_timeout(self):
+        self.start(1, 30)
+        data, seconds = self.closed_after(self.connect())
+
+        self.assertEqual(data, b"")
+        self.assertTrue(0.8 < seconds < 3, seconds)
+        lines = self.journal_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("after 1 s without data", lines[0])
+        self.report_arrives()
+
+    def test_a_body_sent_one_byte_at_a_time_is_cut_off_at_the_deadline(self):
+        self.start(1, 2)
+        connection = self.connect()
+        request = self.request()
+        start = time.monotonic()
+        try:
+            for byte in request:
+                connection.sendall(bytes([byte]))
+                time.sleep(0.2)
+                if time.monotonic() - start > 10:
+                    break
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+        seconds = time.monotonic() - start
+        self.assertEqual(self.reply(connection), b"")
+        self.assertTrue(1.8 < seconds < 4, seconds)
+        lines = self.journal_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("deadline of 2 s", lines[0])
+        self.assertNotIn("Traceback", self.journal.getvalue())
+
+        # Nothing of the cut off report was stored.
+        db = dash.connect(dash.Handler.database_path)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM hosts").fetchone()[0], 0)
+        db.close()
+        self.report_arrives()
+
+    def test_the_deadline_also_cuts_off_slow_headers(self):
+        self.start(1, 2)
+        connection = self.connect()
+        connection.sendall(b"GET / HTTP/1.0\r\n")
+        start = time.monotonic()
+        try:
+            while time.monotonic() - start < 10:
+                connection.sendall(b"X")
+                time.sleep(0.2)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+        self.assertTrue(time.monotonic() - start < 4)
+        self.assertEqual(self.reply(connection), b"")
+        lines = self.journal_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.report_arrives()
+
+    def test_0_disables_the_read_timeout(self):
+        self.start(0, 5)
+        connection = self.connect()
+        time.sleep(2)
+        connection.sendall(self.request())
+
+        self.assertTrue(self.reply(connection).startswith(b"HTTP/1.0 200 "))
+        self.assertEqual(self.journal_lines(), [])
+
+    def test_0_disables_the_deadline(self):
+        self.start(1, 0)
+        connection = self.connect()
+        request = self.request()
+        start = time.monotonic()
+        chunk = len(request) // 8 + 1
+        for offset in range(0, len(request), chunk):
+            connection.sendall(request[offset:offset + chunk])
+            time.sleep(0.4)
+
+        self.assertTrue(time.monotonic() - start > 3)
+        self.assertTrue(self.reply(connection).startswith(b"HTTP/1.0 200 "))
+        self.assertEqual(self.journal_lines(), [])
+
+    def test_connections_beyond_the_cap_are_closed_while_the_others_are_served(self):
+        self.start(5, 10, max_connections=2)
+        held = [self.connect(), self.connect()]
+
+        data, seconds = self.closed_after(self.connect())
+        self.assertEqual(data, b"")
+        self.assertTrue(seconds < 1, seconds)
+
+        for connection in held:
+            connection.sendall(self.request())
+            self.assertTrue(self.reply(connection).startswith(b"HTTP/1.0 200 "))
+
+        # The slots are free again once the threads of the held connections are done.
+        time.sleep(0.2)
+        self.report_arrives()
+        self.report_arrives()
+        self.assertEqual(self.journal_lines(), [])
 
 
 class TestCommands(unittest.TestCase):

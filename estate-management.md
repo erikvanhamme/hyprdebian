@@ -1,13 +1,13 @@
 # Estate management: requirements
 
-The requirements of the estate management of HyprDebian, derived from the implementation of `hd-agent`, `hd-dashboard` and `hd-manager` (with the module `hyprdebian.job` of `hd-base` they share), from ADR 0001 and the glossary, and from the security tickets 20 and 21 in `.scratch/hd-2.0-security/issues/` (03 and 04 of the former `.scratch/security`).
+The requirements of the estate management of HyprDebian, derived from the implementation of `hd-agent`, `hd-dashboard` and `hd-manager` (with the module `hyprdebian.job` of `hd-base` they share), from ADR 0001 and the glossary, and from the security tickets 20, 21 and 22 in `.scratch/hd-2.0-security/issues/` (03 and 04 of the former `.scratch/security`).
 
 Each requirement is marked:
 
 - **[current]**: what the code does today.
 - **[ticket 03]**, **[ticket 04]**: what the security ticket (now 20 and 21) adds or changes. Where a ticket replaces a current requirement, both are listed and the current one says so.
 
-Ticket 03, now implemented and marked [current], made a sequence number the time its job was signed, bounded by the clocks of the estate, instead of a counter the dashboard hands out. Ticket 04, now implemented and marked [current], made the pages of the dashboard survive any report.
+Ticket 03, now implemented and marked [current], made a sequence number the time its job was signed, bounded by the clocks of the estate, instead of a counter the dashboard hands out. Ticket 04, now implemented and marked [current], made the pages of the dashboard survive any report. Ticket 22, implemented and marked [current], gave each connection of the dashboard a read timeout and a deadline, and capped the connections served at the same time.
 
 The token and the way a host registers are replaced in 2.0 by the machine certificate (ticket 11 of `.scratch/hd-2.0-security`): the dashboard takes the host from the certificate of the report, and the token goes. The requirements on the token below describe the code of 1.x.
 
@@ -100,8 +100,15 @@ The estate is every HyprDebian system of the owner on the local network. Estate 
 
 - **DB-1** [current] Runs as a systemd dynamic user with only `CAP_NET_BIND_SERVICE`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `NoNewPrivileges`; writes only `/var/lib/hd-dashboard` (SQLite).
 - **DB-2** [current] Listens on `0.0.0.0:80` by default; the firewall is left to the admin. `hd-harden --ufw` lets the port in from the local IPv4 networks only.
-- **DB-3** [current] The service does not start when a setting has the wrong type; the journal says which. Settings: `listen`, `port`, `stale_minutes` (45), `offline_days` (14), `history_days` (30), `hardening_exceptions`, `manager_keys`.
-- **DB-4** [current] The journal only gets refusals, stored jobs and errors, not every report.
+- **DB-3** [current] The service does not start when a setting has the wrong type; the journal says which. Settings: `listen`, `port`, `stale_minutes` (45), `offline_days` (14), `history_days` (30), `read_seconds` (10), `connection_seconds` (30), `max_connections` (64), `hardening_exceptions`, `manager_keys`.
+- **DB-4** [current] The journal only gets refusals, stored jobs, connections that time out and errors, not every report.
+
+### Connections
+
+- **DB-30** [current] Every read and write on a connection times out after `read_seconds`; a connection that sends nothing is closed after that time.
+- **DB-31** [current] A connection lives at most `connection_seconds` from its accept to the last byte of the reply; then the dashboard shuts the socket down, whether it is reading the request line, the headers or the body, or writing the reply. A request cut off this way is not processed.
+- **DB-32** [current] At most `max_connections` connections are served at the same time, each in a thread; one beyond that is closed at once without a reply and without a thread.
+- **DB-33** [current] `0` disables `read_seconds` or `connection_seconds`; when both are above 0, `connection_seconds` is not below `read_seconds`; `max_connections` is at least 1. A connection that times out or passes its deadline gives at most one line in the journal, without a traceback; one beyond the cap gives none.
 
 ### Receiving reports
 
@@ -175,6 +182,7 @@ What the design must guarantee, and the threat each one answers.
 | SEC-13 | Only a signed job carries a sequence number, and no one accepts a job more than 5 minutes ahead of their own clock. One report, a hacked dashboard or a forged reply cannot push the sequence to 2^63−1 and block all scheduling, or poison agents near the top. | Denial of service of all scheduling. | ticket 03 |
 | SEC-14 | An agent never accepts a job signed before it was installed, also after a purge. | Replay of a signed job, which `/api/jobs` publishes, to an agent that lost its state. | ticket 03 |
 | SEC-15 | No report content can break the pages or `/api/hosts`. | Denial of service of the dashboard and of `hd-manager`. | current |
+| SEC-17 | A connection to the dashboard holds a thread at most `connection_seconds`, and at most `max_connections` are served at the same time. | Slow or idle clients, or a flood of connections, tying up the threads of the dashboard. | current |
 
 Accepted risks, as the code stands: the pages and the API are unauthenticated and show every report (including source addresses) to anyone who can reach the port; transport is plain HTTP on the LAN, so tokens and reports can be read there; the dashboard is a single point of failure for reporting, but not for running jobs already accepted.
 
@@ -193,4 +201,4 @@ Accepted risks, as the code stands: the pages and the API are unauthenticated an
 
 ## 10. Related open tickets
 
-Not part of this summary, but on the same components: 22 (dashboard request timeouts), 23 (agent reply size limit and a cap on jobs per reply), in `.scratch/hd-2.0-security/issues/`.
+Not part of this summary, but on the same components: 23 (agent reply size limit and a cap on jobs per reply), in `.scratch/hd-2.0-security/issues/`.

@@ -85,8 +85,11 @@ and may only write
 It is enabled on the first installation; after that, it stays as the admin
 left it.
 An upgrade restarts it when it is enabled.
-Only refused reports and jobs, the jobs it stores and errors get a line in
-its journal:
+Only refused reports and jobs, the jobs it stores, connections that time out
+or pass their deadline and errors get a line in its journal, at most one per
+connection; a connection beyond
+.B max_connections
+gets none:
 .PP
 .RS
 journalctl \-u hd-dashboard.service
@@ -109,7 +112,8 @@ Restart the service after a change:
 .nf
 sudo hd-config-update hd-dashboard \e
     '{"listen": "0.0.0.0", "port": 8080, "stale_minutes": 45, "offline_days": 14,
-      "history_days": 30, "hardening_exceptions": {"beast": ["sysctl"]},
+      "history_days": 30, "read_seconds": 10, "connection_seconds": 30,
+      "max_connections": 64, "hardening_exceptions": {"beast": ["sysctl"]},
       "manager_keys": ["ssh\-ed25519 AAAA..."]}'
 sudo systemctl restart hd-dashboard.service
 .fi
@@ -133,6 +137,24 @@ a laptop that is off for a while does not turn red.
 .TP
 .B history_days
 How many days the history and the ended jobs are kept, default 30.
+.TP
+.B read_seconds
+Every read and write on a connection times out after this many seconds, so a
+connection that sends nothing for this long is closed, default 10.
+0 disables it.
+.TP
+.B connection_seconds
+A connection lives at most this many seconds, from its accept to the last
+byte of the reply, so a client that sends a byte every few seconds cannot
+hold it, default 30.
+0 disables it.
+When both are above 0, it is not below
+.BR read_seconds .
+.TP
+.B max_connections
+The most connections served at the same time, each in a thread of its own,
+default 64, at least 1.
+A connection beyond that is closed at once, without a reply.
 .TP
 .B hardening_exceptions
 The parts of

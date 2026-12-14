@@ -44,7 +44,7 @@ packages/hd-dashboard/tests/test_dashboard.py
 ## The service
 `hd-dashboard.service` runs `hd-dashboard serve`. It runs as a user that systemd makes up (`DynamicUser`), which may bind to port 80 without being root, and may only write its state directory, `/var/lib/hd-dashboard`. systemd keeps that directory in `/var/lib/private/hd-dashboard`, which only root can open.
 
-The service is enabled on the first installation, as Debian enables services, by its preset, see [hd-base](hd-base.md#services); after that, it stays as the admin left it, also over upgrades. An upgrade restarts it when it is enabled. Its log is in the journal; only refused reports and jobs, the jobs it stores and errors get a line there:
+The service is enabled on the first installation, as Debian enables services, by its preset, see [hd-base](hd-base.md#services); after that, it stays as the admin left it, also over upgrades. An upgrade restarts it when it is enabled. Its log is in the journal; only refused reports and jobs, the jobs it stores, connections that time out and errors get a line there:
 ```
 journalctl -u hd-dashboard.service
 ```
@@ -54,7 +54,7 @@ journalctl -u hd-dashboard.service
 ## Settings
 The settings are the key `hd-dashboard` of `/etc/hyprdebian/config.json`. The installation stores the defaults there, from `/usr/share/hd-dashboard/defaults.json`, when the key is missing; a setting that is missing from the key has its default value. Change them with `hd-config-update`, which replaces the key as a whole, and restart the service:
 ```
-sudo hd-config-update hd-dashboard '{"listen": "0.0.0.0", "port": 8080, "stale_minutes": 45, "offline_days": 14, "history_days": 30, "hardening_exceptions": {"beast": ["sysctl"]}, "manager_keys": ["ssh-ed25519 AAAA..."]}'
+sudo hd-config-update hd-dashboard '{"listen": "0.0.0.0", "port": 8080, "stale_minutes": 45, "offline_days": 14, "history_days": 30, "read_seconds": 10, "connection_seconds": 30, "max_connections": 64, "hardening_exceptions": {"beast": ["sysctl"]}, "manager_keys": ["ssh-ed25519 AAAA..."]}'
 sudo systemctl restart hd-dashboard.service
 ```
 
@@ -65,10 +65,15 @@ sudo systemctl restart hd-dashboard.service
 | `stale_minutes` | `45` | A system that did not report for this long is offline, which is a note. Systems report every 15 minutes. |
 | `offline_days` | `14` | A system that did not report for this many days is an error, so a laptop that is off for a while does not turn red. |
 | `history_days` | `30` | How long the history and the ended jobs are kept. |
+| `read_seconds` | `10` | Every read and write on a connection times out after this many seconds: a connection that sends nothing for this long is closed. `0` disables it. |
+| `connection_seconds` | `30` | A connection lives at most this many seconds, from its accept to the last byte of the reply, so a client that sends a byte every few seconds cannot hold it. `0` disables it. When both are above 0, it is not below `read_seconds`. |
+| `max_connections` | `64` | The most connections served at the same time, each in a thread of its own. A connection beyond that is closed at once, without a reply. At least 1. |
 | `hardening_exceptions` | `{}` | The parts of `hd-harden` that are not judged, per host name, from `ssh`, `sysctl`, `modules`, `zfs`, `ufw` and `recpwd`. `{"beast": ["sysctl"]}` gives no warning when the sysctls of beast, such as `ptrace_scope`, are not hardened. |
 | `manager_keys` | `[]` | The public keys of the managers, as `hd-manager key` prints them: Ed25519 keys, one per string. A job must be signed by one of them. Without keys every job is refused. |
 
 The service does not start when a setting has the wrong type; the journal says which one.
+
+`hd-agent` and `hd-manager` give up after 30 s and send at most 256 KiB, so on the LAN the defaults of these three settings leave their reports and jobs untouched. A connection that times out or passes its deadline gets one line in the journal, a connection beyond `max_connections` none, so a flood of connections does not flood the journal.
 
 ## Firewall
 The package leaves the firewall alone: the systems can only reach the dashboard once the admin allows its port. `hd-harden --ufw` of hd-base lets the port of the settings in from the local IPv4 networks, as it does for ssh, and deletes the rules that let it in from anywhere, see [hd-harden](hd-base.md#hd-harden):
