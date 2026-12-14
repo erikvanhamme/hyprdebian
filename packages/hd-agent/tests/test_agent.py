@@ -1,5 +1,7 @@
 # Tests for hd-agent, the agent of the package hd-agent: parsing what the system tools print for
-# the report, the settings, sending a report, and the jobs: accepting and refusing them, the start of the sequence from the clock,
+# the report, the settings, sending a report, the limits of the exchange with the dashboard (the size
+# of the reply, the read timeout and the deadline), and the jobs: accepting and refusing them, the cap on
+# the jobs of a reply, the start of the sequence from the clock,
 # cancelling, expiry, running them one at a time, the reboot job, and the jobs in the report, also
 # against the hd-dashboard of this repository. The jobs are signed with test keys made in a temporary directory, and the
 # store of the jobs is a temporary directory too; the transient units are faked, and so is the reboot.
@@ -12,6 +14,7 @@ import importlib.util
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -278,6 +281,26 @@ class TestSettings(unittest.TestCase):
 
         self.assertIsNone(agent.dashboard_url(agent.read_settings(None, None)))
 
+    def test_the_times_of_the_exchange(self):
+        with open(os.path.join(PACKAGES_DIR, 'hd-agent', 'defaults.json')) as f:
+            defaults = json.load(f)
+
+        self.assertEqual(agent.exchange_times(defaults), (30, 60))
+        for times in ((0, 0), (0, 5), (5, 0), (5, 5), (5, 6)):
+            with self.subTest(times=times):
+                self.assertEqual(agent.exchange_times(dict(zip(("read_seconds", "connection_seconds"), times))), times)
+
+    def test_wrong_times_are_refused(self):
+        for key in ("read_seconds", "connection_seconds"):
+            for value in (-1, 1.5, "30", True, None, [30]):
+                with self.subTest(key=key, value=value):
+                    settings = {"read_seconds": 30, "connection_seconds": 60, key: value}
+                    with self.assertRaisesRegex(agent.SettingsError, f"whole number from 0 up for {key}"):
+                        agent.exchange_times(settings)
+
+        with self.assertRaisesRegex(agent.SettingsError, "connection_seconds not below read_seconds"):
+            agent.exchange_times({"read_seconds": 30, "connection_seconds": 29})
+
 
 class TestCollect(unittest.TestCase):
     def test_the_report_of_this_system_is_json(self):
@@ -327,6 +350,149 @@ class TestSend(unittest.TestCase):
         server.server_close()
         self.assertEqual(received, {"path": "/report", "authorization": "Bearer abc", "body": {"host": "box"}})
         self.assertEqual(reply, b"")
+
+
+def read_request(conn):
+    """Reads an HTTP request with a Content-Length from a socket."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = conn.recv(65536)
+        if not chunk:
+            return
+        data += chunk
+    head, _, body = data.partition(b"\r\n\r\n")
+    length = 0
+    for line in head.split(b"\r\n")[1:]:
+        name, _, value = line.partition(b":")
+        if name.strip().lower() == b"content-length":
+            length = int(value)
+    while len(body) < length:
+        chunk = conn.recv(65536)
+        if not chunk:
+            return
+        body += chunk
+
+
+class TestExchange(unittest.TestCase):
+    """The exchange with a dashboard that answers as the test tells it, byte by byte if need be,
+    with small limits."""
+
+    def setUp(self):
+        self.enterContext(unittest.mock.patch.object(agent, "MAX_REPLY_SIZE", 100))
+        self.stop = threading.Event()
+
+    def dashboard(self, serve):
+        """Starts a dashboard that reads one request and then calls serve with the socket.
+        Returns its URL."""
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+
+        def run():
+            conn, _ = listener.accept()
+            with conn:
+                read_request(conn)
+                with contextlib.suppress(OSError):
+                    serve(conn)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        # The cleanups run in reverse: stop the dashboard, wait for it, and close its socket.
+        self.addCleanup(thread.join, 10)
+        self.addCleanup(self.stop.set)
+        return f"http://127.0.0.1:{listener.getsockname()[1]}/"
+
+    def send(self, url, read_seconds=5, connection_seconds=10):
+        """Sends a report. Returns the reply and how long it took."""
+        start = time.monotonic()
+        reply = agent.send({"host": "box"}, url, "abc", read_seconds, connection_seconds)
+        return reply, time.monotonic() - start
+
+    def refused(self, url, message, read_seconds=5, connection_seconds=10):
+        """Sends a report that must fail with an ExchangeError. Returns how long it took."""
+        start = time.monotonic()
+        with self.assertRaisesRegex(agent.ExchangeError, message):
+            agent.send({"host": "box"}, url, "abc", read_seconds, connection_seconds)
+        return time.monotonic() - start
+
+    def reply(self, body, length=True, status="200 OK"):
+        """A dashboard that sends body, with or without its Content-Length, and closes."""
+        def serve(conn):
+            head = f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\n"
+            if length:
+                head += f"Content-Length: {len(body)}\r\n"
+            conn.sendall(head.encode() + b"\r\n" + body)
+        return self.dashboard(serve)
+
+    def test_a_reply_up_to_the_limit_is_read(self):
+        for length in (True, False):
+            with self.subTest(length=length):
+                self.assertEqual(self.send(self.reply(b"x" * 100, length))[0], b"x" * 100)
+
+    def test_a_reply_above_the_limit_is_refused(self):
+        for length in (True, False):
+            with self.subTest(length=length):
+                self.refused(self.reply(b"x" * 101, length), "is larger than 100 bytes")
+
+    def test_a_content_length_above_the_limit_is_refused_before_the_body(self):
+        def serve(conn):
+            # The body never comes: reading it would wait for the read timeout.
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 101\r\n\r\n")
+            self.stop.wait(10)
+
+        self.assertLess(self.refused(self.dashboard(serve), "is larger than 100 bytes"), 2)
+
+    def test_a_refusal_names_its_status(self):
+        self.refused(self.reply(b"", status="403 Forbidden"), "refused the report: 403 Forbidden")
+
+    def test_a_dashboard_that_sends_nothing_hits_the_read_timeout(self):
+        url = self.dashboard(lambda conn: self.stop.wait(10))
+
+        start = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            agent.send({"host": "box"}, url, "abc", 1, 0)
+        self.assertLess(time.monotonic() - start, 3)
+
+    def dribble(self, body, interval=0.2, length=False):
+        """A dashboard that sends a reply one byte every interval seconds; without a length, it
+        sends body over and over until it is stopped."""
+        def serve(conn):
+            head = "HTTP/1.1 200 OK\r\nConnection: close\r\n"
+            if length:
+                head += f"Content-Length: {len(body)}\r\n"
+            data = (head + "\r\n").encode() + body
+            while not self.stop.is_set():
+                for i in range(len(data)):
+                    conn.sendall(data[i:i + 1])
+                    if self.stop.wait(interval):
+                        return
+                if length:
+                    return
+                data = body
+        return self.dashboard(serve)
+
+    def test_a_reply_sent_one_byte_at_a_time_is_cut_off_at_the_deadline(self):
+        duration = self.refused(self.dribble(b"x"), "took longer than connection_seconds, 2 s", 1, 2)
+
+        self.assertGreater(duration, 1.9)
+        self.assertLess(duration, 4)
+
+    def test_0_disables_the_read_timeout(self):
+        def serve(conn):
+            self.stop.wait(1.5)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+
+        reply, duration = self.send(self.dashboard(serve), 0, 5)
+
+        self.assertEqual(reply, b"{}")
+        self.assertGreater(duration, 1.4)
+
+    def test_0_disables_the_deadline(self):
+        # About 2 s for the whole reply, longer than the read timeout.
+        body = b'{"jobs": [], "open": []}'
+        reply, duration = self.send(self.dribble(body, interval=0.03, length=True), 1, 0)
+
+        self.assertEqual(reply, body)
+        self.assertGreater(duration, 1.2)
 
 
 
@@ -492,6 +658,66 @@ class TestAccepting(Jobs):
         self.assertFalse(self.take(signed_jobs((5, NOW, NOW + 60)), manager_keys=("not a key",)))
 
         self.assertEqual(self.states(), {})
+
+    def test_no_more_jobs_than_the_cap_are_looked_at(self):
+        jobs = job.sign_all([{"sequence": sequence, "host": HOST, "command": command,
+                              "not_before": NOW + 60, "expires": NOW + 3600}
+                             for sequence, command in ((5, "upgrade"), (6, "reboot"), (7, "upgrade"))], MANAGER)
+
+        with unittest.mock.patch.object(agent, "MAX_REPLY_JOBS", 2):
+            self.assertTrue(self.take(jobs))
+
+        self.assertEqual(self.states(), {5: "scheduled", 6: "scheduled"})
+        self.assertIn("Ignoring 1 more jobs of the dashboard until the next run.", self.log.getvalue())
+
+        # The next reply has the rest.
+        self.take(jobs[2:], open=[5, 6, 7])
+        self.assertEqual(self.states(), {5: "cancelled", 6: "scheduled", 7: "scheduled"})
+
+    def test_the_signature_is_checked_last(self):
+        self.take(signed_jobs((7, NOW + 60, NOW + 120)))
+        refused = [
+            # For another host.
+            job.sign_all([{"sequence": 8, "host": "other", "command": "upgrade",
+                           "not_before": NOW, "expires": NOW + 60}], MANAGER)[0],
+            # Not above the last accepted.
+            signed_jobs((6, NOW, NOW + 60))[0],
+            # More than 5 minutes ahead of the clock.
+            signed_jobs((job.sequence_at(NOW + 600), NOW, NOW + 60))[0],
+            # Accepted before.
+            self.store.jobs()[7]["signed"],
+            # Malformed.
+            {"job": {"sequence": 9}, "signature": "x"},
+            "not a job",
+        ]
+        self.log.truncate(0)
+
+        with unittest.mock.patch.object(job, "verify", wraps=job.verify) as verify:
+            self.take(refused, open=[7])
+
+        verify.assert_not_called()
+        self.assertEqual(self.states(), {7: "scheduled"})
+        log = self.log.getvalue()
+        self.assertIn("Ignoring job 8: it is for other", log)
+        self.assertIn("Ignoring job 6: its sequence number is not above 7", log)
+        self.assertIn("more than 5 minutes ahead of the clock", log)
+        self.assertIn("Ignoring a job of the dashboard: the job has no host", log)
+        self.assertIn("Ignoring a job of the dashboard: the signed job is not a JSON object", log)
+        self.assertNotIn("Ignoring job 7", log)
+
+    def test_an_entry_of_open_that_is_not_an_integer_is_an_error(self):
+        self.take(signed_jobs((5, NOW - 60, NOW + 3600)))
+        entry = self.store.jobs()[5]
+        entry.update(state="ok", ended=NOW)
+        self.store.save(entry)
+
+        for value in ("5", 5.0, True, None, [5]):
+            with self.subTest(value=value), self.store.lock():
+                self.assertFalse(agent.take_reply(self.store, self.units, {"jobs": [], "open": [value]},
+                                                  [MANAGER_KEY], HOST, NOW))
+        self.assertIn("an entry in open that is not an integer", self.log.getvalue())
+        # Nothing was taken from the reply.
+        self.assertEqual(self.states(), {5: "ok"})
 
     def test_a_malformed_reply_is_an_error(self):
         for reply in (None, [], {"jobs": []}, {"jobs": {}, "open": []}):
@@ -1249,6 +1475,73 @@ class TestReboot(Runs):
 
         self.assertEqual(agent.reported_jobs(self.store.jobs()),
                          [{"sequence": 5, "state": "ok", "started": NOW, "ended": NOW + 180}])
+
+
+class TestReportAndTakeJobs(Jobs):
+    """A run of the agent against a dashboard on a local port, with small limits."""
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(unittest.mock.patch.object(agent, "collect", side_effect=lambda jobs: {"host": HOST, "jobs": jobs}))
+        self.enterContext(unittest.mock.patch.object(agent, "MAX_REPLY_SIZE", 2000))
+        self.received = []
+
+    def dashboard(self, reply):
+        """A dashboard that answers one report with reply. Returns its URL."""
+        received = self.received
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.handle_request, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 10)
+        return f"http://127.0.0.1:{server.server_port}/"
+
+    def settings(self, url, **settings):
+        return {"url": url, "manager_keys": [MANAGER_KEY], "read_seconds": 5, "connection_seconds": 10, **settings}
+
+    def test_the_jobs_of_the_reply_are_accepted(self):
+        reply = json.dumps({"jobs": signed_jobs((5, NOW + 60, NOW + 3600)), "open": [5]}).encode()
+
+        self.assertEqual(agent.report_and_take_jobs(self.store, self.units, self.settings(self.dashboard(reply)), "abc"), 0)
+
+        self.assertEqual(self.received, [{"host": HOST, "jobs": []}])
+        self.assertEqual(self.states(), {5: "scheduled"})
+
+    def test_a_reply_above_the_limit_takes_no_job(self):
+        reply = json.dumps({"jobs": signed_jobs((5, NOW + 60, NOW + 3600)), "open": [5], "pad": "x" * 2000}).encode()
+
+        self.assertEqual(agent.report_and_take_jobs(self.store, self.units, self.settings(self.dashboard(reply)), "abc"), 1)
+
+        self.assertEqual(self.states(), {})
+        self.assertIn("is larger than 2000 bytes", self.log.getvalue())
+
+    def test_a_wrong_time_is_an_error_before_the_report_but_after_the_jobs_are_scheduled(self):
+        self.take(signed_jobs((5, NOW + 60, NOW + 3600)))
+        self.units.timers.clear()
+
+        for settings, message in (({"read_seconds": -1}, "needs a whole number from 0 up for read_seconds"),
+                                  ({"connection_seconds": "60"}, "needs a whole number from 0 up for connection_seconds"),
+                                  ({"read_seconds": 30, "connection_seconds": 20},
+                                   "needs connection_seconds not below read_seconds when both are above 0")):
+            with self.subTest(settings=settings):
+                self.assertEqual(agent.report_and_take_jobs(
+                    self.store, self.units, self.settings("http://127.0.0.1:9/", **settings), "abc"), 1)
+                self.assertIn(f"Error: The key hd-agent in /etc/hyprdebian/config.json {message}.", self.log.getvalue())
+
+        self.assertEqual(self.received, [])
+        self.assertEqual(self.units.timers, {5: NOW + 60})
 
 
 class TestReportedJobs(Jobs):

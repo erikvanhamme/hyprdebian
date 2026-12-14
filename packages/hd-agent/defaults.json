@@ -1,4 +1,6 @@
 {
     "url": "http://dash.rsq-online.ddns.net/",
-    "manager_keys": []
+    "manager_keys": [],
+    "read_seconds": 30,
+    "connection_seconds": 60
 }

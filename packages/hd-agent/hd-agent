@@ -7,7 +7,9 @@ every 15 minutes. The system only makes outgoing connections: it POSTs a JSON re
 the key hd-agent of /etc/hyprdebian/config.json, with the token of this system from
 /etc/hyprdebian/hd-agent/token.
 
-The reply has the jobs for this system. A job is accepted when it is signed by one of the
+The reply has the jobs for this system. The agent reads at most MAX_REPLY_SIZE bytes of it and
+looks at no more than the first MAX_REPLY_JOBS jobs; every read and write times out after
+read_seconds, and the whole exchange lasts at most connection_seconds. A job is accepted when it is signed by one of the
 manager_keys of the settings, is for this host and has a sequence number above that of the last
 job accepted, and not more than 5 minutes ahead of the clock. A sequence number is the time the
 job was signed; without a last one, the agent takes the time of its first run with a synchronised
@@ -27,15 +29,16 @@ import contextlib
 import fcntl
 import glob
 import gzip
+import http.client
 import json
 import os
 import re
 import socket
 import subprocess
 import sys
+import threading
 import time
-import urllib.error
-import urllib.request
+import urllib.parse
 
 # The format of the jobs and their signatures, from hd-base, or from the repository when the
 # agent runs from there.
@@ -67,6 +70,14 @@ OWN_TIMER = "hd-agent.timer"
 # The layout of the report, see FORMAT in hd-dashboard. The dashboard refuses reports with a newer
 # format than it knows. Format 2 adds the jobs.
 FORMAT = 2
+
+# The most bytes of the reply of the dashboard the agent reads, the same as MAX_REPORT_SIZE of
+# hd-dashboard. A normal reply, 16 jobs of about 0.6 KiB and the list open, stays far below it.
+MAX_REPLY_SIZE = 256 * 1024
+# The most jobs of one reply the agent looks at, the first ones. The dashboard sends the waiting
+# jobs in order of sequence number, and a job is no longer waiting once the agent reports it, so
+# the rest come with the next runs.
+MAX_REPLY_JOBS = 16
 
 # The jobs the agent accepted, see Store.
 STATE_DIR = "/var/lib/hd-agent"
@@ -567,16 +578,111 @@ def dashboard_url(settings):
     return url
 
 
-def send(report, url, token):
-    """POSTs the report to the dashboard. Returns the body of the reply."""
-    request = urllib.request.Request(
-        url.rstrip("/") + "/report",
-        data=json.dumps(report).encode(),
-        headers={"Content-Type": "application/json", "Authorization": "Bearer " + token},
-        method="POST")
+class SettingsError(Exception):
+    """A setting with a wrong value."""
 
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return response.read()
+
+def exchange_times(settings):
+    """read_seconds and connection_seconds of the settings, the read timeout and the deadline of
+    the exchange with the dashboard. Raises SettingsError when one is not a whole number from 0
+    up, or when connection_seconds is below read_seconds while both are above 0."""
+    times = []
+    for key in ("read_seconds", "connection_seconds"):
+        value = settings.get(key)
+        if not job.is_integer(value) or value < 0:
+            raise SettingsError(f"needs a whole number from 0 up for {key}")
+        times.append(value)
+
+    read_seconds, connection_seconds = times
+    if 0 < connection_seconds < read_seconds:
+        raise SettingsError("needs connection_seconds not below read_seconds when both are above 0")
+
+    return read_seconds, connection_seconds
+
+
+class ExchangeError(Exception):
+    """An exchange with the dashboard that failed: a refusal, a reply that is too large, or the
+    deadline that passed. The message says which."""
+
+
+def read_reply(response, url):
+    """Reads the body of the reply, at most MAX_REPLY_SIZE bytes. Raises ExchangeError when it is
+    larger, by its Content-Length before any of it is read."""
+    too_large = f"The reply of the dashboard at {url} is larger than {MAX_REPLY_SIZE} bytes."
+    if response.length is not None and response.length > MAX_REPLY_SIZE:
+        raise ExchangeError(too_large)
+
+    body = bytearray()
+    while len(body) <= MAX_REPLY_SIZE:
+        chunk = response.read(MAX_REPLY_SIZE + 1 - len(body))
+        if not chunk:
+            break
+        body += chunk
+
+    if len(body) > MAX_REPLY_SIZE:
+        raise ExchangeError(too_large)
+
+    return bytes(body)
+
+
+def send(report, url, token, read_seconds=30, connection_seconds=60):
+    """POSTs the report to the dashboard. Returns the body of the reply. Every read and write
+    times out after read_seconds, and the socket is shut down connection_seconds after the
+    connect started, whatever the exchange is doing; 0 disables each. Raises ExchangeError on a
+    refusal, a reply that is too large or the deadline, and OSError or
+    http.client.HTTPException when the dashboard cannot be reached."""
+    parts = urllib.parse.urlsplit(url)
+    path = parts.path.rstrip("/") + "/report"
+    body = json.dumps(report).encode()
+    headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token}
+    # The connect has no socket yet that the deadline could shut down, so it gets the shorter
+    # of the two.
+    connect_seconds = min([value for value in (read_seconds, connection_seconds) if value], default=None)
+
+    if parts.scheme == "https":
+        connection = http.client.HTTPSConnection(parts.netloc, timeout=connect_seconds)
+    else:
+        connection = http.client.HTTPConnection(parts.netloc, timeout=connect_seconds)
+
+    expired = threading.Event()
+
+    def expire():
+        expired.set()
+        sock = connection.sock
+        if sock is not None:
+            # On the socket itself, also under TLS, so a read or write in progress ends at once.
+            with contextlib.suppress(OSError):
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)
+
+    deadline = None
+    if connection_seconds:
+        deadline = threading.Timer(connection_seconds, expire)
+        deadline.daemon = True
+        deadline.start()
+
+    try:
+        try:
+            connection.connect()
+            if expired.is_set():
+                raise ExchangeError("deadline")
+            connection.sock.settimeout(read_seconds or None)
+            connection.request("POST", path, body, headers)
+            response = connection.getresponse()
+            if not 200 <= response.status < 300:
+                raise ExchangeError(f"The dashboard at {url} refused the report: {response.status} {response.reason}")
+            reply = read_reply(response, url)
+        except (OSError, http.client.HTTPException, ExchangeError):
+            if not expired.is_set():
+                raise
+        # Cut off by the deadline, a reply may also look complete.
+        if expired.is_set():
+            raise ExchangeError(f"The exchange with the dashboard at {url} took longer than connection_seconds, "
+                                f"{connection_seconds} s.")
+        return reply
+    finally:
+        if deadline is not None:
+            deadline.cancel()
+        connection.close()
 
 
 # --- The jobs ------------------------------------------------------------------------------------
@@ -812,13 +918,18 @@ def accept(store, units, signed, manager_keys, host, now):
     has a sequence number above that of the last job accepted and is not more than
     job.AHEAD_LIMIT ahead of now, and stores it as scheduled. It
     cancels a scheduled job with the same command; a running one is left alone. Any other job is
-    ignored, with a line in the log unless it was accepted before."""
+    ignored, with a line in the log unless it was accepted before. The signature, which runs
+    ssh-keygen, is checked last: the other checks look at the fields before they are verified,
+    which only ever refuses a job."""
     try:
-        value = job.verify(signed, manager_keys)
+        if not isinstance(signed, dict) or sorted(signed) != ["job", "signature"]:
+            raise job.JobError("the signed job is not a JSON object with job and signature")
+        job.check(signed["job"])
     except job.JobError as error:
         print(f"Ignoring a job of the dashboard: {error}.", file=sys.stderr)
         return
 
+    value = signed["job"]
     sequence = value["sequence"]
     stored = store.jobs()
     if sequence in stored:
@@ -839,6 +950,12 @@ def accept(store, units, signed, manager_keys, host, now):
               "last job accepted.", file=sys.stderr)
         return
 
+    try:
+        job.verify(signed, manager_keys)
+    except job.JobError as error:
+        print(f"Ignoring a job of the dashboard: {error}.", file=sys.stderr)
+        return
+
     for other, entry in stored.items():
         if entry["state"] == SCHEDULED and entry["signed"]["job"]["command"] == value["command"]:
             units.stop(other)
@@ -855,14 +972,20 @@ def take_reply(store, units, reply, manager_keys, host, now):
     """Takes the reply of the dashboard to a report, with the lock of the store: forgets the ended
     jobs that are not in open, as the dashboard has their end, then accepts the jobs in jobs and
     schedules them. Without manager_keys, or without a highest accepted sequence number while the
-    clock is not synchronised, no job is accepted. Returns False when the reply or manager_keys is
-    malformed."""
+    clock is not synchronised, no job is accepted. Only the first MAX_REPLY_JOBS jobs are looked
+    at; the dashboard hands out the others in the next replies. Returns False when the reply or
+    manager_keys is malformed."""
     if not isinstance(reply, dict) or not isinstance(reply.get("jobs"), list) or not isinstance(reply.get("open"), list):
         print("Error: The reply of the dashboard has no list of jobs and of open jobs.", file=sys.stderr)
         return False
 
+    if not all(job.is_integer(sequence) for sequence in reply["open"]):
+        print("Error: The reply of the dashboard has an entry in open that is not an integer.", file=sys.stderr)
+        return False
+
+    open_jobs = set(reply["open"])
     for sequence, entry in store.jobs().items():
-        if entry["state"] in ENDED_STATES and sequence not in reply["open"]:
+        if entry["state"] in ENDED_STATES and sequence not in open_jobs:
             store.remove(sequence)
 
     # Before any job is accepted, also when this reply has none, so the start is the time of the
@@ -884,7 +1007,12 @@ def take_reply(store, units, reply, manager_keys, host, now):
         print(f"Error: Not accepting jobs: {error}.", file=sys.stderr)
         return False
 
-    for signed in reply["jobs"]:
+    jobs = reply["jobs"][:MAX_REPLY_JOBS]
+    if len(reply["jobs"]) > MAX_REPLY_JOBS:
+        print(f"Ignoring {len(reply['jobs']) - MAX_REPLY_JOBS} more jobs of the dashboard until the next run.",
+              file=sys.stderr)
+
+    for signed in jobs:
         accept(store, units, signed, manager_keys, host, now)
 
     schedule(store, units, now)
@@ -1056,14 +1184,20 @@ def report_and_take_jobs(store, units, settings, token):
                   file=sys.stderr)
             return 1
 
+        try:
+            read_seconds, connection_seconds = exchange_times(settings)
+        except SettingsError as error:
+            print(f"Error: The key {CONFIG_KEY} in {CONFIG_FILE} {error}.", file=sys.stderr)
+            return 1
+
         report = collect(reported_jobs(store.jobs()))
 
         try:
-            body = send(report, url, token)
-        except urllib.error.HTTPError as error:
-            print(f"Error: The dashboard at {url} refused the report: {error.code} {error.reason}", file=sys.stderr)
+            body = send(report, url, token, read_seconds, connection_seconds)
+        except ExchangeError as error:
+            print(f"Error: {error}", file=sys.stderr)
             return 1
-        except (urllib.error.URLError, OSError) as error:
+        except (OSError, http.client.HTTPException) as error:
             print(f"Error: Unable to reach the dashboard at {url}: {error}", file=sys.stderr)
             return 1
 

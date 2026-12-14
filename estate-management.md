@@ -1,13 +1,13 @@
 # Estate management: requirements
 
-The requirements of the estate management of HyprDebian, derived from the implementation of `hd-agent`, `hd-dashboard` and `hd-manager` (with the module `hyprdebian.job` of `hd-base` they share), from ADR 0001 and the glossary, and from the security tickets 20, 21 and 22 in `.scratch/hd-2.0-security/issues/` (03 and 04 of the former `.scratch/security`).
+The requirements of the estate management of HyprDebian, derived from the implementation of `hd-agent`, `hd-dashboard` and `hd-manager` (with the module `hyprdebian.job` of `hd-base` they share), from ADR 0001 and the glossary, and from the security tickets 20, 21, 22 and 23 in `.scratch/hd-2.0-security/issues/` (03 and 04 of the former `.scratch/security`).
 
 Each requirement is marked:
 
 - **[current]**: what the code does today.
 - **[ticket 03]**, **[ticket 04]**: what the security ticket (now 20 and 21) adds or changes. Where a ticket replaces a current requirement, both are listed and the current one says so.
 
-Ticket 03, now implemented and marked [current], made a sequence number the time its job was signed, bounded by the clocks of the estate, instead of a counter the dashboard hands out. Ticket 04, now implemented and marked [current], made the pages of the dashboard survive any report. Ticket 22, implemented and marked [current], gave each connection of the dashboard a read timeout and a deadline, and capped the connections served at the same time.
+Ticket 03, now implemented and marked [current], made a sequence number the time its job was signed, bounded by the clocks of the estate, instead of a counter the dashboard hands out. Ticket 04, now implemented and marked [current], made the pages of the dashboard survive any report. Ticket 22, implemented and marked [current], gave each connection of the dashboard a read timeout and a deadline, and capped the connections served at the same time. Ticket 23, implemented and marked [current], limited the size of the reply the agent reads, the jobs of one reply it looks at, and the time of its exchange with the dashboard.
 
 The token and the way a host registers are replaced in 2.0 by the machine certificate (ticket 11 of `.scratch/hd-2.0-security`): the dashboard takes the host from the certificate of the report, and the token goes. The requirements on the token below describe the code of 1.x.
 
@@ -75,9 +75,16 @@ The estate is every HyprDebian system of the owner on the local network. Estate 
 
 ### Accepting jobs
 
-- **AG-9** [current] The reply is `{"jobs": [signed jobs], "open": [sequence numbers]}`; a reply without both lists is an error.
-- **AG-10** [current] A job is accepted only when (a) its signature verifies against the agent's own `manager_keys`, (b) its host is this host name, and (c) its sequence number is above the highest accepted, and (d) its sequence number is not more than 5 minutes ahead of the agent's clock (SEQ-6). Any other job is ignored with a line in the journal; a job accepted before is ignored silently. Without `manager_keys`, no job is accepted but reports are still sent.
+- **AG-9** [current] The reply is `{"jobs": [signed jobs], "open": [sequence numbers]}`; a reply without both lists, or with an entry of `open` that is not an integer, is an error.
+- **AG-10** [current] A job is accepted only when (a) its signature verifies against the agent's own `manager_keys`, (b) its host is this host name, and (c) its sequence number is above the highest accepted, and (d) its sequence number is not more than 5 minutes ahead of the agent's clock (SEQ-6). Any other job is ignored with a line in the journal; a job accepted before is ignored silently. Without `manager_keys`, no job is accepted but reports are still sent. The signature, which runs `ssh-keygen`, is checked last: a job that is stored already, or fails (b), (c) or (d) on its unverified fields, is ignored without it.
 - **AG-11** [current] Manager keys come only from the agent's configuration, never learned from the dashboard (no trust on first use).
+
+### Limits of the exchange
+
+- **AG-24** [current] The agent reads at most 256 KiB (`MAX_REPLY_SIZE`, the same as the limit of a report) of the reply; a larger one is an error, exit status 1, and no job of it is taken. A `Content-Length` above the limit is refused before any of the body is read.
+- **AG-25** [current] The agent looks at no more than the first 16 jobs (`MAX_REPLY_JOBS`) of a reply, in its order, and ignores the rest with one line in the journal; they come with the next runs.
+- **AG-26** [current] Every read and write of the exchange times out after `read_seconds` (30); the exchange, from the connect to the last byte of the reply, lasts at most `connection_seconds` (60), after which the agent closes the socket and stops with an error.
+- **AG-27** [current] `read_seconds` and `connection_seconds` are settings of hd-agent, whole numbers from 0 up, where 0 disables one; when both are above 0, `connection_seconds` is not below `read_seconds`. A wrong value stops the agent with an error before the report is sent, after the stored jobs are brought up to date.
 - **AG-12** [current] An accepted job is stored, signature included, in `/var/lib/hd-agent/jobs/<sequence>.json` as `scheduled`; the highest accepted number in `/var/lib/hd-agent/sequence`. The state directory is mode 0700.
 - **AG-13** [current] A newer accepted job cancels a still-scheduled job with the same command. A running job is never cancelled.
 - **AG-14** [current] An ended job stays stored and reported until it no longer appears in `open` of a reply, so the dashboard learns every end.
@@ -183,6 +190,7 @@ What the design must guarantee, and the threat each one answers.
 | SEC-14 | An agent never accepts a job signed before it was installed, also after a purge. | Replay of a signed job, which `/api/jobs` publishes, to an agent that lost its state. | ticket 03 |
 | SEC-15 | No report content can break the pages or `/api/hosts`. | Denial of service of the dashboard and of `hd-manager`. | current |
 | SEC-17 | A connection to the dashboard holds a thread at most `connection_seconds`, and at most `max_connections` are served at the same time. | Slow or idle clients, or a flood of connections, tying up the threads of the dashboard. | current |
+| SEC-18 | An agent reads at most 256 KiB of a reply, looks at no more than 16 jobs of it, checks a signature only for a job that passes the other checks, and ends its exchange with the dashboard after `connection_seconds`. | A spoofed or compromised dashboard filling the memory of the agent, which runs as root, starting thousands of `ssh-keygen`, or keeping the agent and the lock of its jobs waiting without end. | current |
 
 Accepted risks, as the code stands: the pages and the API are unauthenticated and show every report (including source addresses) to anyone who can reach the port; transport is plain HTTP on the LAN, so tokens and reports can be read there; the dashboard is a single point of failure for reporting, but not for running jobs already accepted.
 
@@ -198,7 +206,3 @@ Accepted risks, as the code stands: the pages and the API are unauthenticated an
 - **COMP-2** [current] Systems that still run `hd-report` (format 1) are shown, but are never sent jobs; `hd-manager` refuses them. Their waiting jobs expire on the dashboard.
 - **COMP-3** [current] A second manager stays possible: one more key in `manager_keys` of the agents and the dashboard.
 - **COMP-4** [current] The counters used before are far below the time in microseconds, so the first job signed with a time is accepted by every agent and the dashboard; nothing has to be reset.
-
-## 10. Related open tickets
-
-Not part of this summary, but on the same components: 23 (agent reply size limit and a cap on jobs per reply), in `.scratch/hd-2.0-security/issues/`.

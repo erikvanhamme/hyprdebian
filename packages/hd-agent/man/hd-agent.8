@@ -102,11 +102,44 @@ The default is
 without keys the agent sends its reports, but accepts no jobs.
 .B hd-agent run
 reads them again when the turn of the job has come, so a job whose key is taken off the list no longer runs.
+.TP
+.B read_seconds
+Every read and write of the exchange with the dashboard times out after this
+many seconds.
+The default is
+.BR 30 ;
+.B 0
+disables it.
+.TP
+.B connection_seconds
+The exchange with the dashboard, from the connect to the last byte of the
+reply, lasts at most this many seconds; then the agent closes the socket and
+stops with an error, whatever it is doing.
+The default is
+.BR 60 ;
+.B 0
+disables it.
+.PP
+.B read_seconds
+and
+.B connection_seconds
+are whole numbers from 0 up, and when both are above 0,
+.B connection_seconds
+is not below
+.BR read_seconds .
+A wrong
+.B url
+or a wrong value of either stops
+.B hd-agent
+with an error that names the setting, before the report is sent; the stored
+jobs are brought up to date before that.
 .PP
 For example:
 .PP
 .RS
 sudo hd-config-update hd-agent '{"url": "http://dash.example/", "manager_keys": ["ssh-ed25519 AAAA... hd-manager@beast"]}'
+.br
+sudo hd-config-update hd-agent '{"read_seconds": 30, "connection_seconds": 60}'
 .RE
 .SH TOKEN
 The token of the system is in
@@ -171,6 +204,22 @@ signed the job in microseconds, is not more than 5 minutes ahead of the clock
 of this system.
 It ignores any other job; one it accepted before silently, the others with a
 line in the journal.
+The signature is checked last, as it runs
+.BR ssh-keygen :
+a job that is stored already, is for another host or has a sequence number
+that is too low or too far ahead is ignored on its fields alone.
+.PP
+.B hd-agent
+reads at most 256 KiB of the reply; a larger one is an error, and no job of
+it is taken, also when only its
+.B Content-Length
+says so.
+It looks at no more than the first 16 jobs of a reply and ignores the rest
+with a line in the journal; the dashboard hands them out again in the next
+replies.
+A reply whose
+.B open
+has an entry that is not an integer is an error.
 .PP
 Without
 .IR /var/lib/hd-agent/sequence ,

@@ -73,10 +73,15 @@ The settings are the key `hd-agent` of `/etc/hyprdebian/config.json`. The instal
 | --- | --- | --- |
 | `url` | `"http://dash.rsq-online.ddns.net/"` | The URL of the dashboard, `http://` or `https://`. The report goes to `<url>/report`. |
 | `manager_keys` | `[]` | The public keys of the managers, as `hd-manager key` prints them: Ed25519 keys, one per string. A job must be signed by one of them. Without keys the agent sends its reports, but accepts no jobs. |
+| `read_seconds` | `30` | Every read and write of the exchange with the dashboard times out after this many seconds. `0` disables it. |
+| `connection_seconds` | `60` | The exchange with the dashboard, from the connect to the last byte of the reply, lasts at most this many seconds; then the agent closes the socket and stops with an error, whatever it is doing. `0` disables it. |
 
 ```
 sudo hd-config-update hd-agent '{"url": "http://dash.example/", "manager_keys": ["ssh-ed25519 AAAA... hd-manager@beast"]}'
+sudo hd-config-update hd-agent '{"read_seconds": 30, "connection_seconds": 60}'
 ```
+
+`read_seconds` and `connection_seconds` are whole numbers from 0 up, and when both are above 0, `connection_seconds` is not below `read_seconds`. A wrong `url` or a wrong value of either stops `hd-agent` with an error that names the setting, exit status 1, before the report is sent; the stored jobs are brought up to date before that, so they still run.
 
 `hd-agent run` reads `manager_keys` again when the turn of the job has come, so a job whose key is taken off the list no longer runs.
 
@@ -98,6 +103,8 @@ hd-agent run <sequence>
 ```
 sudo hd-agent --print
 ```
+
+It reads at most 256 KiB of the reply. A larger reply is an error, and no job of it is taken; when its `Content-Length` says so, before any of it is read. Every read and write times out after `read_seconds`, and the whole exchange lasts at most `connection_seconds`, see [Settings](#settings), so a dashboard that sends nothing, or one byte at a time, cannot keep the agent, and the lock of its jobs, waiting without end.
 
 It exits with 0 when the report was sent or printed, 1 on an error and 2 on wrong arguments. A job that is ignored is no error.
 
@@ -131,7 +138,9 @@ A job is one command for one system, to run once, not before `not_before` and no
 - its sequence number is higher than that of the last job it accepted. That is checked on the acceptance, not on the run, as the jobs may run in another order;
 - its sequence number, the time the manager signed it in microseconds, is not more than 5 minutes ahead of the clock of the system, so no job can push the sequence beyond the near future.
 
-It ignores any other job; a job it accepted before silently, the others with a line in the journal. Without `manager_keys` it accepts no jobs.
+It ignores any other job; a job it accepted before silently, the others with a line in the journal. Without `manager_keys` it accepts no jobs. The signature is checked last, as it runs `ssh-keygen`: a job that is stored already, is for another host or has a sequence number that is too low or too far ahead is ignored on its fields alone, which only ever refuses a job.
+
+It looks at no more than the first 16 jobs of a reply, and ignores the rest with a line in the journal, such as `Ignoring 3 more jobs of the dashboard until the next run.` The dashboard sends the waiting jobs in the order of their sequence numbers, and a job no longer waits once the agent reports it, so the rest come with the next runs. A reply whose `open` has an entry that is not an integer is an error.
 
 An accepted job is stored, signature included, in `/var/lib/hd-agent/jobs/<sequence>.json`, as `scheduled`, and the highest sequence number accepted in `/var/lib/hd-agent/sequence`. When that file is missing, on a first installation or after a purge, the agent takes the current time as the highest number before it accepts any job, so it never accepts a job signed before it was installed, which the dashboard still hands out to whoever asks. It does that only once the system clock is synchronised, as `timedatectl show -p NTPSynchronized` tells; until then it accepts no job and says so in the journal, but still reports. An existing file stays as it is. A newer job with the same command cancels a job that is still scheduled; a running job is never cancelled.
 
@@ -184,7 +193,7 @@ The report has every stored job, see [What a report holds](#what-a-report-holds)
 Removing the package stops the timer and the timers of the jobs, and keeps the settings, the token and the stored jobs; a job that is running is left alone, and one that waits for its turn does not run. Purging it also removes the key `hd-agent` of `/etc/hyprdebian/config.json` and the stored jobs in `/var/lib/hd-agent`; the token stays.
 
 ## Tests
-The tests are in `packages/hd-agent/tests`: parsing what the system tools print, the version and suite, the scrubs of the pools, the state of Secure Boot, the apt history with rotated logs, the settings, a report of the system the tests run on, which `hd-dashboard` must accept, and sending a report to a local test server. For the jobs: accepting them and each refusal, also of a job more than 5 minutes ahead of the clock, the start of the sequence at the current time without a sequence file and only with a synchronised clock, cancelling, expiry, a job whose time passed, the timers made again after a reboot, a run that was broken off, running a job and checking it again, the jobs running one at a time in their order, the reboot job with each of its results, without rebooting anything, the jobs in the report and their removal, and the states the dashboard learns from the reports. They sign the jobs with test keys that they make in a temporary directory, keep the store in one too and fake the transient units, so they need nothing beyond Python and `ssh-keygen`, and run as a normal user:
+The tests are in `packages/hd-agent/tests`: parsing what the system tools print, the version and suite, the scrubs of the pools, the state of Secure Boot, the apt history with rotated logs, the settings, a report of the system the tests run on, which `hd-dashboard` must accept, and sending a report to a local test server, and the limits of the exchange against a local test server with small limits: a reply above the size limit, with and without `Content-Length`, a dashboard that sends nothing, a reply sent one byte at a time, `0` for each of the two times, and wrong times. For the jobs: accepting them and each refusal, the signature checked last, the cap on the jobs of a reply, also of a job more than 5 minutes ahead of the clock, the start of the sequence at the current time without a sequence file and only with a synchronised clock, cancelling, expiry, a job whose time passed, the timers made again after a reboot, a run that was broken off, running a job and checking it again, the jobs running one at a time in their order, the reboot job with each of its results, without rebooting anything, the jobs in the report and their removal, and the states the dashboard learns from the reports. They sign the jobs with test keys that they make in a temporary directory, keep the store in one too and fake the transient units, so they need nothing beyond Python and `ssh-keygen`, and run as a normal user:
 ```
 cd packages/hd-agent
 make test
