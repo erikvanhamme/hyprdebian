@@ -16,9 +16,11 @@ with
 .BR hd-network-render (8).
 The settings are changed with
 .BR hd-network-iface (8)
-for wired and wifi interfaces and
+for wired and wifi interfaces,
 .BR hd-network-bridge (8)
-for bridges.
+for bridges and
+.BR hd-network-domain (8)
+for the estate domain.
 They read the settings, check the change and write the result with
 .BR hd-config-update (1);
 see
@@ -27,6 +29,10 @@ see
 Installing the package configures nothing: it does not set the key, and it
 does not run
 .BR hd-network-render .
+Only an upgrade from a version before 1.145 may fill in the estate domain,
+see
+.B THE ESTATE DOMAIN
+below.
 .PP
 The package also installs
 .I /usr/lib/systemd/network/10-ethernet.link
@@ -72,6 +78,14 @@ so the boot does not wait for the network;
 .B true
 unmasks it.
 Left out, the service is left as it is.
+.TP
+.B domain
+The estate domain, the domain of the machines of the estate, such as
+.BR example.org :
+a valid domain name in lower case, labels of letters, digits and
+.BR \- ,
+not at the start or the end, joined by dots, at most 253 characters.
+It is not part of the files of systemd-networkd.
 .PP
 An interface with the field
 .B bridge
@@ -119,6 +133,33 @@ The address is stored in the settings, so it never changes, also not when
 the machine-id changes.
 .PP
 Unknown fields are errors, so typing mistakes are caught.
+.SH THE ESTATE DOMAIN
+The field
+.B domain
+is the estate domain, the domain that the machines of the estate share.
+It is the one place on a system that holds it: no file of a package does.
+.BR hd-installer (8)
+sets it to the FQDN without the host name.
+An upgrade of
+.B hd-base
+from a version before 1.145 fills it once from
+.BR "hostname \-d" ,
+in lower case, when the field is missing and
+.B hostname \-d
+gives a name; a domain that
+.B hd-network-domain
+refuses is not set, and the upgrade goes on.
+After that the config is the source: later upgrades leave it alone, also
+when it was cleared.
+.PP
+Nothing reads the domain yet, so it changes nothing on the system.
+.PP
+.BR hd-network-iface ,
+.B hd-network-bridge
+and
+.B hd-network-render
+keep the domain when they write the key, and refuse settings with an
+invalid domain, such as one with upper case letters.
 .SH EXAMPLES
 DHCP on every ethernet interface, and on the wifi interface with a higher
 metric:
@@ -178,6 +219,12 @@ hd-network-iface set enp3s0 \-\-no\-dhcp \e
     \-\-gateway 192.168.1.1 \-\-gateway fd00::1 \-\-dns 192.168.1.1
 .fi
 .RE
+.PP
+The estate domain:
+.PP
+.RS
+hd-network-domain set example.org
+.RE
 .SH FILES
 .TP
 .I /etc/hyprdebian/config.json
@@ -191,8 +238,8 @@ Where the files are rendered.
 The jinja2 templates the files are made from.
 .TP
 .I /usr/lib/hd-network/hd_network.py
-The code that hd-network-render, hd-network-iface and hd-network-bridge
-share: reading, checking and writing the settings.
+The code that hd-network-render, hd-network-iface, hd-network-bridge and
+hd-network-domain share: reading, checking and writing the settings.
 .TP
 .I /usr/lib/systemd/network/10-ethernet.link
 .TQ
@@ -202,6 +249,7 @@ Name ethernet and wifi interfaces by their path.
 .BR hd-base (7),
 .BR hd-network-iface (8),
 .BR hd-network-bridge (8),
+.BR hd-network-domain (8),
 .BR hd-network-render (8),
 .BR hd-config (7),
 .BR hd-config-update (1),

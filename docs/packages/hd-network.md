@@ -1,13 +1,13 @@
 ## Introduction
-The package `hd-base` renders the systemd-networkd files in `/etc/systemd/network` from the key `hd-network` in the hyprdebian configuration, `/etc/hyprdebian/config.json`. The settings are changed with `hd-network-iface` for wired and wifi interfaces and `hd-network-bridge` for bridges, which write them with `hd-config-update` (see [hd-config](hd-config.md)), then applied with `hd-network-render`.
+The package `hd-base` renders the systemd-networkd files in `/etc/systemd/network` from the key `hd-network` in the hyprdebian configuration, `/etc/hyprdebian/config.json`. The settings are changed with `hd-network-iface` for wired and wifi interfaces, `hd-network-bridge` for bridges and `hd-network-domain` for the estate domain, which write them with `hd-config-update` (see [hd-config](hd-config.md)), then applied with `hd-network-render`.
 
-Installing `hd-base` configures nothing: it does not set the key, and it does not run `hd-network-render`.
+Installing `hd-base` configures nothing: it does not set the key, and it does not run `hd-network-render`. Only an upgrade from a version before 1.145 may fill in the estate domain, see [The estate domain](#the-estate-domain).
 
 `hd-base` also installs `/usr/lib/systemd/network/10-ethernet.link` and `20-wifi.link`, which name ethernet and wifi interfaces by their path, such as `enp3s0` and `wlp2s0`, and give them a persistent MAC address. They come before `99-default.link` of systemd, so its naming policy (onboard, slot, then path names) is not used for these interfaces. A file with the same name in `/etc/systemd/network` takes their place.
 
 The initramfs holds a copy of the `.link` files, so the interfaces get the same names from the start of the boot. Installing or upgrading `hd-base` activates the `update-initramfs` trigger of initramfs-tools, which rebuilds it once dpkg is done; this changes no settings.
 
-`hd-base` comes with four man pages for it: `man hd-network` describes the settings, `man hd-network-iface` and `man hd-network-bridge` the commands that change them, and `man hd-network-render` the command that applies them.
+`hd-base` comes with five man pages for it: `man hd-network` describes the settings, `man hd-network-iface`, `man hd-network-bridge` and `man hd-network-domain` the commands that change them, and `man hd-network-render` the command that applies them.
 
 ## Building the package
 The network configuration is part of the package `hd-base`, built from `packages/hd-base`; see [hd-base](hd-base.md). The files involved are:
@@ -15,6 +15,7 @@ The network configuration is part of the package `hd-base`, built from `packages
 packages/hd-base/hd-network-render
 packages/hd-base/hd-network-iface
 packages/hd-base/hd-network-bridge
+packages/hd-base/hd-network-domain
 packages/hd-base/lib/hd_network.py
 packages/hd-base/deb/triggers
 packages/hd-base/templates/hd-network/header.j2
@@ -26,6 +27,8 @@ packages/hd-base/man/hd-network.7
 packages/hd-base/man/hd-network-render.8
 packages/hd-base/man/hd-network-iface.8
 packages/hd-base/man/hd-network-bridge.8
+packages/hd-base/man/hd-network-domain.8
+packages/hd-base/tests/test_network_domain.py
 ```
 ## Settings
 The key `hd-network` holds a JSON object:
@@ -39,7 +42,8 @@ The key `hd-network` holds a JSON object:
         "bridges": {
             "br0": { "mac": "52:54:00:3a:1f:c2" }
         },
-        "wait_online": false
+        "wait_online": false,
+        "domain": "example.org"
     }
 }
 ```
@@ -51,6 +55,7 @@ All its fields are optional:
 | `interfaces` | Maps interface names to their settings. A name may be a glob, such as `en*`; an interface whose exact name is listed uses its own settings, not those of a glob. Interfaces that are not listed are left alone. |
 | `bridges` | Maps bridge names to their settings. |
 | `wait_online` | `false` masks `systemd-networkd-wait-online.service`, so the boot does not wait for the network; `true` unmasks it. Left out, the service is left as it is. |
+| `domain` | The estate domain, the domain of the machines of the estate, such as `example.org`: a valid domain name in lower case, labels of letters, digits and `-`, not at the start or the end, joined by dots, at most 253 characters. It is not part of the files of systemd-networkd. |
 
 An interface with the field `bridge` is a port of that bridge, which must be in `bridges`. It has no other fields and no addresses of its own. A wifi interface, one whose name starts with `wl`, cannot be a port.
 
@@ -93,6 +98,29 @@ sudo hd-network-render
 
 `wait_online` has no command of its own; set it with `hd-config-update`, together with the rest of the key.
 
+## The estate domain
+The field `domain` is the estate domain, the domain that the machines of the estate share. It is the one place on a system that holds it: no file of a package does. The installer sets it to the FQDN without the host name, see [hd-installer](hd-installer.md). An upgrade of `hd-base` from a version before 1.145 fills it once from `hostname -d`, in lower case, when the field is missing and `hostname -d` gives a name; a domain that `hd-network-domain` refuses is not set, and the upgrade goes on. After that the config is the source: later upgrades leave it alone, also when it was cleared.
+
+Nothing reads the domain yet, so it changes nothing on the system.
+
+`hd-network-iface`, `hd-network-bridge` and `hd-network-render` keep the domain when they write the key, and refuse settings with an invalid domain, such as one with upper case letters.
+
+The tests in `packages/hd-base/tests/test_network_domain.py` cover the check of the domain, that the commands keep it when they write the key, the commands of `hd-network-domain`, and the postinst, which fills it from `hostname -d` in lower case, leaves a domain that is set alone, and does so on an upgrade from a version before 1.145 only.
+
+## hd-network-domain
+```
+hd-network-domain show
+hd-network-domain set <domain>
+hd-network-domain clear
+```
+
+`hd-network-domain` manages the estate domain in the settings. `show` prints the domain, and fails when none is set. `set` sets it; a domain that is not valid, or has upper case letters, is refused, and nothing is written. `clear` removes it. There is nothing to render: run nothing afterwards.
+
+```
+sudo hd-network-domain set example.org
+hd-network-domain show
+```
+
 ## hd-network-iface
 ```
 hd-network-iface list
@@ -130,9 +158,9 @@ hd-network-bridge remove <name>
 Ports are added with `hd-network-iface set <interface> --bridge <bridge>`.
 
 ## How the commands change the settings
-`hd-network-iface` and `hd-network-bridge` read all of the key `hd-network` from `/etc/hyprdebian/config.json`, make the change, and check the result the same way `hd-network-render` does. When the check fails, they stop with an error and nothing is written. Otherwise they write the key with `hd-config-update`, or remove it with `hd-config-remove` when nothing is left. `list` and `show` may be run by any user; `set` and `remove` are run as root.
+`hd-network-iface`, `hd-network-bridge` and `hd-network-domain` read all of the key `hd-network` from `/etc/hyprdebian/config.json`, make the change, and check the result the same way `hd-network-render` does. When the check fails, they stop with an error and nothing is written. Otherwise they write the key with `hd-config-update`, or remove it with `hd-config-remove` when nothing is left. `list` and `show` may be run by any user; `set`, `remove` and `clear` are run as root.
 
-They do not change the network itself: run `hd-network-render` afterwards. The three commands share their code for reading, checking and writing the settings, in `/usr/lib/hd-network/hd_network.py`.
+They do not change the network itself: run `hd-network-render` afterwards. The commands share their code for reading, checking and writing the settings, in `/usr/lib/hd-network/hd_network.py`.
 
 ## hd-network-render
 ```
@@ -183,4 +211,5 @@ They get the settings with the defaults filled in: `name`, `bridge` (empty excep
 | `/usr/sbin/hd-network-render` | Renders the files. |
 | `/usr/sbin/hd-network-iface` | Adds, changes and removes interfaces in the settings. |
 | `/usr/sbin/hd-network-bridge` | Adds, changes and removes bridges in the settings. |
-| `/usr/lib/hd-network/hd_network.py` | The code the three commands share. |
+| `/usr/sbin/hd-network-domain` | Sets, shows and clears the estate domain in the settings. |
+| `/usr/lib/hd-network/hd_network.py` | The code the four commands share. |

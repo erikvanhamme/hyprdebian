@@ -48,10 +48,13 @@ pkg_enable_firewall() {
     in_target ufw logging off
 }
 
-# Configures the network with the network commands of hd-base: the wired interface, and the wifi
-# interface with a higher route metric, so the wired one is preferred, both with DHCP. With wifi,
-# the boot does not wait for the network, which may not be in reach.
+# Configures the network with the network commands of hd-base: the estate domain, the FQDN without
+# the host name, then the wired interface, and the wifi interface with a higher route metric, so
+# the wired one is preferred, both with DHCP. With wifi, the boot does not wait for the network,
+# which may not be in reach. valid_fqdn makes sure the FQDN starts with the host name and a dot.
 pkg_network() {
+    in_target hd-network-domain set "${Q_FQDN#"${Q_HOSTNAME}".}" || return 1
+
     if [[ -n "${Q_IFACE}" ]]; then
         in_target hd-network-iface set "${Q_IFACE}" || return 1
     fi

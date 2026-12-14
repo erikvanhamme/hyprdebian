@@ -73,12 +73,20 @@ systemd-tmpfiles makes the lock file of the work lock at boot, from TMPFILES; th
 on every installation and upgrade, so the lock is there without a reboot. It leaves a lock file
 that exists in place, so work that holds the lock keeps it.
 
+Versions before DOMAIN_SINCE had no estate domain in the settings of hd-network. An upgrade from
+such a version fills the field domain of the key hd-network of /etc/hyprdebian/config.json once,
+with hd-network-domain, from the domain that hostname -d gives, in lower case, when the field is
+missing and hostname -d gives a name. After that the config is the source: later upgrades leave
+the field alone, also when it was cleared. A domain that hd-network-domain refuses is not set, and
+the postinst goes on. A first installation does not fill it: the installer sets it.
+
 The Secure Boot keys in /etc/hyprdebian/secboot are generated with hd-secboot --generate when
 they are not there yet. Existing keys are never replaced, so an upgrade or a reinstall keeps keys
 that may already be enrolled in the firmware.
 """
 
 import fnmatch
+import json
 import os
 import shutil
 import subprocess
@@ -139,6 +147,13 @@ INITRDS_TRIGGER = "hd-base-initrds"
 # The timers of hd-base.
 TIMERS = ["hd-zfs-scrub.timer", "hd-zfs-trim.timer", "hd-up.timer"]
 
+# The first version of hd-base with the estate domain in the settings of hd-network, the config
+# that holds them, and the command that sets it.
+DOMAIN_SINCE = "1.145"
+CONFIG_FILE = "/etc/hyprdebian/config.json"
+NETWORK_KEY = "hd-network"
+NETWORK_DOMAIN = "/usr/sbin/hd-network-domain"
+
 # The tmpfiles.d file of the work lock, which holds the path of the lock file.
 TMPFILES = "hd-base.conf"
 
@@ -187,6 +202,41 @@ def rename_sources():
         return
     os.rename(SOURCES_OLD, SOURCES)
     print(f"Renamed {SOURCES_OLD} to {SOURCES}.")
+
+
+def domain_set():
+    """True when the field domain of the key hd-network is in the config. A config that cannot be
+    read counts as one with the domain, so it is left alone."""
+    if not os.path.exists(CONFIG_FILE):
+        return False
+    try:
+        with open(CONFIG_FILE, encoding="utf-8") as f:
+            config = json.load(f)
+    except (OSError, ValueError) as e:
+        print(f"Cannot read {CONFIG_FILE}: {e}")
+        return True
+    settings = config.get(NETWORK_KEY, {}) if isinstance(config, dict) else None
+    if not isinstance(settings, dict):
+        print(f"{NETWORK_KEY} in {CONFIG_FILE} is not a JSON object.")
+        return True
+    return "domain" in settings
+
+
+def fill_domain():
+    """Sets the estate domain from hostname -d, when it is missing and hostname -d gives one."""
+    if domain_set():
+        return
+    try:
+        result = subprocess.run(["hostname", "-d"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"Cannot get the domain with hostname -d: {e}")
+        return
+    domain = result.stdout.strip().lower()
+    if result.returncode != 0 or domain == "":
+        print("hostname -d gives no domain, so the estate domain is not set.")
+        return
+    if subprocess.run([NETWORK_DOMAIN, "set", domain]).returncode != 0:
+        print(f"The estate domain is not set to {domain}.")
 
 
 def link_resolv_conf():
@@ -323,6 +373,8 @@ def main():
         remove_excluded()
     if previous != "" and older_than(previous, MODES_SINCE):
         fix_modes()
+    if previous != "" and older_than(previous, DOMAIN_SINCE):
+        fill_domain()
     subprocess.run(["systemd-tmpfiles", "--create", TMPFILES], check=True)
     link_resolv_conf()
     divert(UNAME, UNAME_DIVERTED)

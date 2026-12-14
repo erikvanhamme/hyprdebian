@@ -1,0 +1,74 @@
+#!/usr/bin/python3
+"""Sets, shows and clears the estate domain in the hyprdebian network settings.
+
+The package hd-base installs this as /usr/sbin/hd-network-domain.
+
+    hd-network-domain show                    show the domain
+    hd-network-domain set <domain>            set the domain
+    hd-network-domain clear                   clear the domain
+
+The domain is the field domain of the key hd-network in /etc/hyprdebian/config.json. This reads
+all of the key, changes the domain, checks the result and writes it with hd-config-update, or
+removes the key with hd-config-remove when nothing is left. The domain is not part of the files
+of systemd-networkd, so there is nothing to render. set and clear are run as root.
+"""
+
+import argparse
+import sys
+
+LIB_DIR = "/usr/lib/hd-network"
+sys.dont_write_bytecode = True
+sys.path.insert(0, LIB_DIR)
+import hd_network as hn
+
+
+def cmd_show(settings, args):
+    checked = hn.check_settings(settings)
+    if checked["domain"] is None:
+        hn.fail(f"{hn.CONFIG_KEY}.domain is not set.")
+    print(checked["domain"])
+
+
+def cmd_set(settings, args):
+    hn.require_root()
+    hn.check_domain("domain", args.domain)
+    if settings.get("domain") == args.domain:
+        print(f"The domain is {args.domain} already.")
+        return
+    settings["domain"] = args.domain
+    hn.check_settings(settings)
+    hn.save_settings(settings)
+    print(f"The domain is set to {args.domain}.")
+
+
+def cmd_clear(settings, args):
+    hn.require_root()
+    if "domain" not in settings:
+        print("No domain is set.")
+        return
+    del settings["domain"]
+    hn.check_settings(settings)
+    hn.save_settings(settings)
+    print("The domain is cleared.")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=f"Set, show and clear the estate domain, the field domain of the key "
+        f"{hn.CONFIG_KEY} in {hn.CONFIG_FILE}.")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    commands.add_parser("show", help="show the domain; an error when none is set")
+
+    set_ = commands.add_parser("set", help="set the domain")
+    set_.add_argument("domain", help="the domain, in lower case, as in example.org")
+
+    commands.add_parser("clear", help="clear the domain")
+
+    args = parser.parse_args()
+    settings = hn.load_settings()
+    {"show": cmd_show, "set": cmd_set, "clear": cmd_clear}[args.command](settings, args)
+
+
+if __name__ == "__main__":
+    main()

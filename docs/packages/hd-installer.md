@@ -113,7 +113,7 @@ A task is a shell function. Tasks run without `set -e`, as they run inside an `i
 | Password | `Q_PASSWORD` | The password of the user, and with encryption the passphrase of the ZFS pool; at least 8 characters, the least that ZFS takes, typed twice and not shown. It is never saved, nor passed in the environment of other commands, so it is asked again on every run. |
 | Full name | `Q_FULLNAME` | The full name of the user, for the GECOS field of `/etc/passwd`; it cannot be empty, nor contain `:` or `,`. |
 | Host name | `Q_HOSTNAME` | `hyprdebian` by default. One DNS label: lower case letters, digits and `-`, not at the start or the end, at most 63 characters. |
-| FQDN | `Q_FQDN` | The fully qualified domain name: the host name, a dot and the domain, in labels like the host name, at most 253 characters. By default the host name followed by the domain `Q_DOMAIN` of the defaults. |
+| FQDN | `Q_FQDN` | The fully qualified domain name: the host name, a dot and the domain, in labels like the host name, at most 253 characters. By default the host name followed by the domain `Q_DOMAIN` of the defaults. The domain, the FQDN without the host name, becomes the estate domain of the system. |
 | Wired interface | `Q_IFACE` | The wired interface, which gets its address with DHCP; by default the first one. Without a wired interface, it is empty, without the question. |
 | Wifi | `Q_WIFI`, `Q_WIFACE` | `true` when wifi is used, not by default, and then the wifi interface, which also gets its address with DHCP; `Q_WIFACE` is empty without wifi. Without a wifi interface, there is no wifi, without the question. |
 | Default settings | `Q_DEBCONF_DEFAULTS` | `true`, by default, when the locale, the time zone, the keyboard and the console font take the defaults of `scripts/defaults.sh`, en_US.UTF-8, Europe/Brussels, an English (US) keyboard and TerminusBold 8x16, without their debconf questions. The defaults are shown before the question. Without the question, `false`, when the answers file has debconf selections of all four packages. |
@@ -142,7 +142,7 @@ The ask helpers in `scripts/helpers.sh`, `helpers-disk.sh` and `helpers-network.
 | `password` | `Q_PASSWORD` | The password, in plain text, at least 8 characters. Keep the file readable only by root, or leave the key out to have the password asked. |
 | `fullname` | `Q_FULLNAME` | The full name. |
 | | `Q_HOSTNAME` | Not a key: the name of the file without its extension. |
-| `domain` | `Q_FQDN` | The domain; the FQDN is the host name, a dot and the domain. |
+| `domain` | `Q_FQDN` | The domain; the FQDN is the host name, a dot and the domain. It becomes the estate domain of the system. |
 | `iface` | `Q_IFACE` | The wired interface, by its path name, such as `enp1s0`. |
 | `wifi` | `Q_WIFI`, `Q_WIFACE` | `false` for no wifi, or the wifi interface by its path name. |
 | `wipe` | the wipe | `true` confirms the wipe of every disk picked at once; `false` aborts. |
@@ -239,7 +239,7 @@ The packages phase installs every marked package in one `apt install`, then runs
 | `pkg_utilities` | Updates the indices of `apt-file` and `command-not-found`. |
 | `pkg_enable_firewall` | Allows ssh in ufw, turns the firewall on and its logging off. ssh is allowed first, so an installation over ssh keeps its connection. |
 | `pkg_root_skel` | Copies `/etc/skel` into `/root`, so root gets the files of hd-base there, such as the aliases and the nano config, as the user does in `u_skel`. |
-| `pkg_network` | Sets the wired interface with `hd-network-iface set`, and the wifi interface with route metric 200, so wired is preferred; with wifi the boot does not wait for the network. Then renders the files with `hd-network-render` and enables `systemd-networkd`. |
+| `pkg_network` | Sets the estate domain, the FQDN without the host name, with `hd-network-domain set`, in the field `domain` of the key `hd-network`; see [hd-network](hd-network.md#the-estate-domain). Sets the wired interface with `hd-network-iface set`, and the wifi interface with route metric 200, so wired is preferred; with wifi the boot does not wait for the network. Then renders the files with `hd-network-render` and enables `systemd-networkd`. |
 | `pkg_esps` | Writes the bootloader, its assets and the UKIs to the EFI system partitions with `update-esps` of the bootloader, signed with the Secure Boot keys of `hd-base`. |
 | `pkg_boot_entries` | Adds the firmware boot entries of the bootloader, `HyprDebian`, or `HyprDebian (primary)` and `HyprDebian (secondary)` on mirrored ESP disks, so the primary comes first in the boot order. Entries with the same label, as of an earlier installation, are removed first. |
 

@@ -31,10 +31,11 @@ renders the
 files from the key
 .BR hd-network ,
 in which
-.BR hd-network-iface (8)
-and
+.BR hd-network-iface (8),
 .BR hd-network-bridge (8)
-change the interfaces and bridges, and the
+and
+.BR hd-network-domain (8)
+change the interfaces, the bridges and the estate domain, and the
 .I .link
 files that name ethernet and wifi interfaces by their path.
 .TP
@@ -284,6 +285,18 @@ installed the files of
 .I etc/
 with the mode of the checkout, and dpkg leaves a conffile as it is when its
 content did not change.
+An upgrade from a version before 1.145 fills the estate domain, the field
+.B domain
+of the key
+.BR hd-network ,
+once from
+.BR "hostname \-d" ,
+in lower case, with
+.BR hd-network-domain (8),
+when the field is missing and
+.B hostname \-d
+gives a name; see
+.BR hd-network (7).
 It diverts
 .I /etc/issue
 of base-files to
@@ -498,6 +511,8 @@ repository key over scp.
 .I /usr/sbin/hd-network-iface
 .TQ
 .I /usr/sbin/hd-network-bridge
+.TQ
+.I /usr/sbin/hd-network-domain
 Render and change the network configuration.
 .TP
 .I /usr/sbin/hd-secboot

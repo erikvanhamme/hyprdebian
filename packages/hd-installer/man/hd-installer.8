@@ -127,6 +127,13 @@ lower case letters, digits and
 .TP
 .B FQDN
 The fully qualified domain name: the host name followed by its domain.
+The domain, the FQDN without the host name, becomes the estate domain, the
+field
+.B domain
+of the key
+.BR hd-network ;
+see
+.BR hd-network (7).
 .TP
 .B Wired interface
 The wired interface, which gets its address with DHCP; by default the
@@ -228,6 +235,7 @@ Leave it out to have it asked.
 .TP
 .B domain
 The domain; the FQDN is the host name, a dot and the domain.
+It becomes the estate domain of the system.
 .TP
 .B iface
 The wired interface, by its path name, such as
@@ -394,6 +402,8 @@ which lets in ssh, copies
 into
 .IR /root ,
 which keeps mode 700,
+sets the estate domain with
+.BR hd-network-domain (8),
 configures the network with
 .BR hd-network-iface (8)
 and

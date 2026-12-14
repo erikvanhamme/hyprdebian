@@ -1,5 +1,5 @@
-"""The settings of hd-network, shared by hd-network-render, hd-network-iface and
-hd-network-bridge.
+"""The settings of hd-network, shared by hd-network-render, hd-network-iface,
+hd-network-bridge and hd-network-domain.
 
 The package hd-base installs this as /usr/lib/hd-network/hd_network.py.
 
@@ -26,6 +26,11 @@ DEFAULT_METRIC = 100
 NAME_RE = re.compile(r"^[A-Za-z0-9._:*?\[\]-]{1,15}$")
 MAC_RE = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$", re.IGNORECASE)
 ADDRESS_FIELDS = ["dhcp", "addresses", "gateway", "dns", "metric"]
+# A label of a domain name: lower case letters, digits and -, not at the start or the end, at most
+# 63 characters. A domain name is one or more labels joined by dots, at most 253 characters.
+DOMAIN_LABEL = r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?"
+DOMAIN_RE = re.compile(rf"{DOMAIN_LABEL}(\.{DOMAIN_LABEL})*")
+DOMAIN_MAX = 253
 
 
 def fail(message):
@@ -84,6 +89,16 @@ def save_settings(settings):
         subprocess.run([CONFIG_REMOVE, CONFIG_KEY], check=True)
 
 
+def valid_domain(name):
+    return (isinstance(name, str) and len(name) <= DOMAIN_MAX
+            and DOMAIN_RE.fullmatch(name) is not None)
+
+
+def check_domain(where, name):
+    if not valid_domain(name):
+        fail(f"{where}: {name!r} is not a valid domain name in lower case, as in example.org.")
+
+
 def check_object(where, value):
     if not isinstance(value, dict):
         fail(f"{where} is not a JSON object.")
@@ -132,14 +147,18 @@ def addressing(where, entry):
 #   bridges     name -> mac (None when missing) and the address fields
 #   interfaces  name -> bridge (None when not a port) and, when not a port, the address fields
 #   wait_online True, False or None
+#   domain      the estate domain, or None when missing
 # Stops with an error on the first problem.
 def check_settings(settings):
-    check_fields(CONFIG_KEY, settings, ["interfaces", "bridges", "wait_online"])
+    check_fields(CONFIG_KEY, settings, ["interfaces", "bridges", "wait_online", "domain"])
     bridges = settings.get("bridges", {})
     interfaces = settings.get("interfaces", {})
     check_object(f"{CONFIG_KEY}.bridges", bridges)
     check_object(f"{CONFIG_KEY}.interfaces", interfaces)
-    checked = {"bridges": {}, "interfaces": {}, "wait_online": settings.get("wait_online")}
+    checked = {"bridges": {}, "interfaces": {}, "wait_online": settings.get("wait_online"),
+               "domain": settings.get("domain")}
+    if "domain" in settings:
+        check_domain(f"{CONFIG_KEY}.domain", checked["domain"])
 
     for name, entry in bridges.items():
         where = f"{CONFIG_KEY}.bridges.{name}"

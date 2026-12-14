@@ -1,0 +1,83 @@
+.TH HD-NETWORK-DOMAIN 8 "December 2026" "hd-base" "HyprDebian"
+.SH NAME
+hd-network-domain \- set, show and clear the estate domain in the hyprdebian network settings
+.SH SYNOPSIS
+.B hd-network-domain show
+.br
+.B hd-network-domain set
+.I domain
+.br
+.B hd-network-domain clear
+.SH DESCRIPTION
+.B hd-network-domain
+manages the estate domain, the field
+.B domain
+of the key
+.B hd-network
+in
+.IR /etc/hyprdebian/config.json .
+See
+.BR hd-network (7)
+for the settings and where the domain comes from.
+.PP
+It reads all the network settings, makes the change, checks the result the
+same way
+.BR hd-network-render (8)
+does, and writes it with
+.BR hd-config-update (1).
+When the check fails, nothing is written.
+When no settings are left, the key is removed with
+.BR hd-config-remove (1).
+.PP
+The domain is not part of the files of systemd-networkd, so there is
+nothing to render afterwards.
+.PP
+.B set
+and
+.B clear
+are run as root.
+.SH COMMANDS
+.TP
+.B show
+Print the domain.
+An error when no domain is set.
+.TP
+.BI set " domain"
+Set the domain, such as
+.BR example.org .
+It must be a valid domain name in lower case: labels of letters, digits and
+.BR \- ,
+not at the start or the end, joined by dots, at most 253 characters.
+Any other is refused, also one with upper case letters.
+.TP
+.B clear
+Remove the domain from the settings.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show a short help and exit.
+.SH EXIT STATUS
+0 when the command succeeded, 1 on an error, such as an invalid domain or
+.B show
+without a domain, 2 on wrong arguments.
+.SH FILES
+.TP
+.I /etc/hyprdebian/config.json
+The configuration.
+.SH EXAMPLES
+Set the domain and show it:
+.PP
+.RS
+.nf
+hd-network-domain set example.org
+hd-network-domain show
+.fi
+.RE
+.SH SEE ALSO
+.BR hd-network (7),
+.BR hd-network-iface (8),
+.BR hd-network-bridge (8),
+.BR hd-config-update (1),
+.BR hostname (1)
+.SH AUTHOR
+Erik Van Hamme <erik.vanhamme@gmail.com>

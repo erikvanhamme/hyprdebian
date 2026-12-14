@@ -58,6 +58,7 @@ R is read-only, U user-level, O owner-only. The man page of each command has its
 | `hd-reboot`, `hd-poweroff` | Reboot or power off. | O |
 | `hd-config-update`, `hd-config-remove` | Set or remove a key of the configuration (`man hd-config`). | U for the user; O with sudo |
 | `hd-network-iface`, `hd-network-bridge` | The interfaces and bridges of the key `hd-network`. | `list`, `show` R; the rest O |
+| `hd-network-domain` | The estate domain in the key `hd-network`. | `show` R; the rest O |
 | `hd-network-render` | Writes the systemd-networkd files. | `-n` R; the rest O |
 | `hd-link-repo` | Shows or switches the repository and suite of apt. | no arguments R; the rest O |
 | `hd-firmware` | Lists the firmware packages the hardware needs. | R; `--install` O |

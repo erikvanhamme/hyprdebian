@@ -53,6 +53,8 @@
 #                                             interfaces in the settings
 #                 /usr/sbin/hd-network-bridge adds, changes and removes
 #                                             bridges in the settings
+#                 /usr/sbin/hd-network-domain sets, shows and clears the
+#                                             estate domain in the settings
 #                 /usr/sbin/hd-secboot        generates the Secure Boot keys,
 #                                             writes them in the firmware and
 #                                             turns Secure Boot on and off
@@ -201,7 +203,8 @@ COMMANDS := hd-up hd-reboot-check hd-reboot hd-poweroff hd-sync-skel hd-config-u
 BINARIES := hd-mdview
 # The commands for root, installed in /usr/sbin.
 SBIN_COMMANDS := hd-issue hd-link-repo hd-network-render \
-	hd-network-iface hd-network-bridge hd-secboot hd-firmware hd-harden hd-zfs-passphrase
+	hd-network-iface hd-network-bridge hd-network-domain hd-secboot hd-firmware hd-harden \
+	hd-zfs-passphrase
 # The command of the initrd, the initramfs-tools hook that puts it there, the script of init-top
 # that checks the recovery password, and the conf-hook that sets the umask of the initrds.
 LIB_DIR := /usr/lib/$(DEB_NAME)
@@ -225,6 +228,7 @@ MANPAGES := man/hd-base.7 man/hd-up.1 man/hd-reboot-check.1 man/hd-reboot.1 man/
 	man/hd-issue.8 man/hd-link-repo.8 man/hd-firmware.8 man/hd-harden.8 man/hd-zfs-passphrase.8 man/hd-rollback.8 \
 	man/hd-config.7 man/hd-config-update.1 man/hd-config-remove.1 \
 	man/hd-network.7 man/hd-network-render.8 man/hd-network-iface.8 man/hd-network-bridge.8 \
+	man/hd-network-domain.8 \
 	man/hd-secboot.7 man/hd-secboot.8
 
 # The C++ tests: each tests/test_<name>.cpp is a binary of its own, linked with TEST_SOURCES, the
