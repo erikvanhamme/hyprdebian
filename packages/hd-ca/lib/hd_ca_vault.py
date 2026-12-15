@@ -12,6 +12,11 @@ file, so hd-ca init takes them over as they are:
     intermediates/<serial>.pem, .key        the intermediates that have not expired
     host-ca, user-ca (and .pub)             the online ssh CA keys, the copy for the issuer
     standby-host-ca, standby-user-ca (.pub) the standby ssh CA keys
+    repository/<name>/primary.pgp          the OpenPGP primary key of a repository, secret,
+                                            alone, for repo and repo-dev (BLD-1, BLD-3)
+    repository/<name>/keyring.pgp          its public keyring: the primary with every subkey
+                                            and revocation, what hyprdebian-archive-keyring ships
+    repository/<name>/subkeys/<fpr>.pgp    the secret signing subkeys that have not expired
     history                                 one line per change of the vault
     SHA256SUMS                              the manifest of every other file
 
@@ -23,6 +28,11 @@ ca takes from it leaves the session as the export, issuer.age: a tar.gz of EXPOR
 intermediates, never root.key or a standby private key, encrypted with age -p under a passphrase
 used for this one transfer, which age makes when it is left empty. hd-ca init and hd-ca update
 decrypt it on the console of ca, in memory, see Export.
+
+The signing subkeys of the repositories leave the session the same way, as <name>-signing.age
+(repo-signing.age, repo-dev-signing.age): the public keyring and the secret subkeys that have not
+expired, without the primary, which hd-repo-key import takes on the repository host. The OpenPGP
+steps run gpg on a home of their own in a temporary folder of the vault, removed at their end.
 """
 
 import base64
@@ -33,6 +43,7 @@ import io
 import os
 import re
 import secrets
+import shutil
 import stat
 import subprocess
 import tarfile
@@ -44,6 +55,8 @@ import hd_ca
 AGE = "/usr/bin/age"
 QRENCODE = "/usr/bin/qrencode"
 ZBARIMG = "/usr/bin/zbarimg"
+GPG = "/usr/bin/gpg"
+GPGCONF = "/usr/bin/gpgconf"
 
 DAY = 24 * 3600
 # The lifetimes of the root, an intermediate and a break-glass certificate (CA-2, CA-3, §18.4).
@@ -66,6 +79,29 @@ IGNORED = {"lost+found"}
 PAPER_FILES = [ROOT_KEY, ROOT, ROOT_CRL,
                STANDBY_CA["host"], STANDBY_CA["host"] + ".pub",
                STANDBY_CA["user"], STANDBY_CA["user"] + ".pub"]
+
+# The OpenPGP keys of the repositories (BLD-1 to BLD-3): a primary key without expiry that only
+# certifies, and signing subkeys of 1 year, each repository with its own, by the name of its role.
+REPOSITORY_DIR = "repository"
+REPOSITORIES = {"repo": "HyprDebian Repository", "repo-dev": "HyprDebian Dev Repository"}
+REPOSITORY_PRIMARY = "primary.pgp"
+REPOSITORY_KEYRING = "keyring.pgp"
+REPOSITORY_SUBKEYS = "subkeys"
+SUBKEY_LIFETIME = 365 * DAY
+# The public keyrings, by the names they have in /usr/share/keyrings and in the anchors.
+KEYRING_NAMES = {"repo": "hyprdebian-archive-keyring.pgp", "repo-dev": "hyprdebian-dev-archive-keyring.pgp"}
+SIGNING_EXPORT = "{name}-signing.age"
+FINGERPRINT = re.compile(r"^[0-9A-F]{40}$")
+
+
+def repository_paper_files(names):
+    """The files of the primary keys of the repositories on the paper copy."""
+    return [f"{REPOSITORY_DIR}/{name}/{REPOSITORY_PRIMARY}" for name in names]
+
+
+def is_paper_file(name):
+    return name in PAPER_FILES or name in repository_paper_files(REPOSITORIES)
+
 
 # The export for the issuer on ca: these files and every intermediate with its key. The online ssh
 # CA keys, which the issuer holds anyway (CA-7), and only the public standby keys, for the anchors.
@@ -289,6 +325,11 @@ class Vault:
             for kind in ("host", "user"):
                 fingerprint = ssh_fingerprint(self.path(names[kind] + ".pub"))
                 lines.append(f"{label + ' ' + kind + ' CA:':<17}{fingerprint or 'none'}")
+        for name in self.repositories():
+            primary, subkeys = self.repository_keys(name)
+            lines.append(f"{'Key of ' + name + ':':<17}{primary}")
+            for subkey in subkeys:
+                lines.append(f"{'':<17}subkey {subkey_text(subkey, self.now())}")
         return lines
 
     # The steps.
@@ -410,7 +451,8 @@ class Vault:
     def anchors(self, output):
         """Writes the public anchors for the first manager into the folder output:
         estate-root.pem, host-ca.pub and user-ca.pub, each of these with the online key and then
-        the standby key. Returns the paths."""
+        the standby key, and the public keyrings of the repositories the vault has keys of, by
+        the names of KEYRING_NAMES. Returns the paths."""
         self.check()
         os.makedirs(output, exist_ok=True)
         written = [os.path.join(output, "estate-root.pem")]
@@ -419,14 +461,23 @@ class Vault:
             lines = "".join(self.read(names[kind] + ".pub") for names in (ONLINE_CA, STANDBY_CA))
             written.append(os.path.join(output, f"{kind}-ca.pub"))
             hd_ca.write_file(written[-1], lines, 0o644)
+        for name in self.repositories():
+            written.append(os.path.join(output, KEYRING_NAMES[name]))
+            hd_ca.write_file(written[-1], self.repository_keyring(name), 0o644)
         return written
 
     # The paper copy and the export.
 
     def paper_archive(self):
-        """The files of the paper copy as a tar.gz, the same bytes for the same files."""
+        """The files of the paper copy as a tar.gz, the same bytes for the same files. The
+        primary keys of the repositories are on it, not their subkeys or keyrings: the subkeys
+        change every year, and the keyring is on every system."""
         self.check()
-        return self._archive(PAPER_FILES)
+        return self._archive(self.paper_files())
+
+    def paper_files(self):
+        """The files of the paper copy: PAPER_FILES and the primary keys of the repositories."""
+        return PAPER_FILES + repository_paper_files(self.repositories())
 
     def export_archive(self):
         """The files of the export for the issuer as a tar.gz: EXPORT_FILES and every
@@ -452,6 +503,156 @@ class Vault:
                 info.mtime = 0
                 archive.addfile(info, io.BytesIO(content))
         return data.getvalue()
+
+    # The OpenPGP keys of the repositories.
+
+    def repositories(self):
+        """The repositories the vault has a primary key of, in the order of REPOSITORIES."""
+        return [name for name in REPOSITORIES
+                if os.path.exists(self.path(REPOSITORY_DIR, name, REPOSITORY_PRIMARY))]
+
+    def repository_init(self):
+        """Makes the primary key of the repository and of the dev repository, each with a first
+        signing subkey of 1 year (BLD-1, BLD-3). Returns {name: (primary fingerprint, subkey)}."""
+        self.check()
+        domain = self.domain()
+        for name in REPOSITORIES:
+            if os.path.lexists(self.path(REPOSITORY_DIR, name)):
+                raise VaultError(f"the vault has the keys of {name} already")
+        os.makedirs(self.path(REPOSITORY_DIR), mode=0o700, exist_ok=True)
+        made = {}
+        for name, label in REPOSITORIES.items():
+            # The keys of a repository come into place whole, or not at all.
+            folder = tempfile.mkdtemp(prefix=".new-", dir=self.path(REPOSITORY_DIR))
+            try:
+                os.makedirs(os.path.join(folder, REPOSITORY_SUBKEYS), mode=0o700)
+                with GpgHome(self.path_, self.now()) as gpg:
+                    gpg.run(["--quick-gen-key", f"{label} {name}.{domain}", "ed25519", "cert", "never"])
+                    primary = gpg.primaries()[0]
+                    subkey = gpg.add_subkey(primary, self.now())
+                    hd_ca.write_file(os.path.join(folder, REPOSITORY_PRIMARY),
+                                     gpg.run(["--export-secret-keys", primary + "!"]), 0o600)
+                    hd_ca.write_file(os.path.join(folder, REPOSITORY_KEYRING),
+                                     gpg.run(["--export", primary]), 0o644)
+                    hd_ca.write_file(os.path.join(folder, REPOSITORY_SUBKEYS, subkey["fingerprint"] + ".pgp"),
+                                     gpg.run(["--export-secret-subkeys", subkey["fingerprint"] + "!"]), 0o600)
+                os.rename(folder, self.path(REPOSITORY_DIR, name))
+            except BaseException:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise
+            made[name] = (primary, subkey)
+        self._record("repo-init: " + "; ".join(f"{name} primary {primary}, subkey {subkey['fingerprint']} "
+                                                f"until {date(subkey['expires'])}"
+                                                for name, (primary, subkey) in made.items()))
+        return made
+
+    def repository_keys(self, name):
+        """The fingerprint of the primary key of a repository and its subkeys, oldest first, each
+        a dict with fingerprint, created, expires (Unix timestamps), revoked and secret (whether
+        the vault holds its secret key)."""
+        with self._repository_home(name, need_keyring=False) as (gpg, primary):
+            subkeys = gpg.subkeys(primary)
+        for subkey in subkeys:
+            subkey["secret"] = os.path.exists(self._subkey_file(name, subkey["fingerprint"]))
+        return primary, subkeys
+
+    def repository_keyring(self, name):
+        """The public keyring of a repository, as bytes."""
+        self._check_repository(name)
+        with open(self.path(REPOSITORY_DIR, name, REPOSITORY_KEYRING), "rb") as f:
+            return f.read()
+
+    def repository_subkey(self, name, keyring=None):
+        """Makes a new signing subkey of 1 year for a repository (BLD-2) and removes the secret
+        subkeys that have expired or are revoked. keyring is the public keyring of the
+        repository from a system, for a vault restored from paper, which has none. Returns the new
+        subkey and the fingerprints of those removed."""
+        self.check()
+        now = self.now()
+        with self._repository_home(name, keyring) as (gpg, primary):
+            subkey = gpg.add_subkey(primary, now)
+            keyring_data = gpg.run(["--export", primary])
+            secret = gpg.run(["--export-secret-subkeys", subkey["fingerprint"] + "!"])
+            subkeys = gpg.subkeys(primary)
+        os.makedirs(self.path(REPOSITORY_DIR, name, REPOSITORY_SUBKEYS), mode=0o700, exist_ok=True)
+        hd_ca.write_file(self._subkey_file(name, subkey["fingerprint"]), secret, 0o600)
+        hd_ca.write_file(self.path(REPOSITORY_DIR, name, REPOSITORY_KEYRING), keyring_data, 0o644)
+        removed = self._remove_old_subkeys(name, subkeys, now)
+        self._record(f"repo-subkey {name}: subkey {subkey['fingerprint']} until {date(subkey['expires'])}"
+                     + (f", removed the secret of {', '.join(removed)}" if removed else ""))
+        return subkey, removed
+
+    def repository_revoke(self, name, fingerprint):
+        """Revokes a subkey of a repository as compromised, so no signature of it counts any more,
+        whatever time it gives (BLD-2), and removes its secret. Returns the subkeys that are still
+        valid."""
+        self.check()
+        fingerprint = fingerprint.replace(" ", "").upper()
+        now = self.now()
+        with self._repository_home(name) as (gpg, primary):
+            subkeys = {subkey["fingerprint"]: subkey for subkey in gpg.subkeys(primary)}
+            if fingerprint not in subkeys:
+                raise VaultError(f"{fingerprint} is not a subkey of {name}")
+            if subkeys[fingerprint]["revoked"]:
+                raise VaultError(f"the subkey {fingerprint} of {name} is revoked already")
+            gpg.revoke_subkey(primary, fingerprint)
+            keyring_data = gpg.run(["--export", primary])
+            subkeys = gpg.subkeys(primary)
+        hd_ca.write_file(self.path(REPOSITORY_DIR, name, REPOSITORY_KEYRING), keyring_data, 0o644)
+        self._remove_old_subkeys(name, subkeys, now)
+        valid = [subkey for subkey in subkeys if subkey_valid(subkey, now)]
+        self._record(f"repo-revoke {name}: subkey {fingerprint} revoked as compromised")
+        return valid
+
+    def signing_archive(self, name):
+        """What the repository host takes: the public keyring of the repository followed by every
+        secret subkey that is valid, as gpg --import reads them. Never the primary."""
+        self.check()
+        primary, subkeys = self.repository_keys(name)
+        valid = [subkey for subkey in subkeys if subkey_valid(subkey, self.now()) and subkey["secret"]]
+        if not valid:
+            raise VaultError(f"the vault holds no valid signing subkey of {name}: make one with repo-subkey")
+        data = self.repository_keyring(name)
+        for subkey in valid:
+            with open(self._subkey_file(name, subkey["fingerprint"]), "rb") as f:
+                data += f.read()
+        return data, valid
+
+    def _check_repository(self, name):
+        if name not in REPOSITORIES:
+            raise VaultError(f"{name} is not a repository: give {' or '.join(REPOSITORIES)}")
+        if name not in self.repositories():
+            raise VaultError(f"the vault has no keys of {name}: make them with repo-init")
+
+    def _subkey_file(self, name, fingerprint):
+        return self.path(REPOSITORY_DIR, name, REPOSITORY_SUBKEYS, fingerprint + ".pgp")
+
+    def _repository_home(self, name, keyring=None, need_keyring=True):
+        """A gpg home with the primary key of a repository, its public keyring (that of the vault,
+        or the file keyring when the vault has none) and the secret subkeys of the vault, as a
+        context of (GpgHome, primary fingerprint). Without need_keyring, a vault without a keyring
+        gives the primary key alone."""
+        self._check_repository(name)
+        folder = self.path(REPOSITORY_DIR, name)
+        if os.path.exists(os.path.join(folder, REPOSITORY_KEYRING)):
+            keyring = os.path.join(folder, REPOSITORY_KEYRING)
+        elif keyring is None and need_keyring:
+            raise VaultError(f"the vault has no public keyring of {name}, as after a restore from paper: "
+                             f"give {KEYRING_NAMES[name]} of a system with --keyring")
+        subkeys = os.path.join(folder, REPOSITORY_SUBKEYS)
+        files = [os.path.join(folder, REPOSITORY_PRIMARY)]
+        if os.path.isdir(subkeys):
+            files += [os.path.join(subkeys, entry) for entry in sorted(os.listdir(subkeys))]
+        return RepositoryHome(self.path_, self.now(), keyring, files)
+
+    def _remove_old_subkeys(self, name, subkeys, now):
+        removed = []
+        for subkey in subkeys:
+            path = self._subkey_file(name, subkey["fingerprint"])
+            if not subkey_valid(subkey, now) and os.path.exists(path):
+                os.unlink(path)
+                removed.append(subkey["fingerprint"])
+        return removed
 
     # Helpers.
 
@@ -503,6 +704,125 @@ class Vault:
         write_manifest(self.path_)
 
 
+class GpgHome:
+    """A home of gpg of its own in a temporary folder of the vault, so a secret key never leaves
+    the stick, removed with its agent at the end. gpg takes the time of the vault."""
+
+    def __init__(self, parent, now):
+        self.parent = parent
+        self.now = now
+        self.path = None
+
+    def __enter__(self):
+        if not os.path.exists(GPG):
+            raise VaultError(f"{GPG} is not installed")
+        self.path = tempfile.mkdtemp(prefix=".gpg-", dir=self.parent)
+        return self
+
+    def __exit__(self, *exception):
+        subprocess.run([GPGCONF, "--homedir", self.path, "--kill", "all"], capture_output=True)
+        shutil.rmtree(self.path, ignore_errors=True)
+
+    def run(self, arguments, input=None):
+        command = [GPG, "--homedir", self.path, "--batch", "--no-tty", "--yes", "--pinentry-mode", "loopback",
+                   "--passphrase", "", "--faked-system-time", str(self.now)]
+        result = subprocess.run(command + arguments, input=input, capture_output=True)
+        if result.returncode != 0:
+            errors = [line for line in result.stderr.decode(errors="replace").splitlines()
+                      if "faked system time" not in line]
+            raise VaultError(f"gpg {arguments[0]} failed: {' '.join(errors).strip()}")
+        return result.stdout
+
+    def records(self, *arguments):
+        output = self.run(["--with-colons", "--fixed-list-mode"] + list(arguments)).decode()
+        return [line.split(":") for line in output.splitlines()]
+
+    def primaries(self):
+        """The fingerprints of the primary keys in the home."""
+        found = []
+        previous = None
+        for record in self.records("--list-keys"):
+            if record[0] == "fpr" and previous == "pub":
+                found.append(record[9])
+            previous = record[0]
+        return found
+
+    def subkeys(self, primary):
+        """The signing subkeys of the primary key, oldest first: fingerprint, created, expires,
+        revoked."""
+        found = []
+        current = None
+        for record in self.records("--list-keys", primary):
+            if record[0] == "sub":
+                current = {"created": int(record[5]), "expires": int(record[6]) if record[6] else None,
+                           "revoked": record[1] == "r", "signs": "s" in record[11]}
+            elif record[0] == "fpr" and current is not None:
+                current["fingerprint"] = record[9]
+                if current.pop("signs"):
+                    found.append(current)
+                current = None
+        found.sort(key=lambda subkey: subkey["created"])
+        return found
+
+    def add_subkey(self, primary, now):
+        """Adds an Ed25519 signing subkey of SUBKEY_LIFETIME. Returns it."""
+        before = {subkey["fingerprint"] for subkey in self.subkeys(primary)}
+        self.run(["--quick-add-key", primary, "ed25519", "sign", f"seconds={SUBKEY_LIFETIME}"])
+        new = [subkey for subkey in self.subkeys(primary) if subkey["fingerprint"] not in before]
+        if len(new) != 1:
+            raise VaultError("gpg made no new subkey")
+        return new[0]
+
+    def revoke_subkey(self, primary, fingerprint):
+        """Revokes the subkey with the reason that it is compromised, the hard revocation that also
+        voids its older signatures."""
+        commands = f"key {fingerprint}\nrevkey\ny\n1\nstolen or lost\n\ny\nsave\n"
+        self.run(["--command-fd", "0", "--edit-key", primary], input=commands.encode())
+        if not [subkey for subkey in self.subkeys(primary) if subkey["fingerprint"] == fingerprint
+                and subkey["revoked"]]:
+            raise VaultError(f"gpg did not revoke {fingerprint}")
+
+
+class RepositoryHome:
+    """A GpgHome with the keys of a repository imported, as a context of (GpgHome, primary
+    fingerprint). The public keyring must be of the same primary key as primary.pgp."""
+
+    def __init__(self, parent, now, keyring, files):
+        self.home = GpgHome(parent, now)
+        self.keyring = keyring
+        self.files = files
+
+    def __enter__(self):
+        gpg = self.home.__enter__()
+        try:
+            keyring_primaries = None
+            if self.keyring is not None:
+                gpg.run(["--import", self.keyring])
+                keyring_primaries = gpg.primaries()
+            gpg.run(["--import"] + self.files)
+            primaries = gpg.primaries()
+            if len(primaries) != 1 or keyring_primaries not in (None, primaries):
+                raise VaultError(f"{self.keyring} is not the keyring of the primary key {primaries[-1]}")
+        except BaseException:
+            self.home.__exit__(None, None, None)
+            raise
+        return gpg, primaries[0]
+
+    def __exit__(self, *exception):
+        self.home.__exit__(*exception)
+
+
+def subkey_valid(subkey, now):
+    return not subkey["revoked"] and (subkey["expires"] is None or subkey["expires"] > now)
+
+
+def subkey_text(subkey, now):
+    state = ", revoked" if subkey["revoked"] else ", expired" if not subkey_valid(subkey, now) else ""
+    secret = "" if subkey.get("secret", True) or state else ", no secret in the vault"
+    return (f"{subkey['fingerprint']} {date(subkey['created'])[:10]} to "
+            f"{date(subkey['expires'])[:10] if subkey['expires'] else 'never'}{state}{secret}")
+
+
 def make_x509_key():
     return hd_ca.openssl(["genpkey", "-algorithm", "EC", "-pkeyopt", f"ec_paramgen_curve:{X509_CURVE}"])
 
@@ -552,6 +872,17 @@ def write_export(output, armour):
     """Writes the encrypted export into the folder output as EXPORT, 0600. Returns its path."""
     os.makedirs(output, exist_ok=True)
     path = os.path.join(output, EXPORT)
+    if os.path.lexists(path):
+        raise VaultError(f"{path} exists already")
+    hd_ca.write_file(path, armour, 0o600)
+    return path
+
+
+def write_signing_export(output, name, armour):
+    """Writes the encrypted signing subkeys of a repository into the folder output as
+    <name>-signing.age, 0600. Returns its path."""
+    os.makedirs(output, exist_ok=True)
+    path = os.path.join(output, SIGNING_EXPORT.format(name=name))
     if os.path.lexists(path):
         raise VaultError(f"{path} exists already")
     hd_ca.write_file(path, armour, 0o600)
@@ -655,7 +986,7 @@ def write_paper(vault, output, armour):
     domain = vault.domain()
     stamp = datetime.datetime.fromtimestamp(vault.now(), datetime.timezone.utc).strftime("%Y-%m-%d")
     title = (f"HyprDebian offline vault of {domain}: paper copy of {stamp}\n"
-             f"Encrypted with age -p under the vault passphrase. Files: {' '.join(PAPER_FILES)}\n"
+             f"Encrypted with age -p under the vault passphrase. Files: {' '.join(vault.paper_files())}\n"
              "Restore with: hd-ca vault restore <folder> <this text or photos of the QR codes>\n"
              "Each line: its number, the line, and the first 4 hex digits of its SHA-256.")
     written = []
@@ -778,10 +1109,12 @@ def restore(output, archive):
     names = []
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
         for member in tar.getmembers():
-            if not member.isfile() or member.name not in PAPER_FILES:
+            if not member.isfile() or not is_paper_file(member.name):
                 raise VaultError(f"the paper copy holds {member.name}, which is not a file of the paper copy")
             content = tar.extractfile(member).read()
-            hd_ca.write_file(os.path.join(output, member.name), content, member.mode & 0o644)
+            path = os.path.join(output, member.name)
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            hd_ca.write_file(path, content, member.mode & 0o644)
             names.append(member.name)
     write_manifest(output)
     return names

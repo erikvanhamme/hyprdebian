@@ -1,0 +1,22 @@
+[Unit]
+Description=Update of the HyprDebian Package Repository on Request
+Documentation=man:hd-repo-update(1) man:hd-repo-key(8)
+
+# Started by hd-repo-update.socket for each connection of hd-repo-update(1), run by the upload
+# account repo or by root. It runs as repo-sign, the signing user, which alone can read the
+# signing subkey, so repo asks for an update but never signs itself (BLD-1). The request and the
+# answer go over the connection. It writes the repository, takes the packages out of the inboxes
+# and writes the signature of the checksums of the ISO, and may snapshot /srv/hd-repo.
+[Service]
+User=repo-sign
+Group=repo-sign
+ExecStart=/usr/lib/hd-repo/update --request
+StandardInput=socket
+StandardOutput=socket
+StandardError=socket
+RuntimeMaxSec=2h
+ProtectSystem=strict
+ReadWritePaths=/srv/hd-repo /var/lib/hd-repo/inbox /var/lib/hd-repo-sign
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

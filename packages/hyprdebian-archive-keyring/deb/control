@@ -1,0 +1,15 @@
+Package: hyprdebian-archive-keyring
+Version: @VERSION@
+Architecture: all
+Maintainer: Erik Van Hamme <erik.vanhamme@gmail.com>
+Installed-Size: @INSTALLED_SIZE@
+Section: admin
+Priority: optional
+Description: HyprDebian keyrings of the repositories of the estate
+ The public OpenPGP keys with which apt checks the HyprDebian repositories of
+ the estate: /usr/share/keyrings/hyprdebian-archive-keyring.pgp for repo and
+ /usr/share/keyrings/hyprdebian-dev-archive-keyring.pgp for repo-dev. Each
+ holds the primary key of its repository, which lives in the offline vault,
+ with its signing subkeys of 1 year and their revocations. A new subkey, or
+ the revocation of a stolen one, comes with a new version of this package,
+ which the repository still signs with the old subkey.

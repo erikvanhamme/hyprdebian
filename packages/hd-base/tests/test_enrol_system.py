@@ -176,6 +176,7 @@ class TestInstall(Enrolment):
         self.assertIn("Suites: unstable\n", sources)
         self.assertIn("Signed-By: /usr/share/keyrings/hyprdebian-archive-keyring.pgp\n", sources)
         self.assertEqual(root.read("usr/share/keyrings/hyprdebian-archive-keyring.pgp"), "keyring\n")
+        self.assertEqual(root.read("usr/share/keyrings/hyprdebian-dev-archive-keyring.pgp"), "dev keyring\n")
         # apt trusts only the estate root for both repositories, and checks the CRL file (TLS-4).
         apt_conf = root.read("etc/apt/apt.conf.d/60hyprdebian-estate")
         for host in ("repo", "repo-dev"):
@@ -193,6 +194,26 @@ class TestInstall(Enrolment):
         sources = root.read("etc/apt/sources.list.d/hyprdebian.sources")
         self.assertIn(f"URIs: https://repo-dev.{DOMAIN}/\n", sources)
         self.assertIn("Suites: trixie\n", sources)
+        # repo-dev has a primary key and a keyring of its own (BLD-3).
+        self.assertIn("Signed-By: /usr/share/keyrings/hyprdebian-dev-archive-keyring.pgp\n", sources)
+
+    def test_the_keyring_package_keeps_its_keyrings(self):
+        # Once hyprdebian-archive-keyring is installed, it keeps the keyrings up to date (BLD-2).
+        root, folder = self.new_root(packages=["hd-base", "hd-agent", "hyprdebian-archive-keyring"])
+        for name in ("hyprdebian-archive-keyring.pgp", "hyprdebian-dev-archive-keyring.pgp"):
+            root.write(f"usr/share/keyrings/{name}", "newer\n")
+        self.enrol_root(root, folder)
+        for name in ("hyprdebian-archive-keyring.pgp", "hyprdebian-dev-archive-keyring.pgp"):
+            self.assertEqual(root.read(f"usr/share/keyrings/{name}"), "newer\n")
+
+    def test_without_the_keyring_of_repo_dev(self):
+        root, folder = self.new_root()
+        request = self.prepare(root, folder)
+        os.remove(os.path.join(folder, "hyprdebian-dev-archive-keyring.pgp"))
+        code, output = self.install(root, folder, self.sign(request))
+        self.assertEqual(code, 1)
+        self.assertIn("hyprdebian-dev-archive-keyring.pgp", output)
+        self.assertFalse(root.exists("etc/hyprdebian/ca/estate-root.pem"))
 
     def test_the_server_certificate_of_the_repository(self):
         # nginx serves the new certificate at once; the site comes with hd-repo-site.path.

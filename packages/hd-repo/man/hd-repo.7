@@ -17,19 +17,26 @@ It only hosts packages; they are built elsewhere.
 .PP
 Installing the package sets everything up:
 .IP \(bu 2
-the user
+the upload account
 .BR repo ,
-which uploads packages and maintains the repository;
+which uploads packages and asks for an update;
 .IP \(bu 2
 an inbox per suite in
 .IR /var/lib/hd-repo/inbox ;
 .IP \(bu 2
-the repository in
-.IR /srv/hd-repo ;
+the signing user
+.BR repo\-sign ,
+which
+.B repo
+cannot reach, with the home of the signing subkeys
+.IR /var/lib/hd-repo-sign/gnupg ,
+see
+.BR "THE SIGNING SUBKEYS" ;
 .IP \(bu 2
-the signing key in
-.IR /etc/hyprdebian/hd-repo/gnupg ,
-generated on the first installation when there is none;
+the repository in
+.IR /srv/hd-repo ,
+owned by
+.BR repo\-sign ;
 .IP \(bu 2
 the nginx site
 .IR /etc/nginx/sites-available/hd-repo ,
@@ -40,6 +47,14 @@ role is there, see
 .BR HTTPS ;
 the default site of nginx, on port 80, is disabled;
 .IP \(bu 2
+.BR hd-repo-update.socket ,
+through which
+.B repo
+asks for an update, which
+.B hd-repo-update@.service
+runs as
+.BR repo\-sign ;
+.IP \(bu 2
 .BR hd-repo-update.timer ,
 which signs the repository again every day at 23:00, see
 .BR "SIGNING AGAIN EVERY DAY" ;
@@ -48,13 +63,19 @@ which signs the repository again every day at 23:00, see
 which enables the nginx site as soon as enrolment installs the server
 certificate.
 .PP
-The first, empty indices of both suites are made and signed during the
-installation, so the repository works as soon as the installation is done.
-An upgrade from a version before 0.5 removes the public key
-.I /srv/hd-repo/hyprdebian\-archive\-keyring.pgp
-from the web root: the key is now in
-.IR /var/lib/hd-repo ,
-where systems copy it over ssh.
+The package makes no key: the signing subkey comes from the offline vault
+with
+.BR "hd-repo-key import" (8),
+and the indices are signed during the installation only when there is one.
+An upgrade from a version before 0.8 hands the pool and the indices to
+.BR repo\-sign ,
+removes the public key that 1.x exported for
+.BR hd-link-repo ,
+and puts the key of 1.x in
+.I /etc/hyprdebian/hd-repo/gnupg
+out of the reach of
+.BR repo ,
+root 0700; delete it once every system is enrolled.
 .SH SETTING UP
 .B repo
 logs in with
@@ -78,11 +99,14 @@ The SSH server is recommended, not required, by
 install
 .B openssh-server
 when it is missing.
-Systems also need it to link to the repository: they copy the public key
-over ssh, see
-.BR "USING THE REPOSITORY" .
+.PP
+Take the signing subkey from the offline vault before the enrolment of the
+host, whose last step runs
+.B apt\-get update
+against the repository, see
+.BR "THE SIGNING SUBKEYS" .
 .SH ADDING PACKAGES
-Copy the packages to the inbox of their suite, then run
+Copy the packages to the inbox of their suite, then ask for an update with
 .BR hd-repo-update (1)
 as
 .BR repo :
@@ -103,7 +127,8 @@ in the home directory of
 A package built for trixie goes in the first, one built for unstable in the
 second; a package that fits both is copied to both.
 .PP
-.B hd-repo-update
+The update, run as
+.BR repo\-sign ,
 checks every package in the inboxes, moves them into the pool of their suite,
 replacing older versions of the same package, and makes and signs the indices.
 A package that is not valid, or not for amd64 or all, stops the update before
@@ -124,9 +149,10 @@ at 23:00, away from the nightly build of
 .BR hd-buildserver (8)
 at 5:00.
 The service runs
-.B hd-repo-update \-\-sign\-only
+.I /usr/lib/hd-repo/update
+.B \-\-sign\-only
 as
-.BR repo .
+.BR repo\-sign .
 With
 .BR Persistent=true ,
 a day the host was off is caught up at the next boot.
@@ -156,61 +182,18 @@ A system in an estate is linked to
 .BI https://repo. domain /
 or
 .BI https://repo-dev. domain /
-by its enrolment from a manager, which pushes the keyring and writes the apt
-source; apt trusts only the estate root for those names and checks the CRL
-file of the Estate CA.
+by its enrolment from a manager, which pushes the keyrings of both
+repositories, writes the apt source and installs
+.BR hyprdebian-archive-keyring (7),
+which keeps the keyrings up to date; apt trusts only the estate root for those
+names and checks the CRL file of the Estate CA.
 .BR hd-link-repo (8)
-then switches between the two, and the suite, without copying anything.
-.PP
-Without the anchors of an estate, as on 1.x, a client needs the public key and an apt source.
-Copy the key from the repository host with scp, from
-.IR /var/lib/hd-repo ,
-where
-.B hd-repo-update
-exports it; nginx does not serve it:
-.PP
-.RS
-.nf
-scp you@repo.example:/var/lib/hd\-repo/hyprdebian\-archive\-keyring.pgp .
-sudo install \-m 0644 hyprdebian\-archive\-keyring.pgp \e
-    /usr/share/keyrings/hyprdebian\-archive\-keyring.pgp
-.fi
-.RE
-.PP
-and add
-.IR /etc/apt/sources.list.d/hyprdebian.sources :
-.PP
-.RS
-.nf
-Types: deb
-URIs: https://repo.example/
-Suites: unstable
-Components: main
-Signed\-By: /usr/share/keyrings/hyprdebian\-archive\-keyring.pgp
-Architectures: amd64
-.fi
-.RE
-.PP
-For trixie, set
-.B Suites
-to
-.BR trixie .
-On a HyprDebian system,
-.BR hd-link-repo (8)
-does both: it copies the key with scp as the user who ran sudo, logging in
-under the same name on the host of the URL, so that user needs an ssh login
-there.
-.PP
-The trust in the key rests on that ssh login and on the host key of the
-repository in the
-.I known_hosts
-of the user, not on the network: someone who can change the traffic cannot
-hand a client a key of their own.
-Systems linked before hd-base 1.136 downloaded the key over HTTP and keep
-that key until
-.B sudo hd-link-repo
-.I url
-is run on them once; nothing migrates them.
+then switches between the two, and the suite, without copying anything;
+.B Signed\-By
+names the keyring of the repository the source points at.
+The repository no longer exports a public key for the
+.B hd-link-repo
+of 1.x: a system of 1.x gets the keyrings with its enrolment.
 .SH LAYOUT
 .RS
 .nf
@@ -225,8 +208,7 @@ is run on them once; nothing migrates them.
 .fi
 .RE
 .PP
-The public key is not in it: it is
-.IR /var/lib/hd-repo/hyprdebian\-archive\-keyring.pgp .
+It holds no key.
 Each directory in
 .I dists
 holds
@@ -248,42 +230,60 @@ and for unstable by its name or as
 When
 .I /srv/hd-repo
 is a ZFS dataset of its own,
-.B hd-repo-update
-takes a snapshot of it before it adds packages, so an update can be undone
-with
+the update takes a snapshot of it before it adds packages, so an update can
+be undone with
 .BR "zfs rollback" .
 The installation lets
-.B repo
+.B repo\-sign
 take those snapshots when the dataset already exists.
 When the dataset is made later, allow it by hand:
 .PP
 .RS
 .nf
-sudo zfs allow \-u repo snapshot,mount rpool/hd\-repo
+sudo zfs allow \-u repo\-sign snapshot,mount rpool/hd\-repo
 .fi
 .RE
-.SH THE SIGNING KEY
-Every client trusts the key in
-.IR /etc/hyprdebian/hd-repo/gnupg .
-It has no passphrase, so updates can sign without asking for one.
-Back it up: there is no rollover to another key.
-A new key means a new repository:
-.B apt update
-fails on every client until it is linked again with
-.B sudo hd-link-repo
-.IR url ,
-which copies the new public key, as in
-.BR "USING THE REPOSITORY" .
-.PP
-Removing the package keeps everything, but masks the timer and
-.BR hd-repo-site.path .
-Purging it removes the user
+.SH THE SIGNING SUBKEYS
+The repository is signed with a signing subkey of 1 year of the primary key
+of the repository, which lives only in the offline vault and which the
+systems trust through
+.B Signed\-By
+(BLD-1); the dev repository has a primary key of its own.
+The subkeys are in
+.IR /var/lib/hd-repo-sign/gnupg ,
+the gpg home of the signing user
+.BR repo\-sign ,
+0700, without a passphrase.
+Only
+.B repo\-sign
+and root can read them:
 .BR repo ,
-its home directory with the inboxes and the exported public key, and the
-nginx site, but keeps
-.I /srv/hd-repo
-and the key, so a new installation takes them over and exports the public key
-again.
+the upload account, cannot, and runs no update itself; an update runs as
+.BR repo\-sign ,
+started by
+.B hd-repo-update.socket
+or the timer.
+.PP
+.BR "hd-repo-key import" (8)
+takes them from the export of a session of the offline vault,
+.BR "hd-repo-key show"
+shows them.
+Of the valid subkeys, the oldest that is valid for more than 30 more days
+signs, so a new subkey takes over by itself 30 days before the old one
+expires, once the new version of
+.BR hyprdebian-archive-keyring (7)
+with it has reached the systems.
+A revoked subkey never signs.
+.PP
+Removing the package keeps everything, but masks the timer, the socket and
+.BR hd-repo-site.path .
+Purging it removes the users
+.B repo
+and
+.B repo\-sign
+with their homes, the inboxes and the subkeys, and the nginx site, but keeps
+.IR /srv/hd-repo .
+The subkeys come back from the vault.
 .SH HTTPS
 nginx serves the repository on port 443 alone, with TLS 1.3 alone, with the
 server certificate of the role
@@ -325,7 +325,7 @@ signs
 .I SHA256SUMS
 into
 .IR SHA256SUMS.gpg
-with the repository key at every run.
+with the signing subkey at every run.
 Check a download against the keyring of the repository with
 .BR sqv (1),
 which apt checks its sources with:
@@ -340,22 +340,26 @@ sha256sum \-c SHA256SUMS
 .SH FILES
 .TP
 .I /srv/hd-repo
-The repository, served by nginx.
+The repository, served by nginx, owned by
+.BR repo\-sign .
 .TP
 .I /var/lib/hd-repo
 The home directory of
 .BR repo .
 .TP
-.I /var/lib/hd-repo/hyprdebian\-archive\-keyring.pgp
-The public key, which systems copy with scp.
-.TP
 .I /var/lib/hd-repo/inbox/trixie
 .TQ
 .I /var/lib/hd-repo/inbox/unstable
-The inboxes.
+The inboxes, owned by
+.BR repo ,
+group
+.BR repo\-sign .
+.TP
+.I /var/lib/hd-repo-sign/gnupg
+The signing subkeys.
 .TP
 .I /etc/hyprdebian/hd-repo/gnupg
-The signing key.
+The key of 1.x, root 0700 after the upgrade.
 .TP
 .I /etc/nginx/sites-available/hd-repo
 The nginx site, a conffile.
@@ -377,15 +381,33 @@ once the certificate is there.
 The live ISO,
 .I SHA256SUMS
 and
-.IR SHA256SUMS.gpg .
+.IR SHA256SUMS.gpg ;
+owned by
+.BR repo ,
+group
+.BR repo\-sign .
+.TP
+.I /usr/lib/hd-repo/update
+The update, run as
+.BR repo\-sign .
+.TP
+.I /usr/lib/systemd/system/hd-repo-update.socket
+.TQ
+.I /usr/lib/systemd/system/hd-repo-update@.service
+Run an update that
+.BR hd-repo-update (1)
+asks for, as
+.BR repo\-sign .
 .TP
 .I /usr/lib/systemd/system/hd-repo-update.timer
 .TQ
 .I /usr/lib/systemd/system/hd-repo-update.service
 Sign the repository again every day at 23:00, as
-.BR repo .
+.BR repo\-sign .
 .SH SEE ALSO
 .BR hd-repo-update (1),
+.BR hd-repo-key (8),
+.BR hyprdebian-archive-keyring (7),
 .BR apt-ftparchive (1),
 .BR hd-link-repo (8),
 .BR hd-cert-renew (8),

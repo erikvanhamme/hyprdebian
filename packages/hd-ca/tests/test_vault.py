@@ -644,5 +644,181 @@ class TestPaper(VaultTestCase):
         self.assertIn("could not decrypt", output)
 
 
+@unittest.skipUnless(os.path.exists(hd_ca_vault.GPG), "gpg is not installed")
+class TestRepositoryKeys(VaultTestCase):
+    """The OpenPGP keys of the repositories (BLD-1 to BLD-3)."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = time.time()
+        self.vault = hd_ca_vault.Vault(self.path, clock=lambda: self.now)
+        self.made = self.vault.repository_init()
+
+    def packets(self, data):
+        return subprocess.run(["gpg", "--list-packets"], input=data, capture_output=True).stdout.decode()
+
+    def read_bytes(self, name):
+        with open(os.path.join(self.path, name), "rb") as f:
+            return f.read()
+
+    def test_init(self):
+        self.assertEqual(sorted(self.made), ["repo", "repo-dev"])
+        self.assertNotEqual(self.made["repo"][0], self.made["repo-dev"][0])
+        for name, (primary, subkey) in self.made.items():
+            folder = f"repository/{name}"
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.path, folder)).st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.path, folder, "primary.pgp")).st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.path, folder, "keyring.pgp")).st_mode), 0o644)
+            # The primary key alone, secret; the keyring public; the subkey secret, without the primary.
+            packets = self.packets(self.read_bytes(f"{folder}/primary.pgp"))
+            self.assertIn(":secret key packet:", packets)
+            self.assertNotIn("sub key packet", packets)
+            self.assertNotIn("secret", self.packets(self.read_bytes(f"{folder}/keyring.pgp")))
+            packets = self.packets(self.read_bytes(f"{folder}/subkeys/{subkey['fingerprint']}.pgp"))
+            self.assertIn(":secret sub key packet:", packets)
+            self.assertIn("gnu-dummy", packets)
+            self.assertAlmostEqual(subkey["expires"] - subkey["created"], 365 * DAY, delta=2)
+            self.assertEqual(self.vault.repository_keys(name), (primary, [dict(subkey, secret=True)]))
+        hd_ca_vault.check_folder(self.path)
+        self.assertRegex(self.read("history"), r"repo-init: repo primary [0-9A-F]{40}, subkey [0-9A-F]{40} ")
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "has the keys of repo already"):
+            self.vault.repository_init()
+
+    def test_primary_only_certifies_and_the_subkey_only_signs(self):
+        keyring = os.path.join(self.path, "repository", "repo", "keyring.pgp")
+        with tempfile.TemporaryDirectory() as home:
+            records = run(["gpg", "--homedir", home, "--batch", "--with-colons", "--show-keys", keyring]).stdout
+        pub = [line.split(":") for line in records.splitlines() if line.startswith(("pub:", "sub:"))]
+        self.assertEqual([(record[0], record[11]) for record in pub], [("pub", "cSC"), ("sub", "s")])
+        self.assertEqual(pub[0][6], "")
+
+    def test_subkey_rollover(self):
+        old = self.made["repo"][1]
+        self.now += 300 * DAY
+        new, removed = self.vault.repository_subkey("repo")
+        self.assertEqual(removed, [])
+        primary, subkeys = self.vault.repository_keys("repo")
+        self.assertEqual([subkey["fingerprint"] for subkey in subkeys], [old["fingerprint"], new["fingerprint"]])
+        self.assertAlmostEqual(new["created"], self.now, delta=5)
+        # A year later the old secret goes with the next subkey; the keyring keeps the public part.
+        self.now += 360 * DAY
+        newest, removed = self.vault.repository_subkey("repo")
+        self.assertEqual(removed, [old["fingerprint"]])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.path, "repository", "repo", "subkeys"))),
+                         sorted([new["fingerprint"] + ".pgp", newest["fingerprint"] + ".pgp"]))
+        self.assertEqual(len(self.vault.repository_keys("repo")[1]), 3)
+        # repo-dev is not touched.
+        self.assertEqual(len(self.vault.repository_keys("repo-dev")[1]), 1)
+        hd_ca_vault.check_folder(self.path)
+
+    def test_revoke(self):
+        old = self.made["repo"][1]["fingerprint"]
+        new, _ = self.vault.repository_subkey("repo")
+        valid = self.vault.repository_revoke("repo", old.lower())
+        self.assertEqual([subkey["fingerprint"] for subkey in valid], [new["fingerprint"]])
+        subkeys = {subkey["fingerprint"]: subkey for subkey in self.vault.repository_keys("repo")[1]}
+        self.assertTrue(subkeys[old]["revoked"])
+        self.assertFalse(os.path.exists(os.path.join(self.path, "repository", "repo", "subkeys", old + ".pgp")))
+        self.assertIn("revoked", hd_ca_vault.subkey_text(subkeys[old], self.now))
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "revoked already"):
+            self.vault.repository_revoke("repo", old)
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "is not a subkey of repo"):
+            self.vault.repository_revoke("repo", self.made["repo-dev"][1]["fingerprint"])
+        hd_ca_vault.check_folder(self.path)
+
+    def test_signing_archive(self):
+        data, subkeys = self.vault.signing_archive("repo")
+        self.assertEqual([subkey["fingerprint"] for subkey in subkeys], [self.made["repo"][1]["fingerprint"]])
+        packets = self.packets(data)
+        self.assertIn(":secret sub key packet:", packets)
+        # The primary key is only a stub in it, never the secret.
+        for block in packets.split(":secret key packet:")[1:]:
+            self.assertIn("gnu-dummy", block.split(":user ID packet:")[0])
+        self.vault.repository_revoke("repo", subkeys[0]["fingerprint"])
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "no valid signing subkey of repo"):
+            self.vault.signing_archive("repo")
+
+    def test_anchors_have_the_keyrings(self):
+        output = os.path.join(self.dir, "anchors")
+        self.vault.anchors(output)
+        for name, file_name in hd_ca_vault.KEYRING_NAMES.items():
+            with open(os.path.join(output, file_name), "rb") as f:
+                self.assertEqual(f.read(), self.vault.repository_keyring(name))
+
+    def test_summary(self):
+        lines = self.vault.summary()
+        self.assertIn(f"Key of repo:     {self.made['repo'][0]}", lines)
+        self.assertTrue(any(line.strip().startswith(f"subkey {self.made['repo-dev'][1]['fingerprint']} ")
+                            for line in lines))
+
+    def test_paper_holds_the_primary_keys(self):
+        archive = self.vault.paper_archive()
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+            self.assertEqual(tar.getnames(), hd_ca_vault.PAPER_FILES + ["repository/repo/primary.pgp",
+                                                                       "repository/repo-dev/primary.pgp"])
+        restored = os.path.join(self.dir, "restored")
+        hd_ca_vault.restore(restored, archive)
+        hd_ca_vault.compare(restored, self.path, same=False)
+        # A vault from paper makes a new subkey with the keyring of a system, as it has none.
+        vault = hd_ca_vault.Vault(restored, clock=lambda: self.now)
+        self.assertIn(f"Key of repo:     {self.made['repo'][0]}", vault.summary())
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "give hyprdebian-archive-keyring.pgp of a system"):
+            vault.repository_subkey("repo")
+        keyring = self.write("keyring.pgp", "")
+        with open(keyring, "wb") as f:
+            f.write(self.vault.repository_keyring("repo-dev"))
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "is not the keyring of the primary key"):
+            vault.repository_subkey("repo", keyring)
+        with open(keyring, "wb") as f:
+            f.write(self.vault.repository_keyring("repo"))
+        new, _ = vault.repository_subkey("repo", keyring)
+        self.assertEqual([subkey["fingerprint"] for subkey in vault.repository_keys("repo")[1]],
+                         [self.made["repo"][1]["fingerprint"], new["fingerprint"]])
+
+    def test_commands(self):
+        result = self.hd_ca("repo-subkey", self.path, "repo-dev")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stdout, r"Made the signing subkey [0-9A-F]{40} of repo-dev, until ")
+        old = self.made["repo-dev"][1]["fingerprint"]
+        result = self.hd_ca("repo-revoke", self.path, "repo-dev", old, "--yes")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"subkey {old} ", result.stdout)
+        result = self.hd_ca("repo-init", self.path)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("has the keys of repo already", result.stderr)
+        result = self.hd_ca("repo-subkey", self.path, "other")
+        self.assertEqual(result.returncode, 2)
+
+    @unittest.skipUnless(os.path.exists(hd_ca_vault.AGE), "age is not installed")
+    def test_export_for_the_repository_host(self):
+        transfer = os.path.join(self.dir, "transfer")
+        status, output = run_in_terminal([sys.executable, HD_CA, "vault", "repo-export", self.path, "repo",
+                                          transfer], PASSPHRASE)
+        self.assertEqual(status, 0, output)
+        path = os.path.join(transfer, "repo-signing.age")
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        pid, terminal = pty.fork()
+        if pid == 0:
+            os.execv(hd_ca_vault.AGE, [hd_ca_vault.AGE, "-d", "-o", os.path.join(self.dir, "plain"), path])
+        data = b""
+        while True:
+            try:
+                chunk = os.read(terminal, 1024)
+            except OSError:
+                break
+            if not chunk:
+                break
+            data += chunk
+            if chunk.rstrip().endswith(b":"):
+                os.write(terminal, PASSPHRASE.encode() + b"\n")
+        os.waitpid(pid, 0)
+        with open(os.path.join(self.dir, "plain"), "rb") as f:
+            self.assertEqual(f.read(), self.vault.signing_archive("repo")[0])
+        status, output = run_in_terminal([sys.executable, HD_CA, "vault", "repo-export", self.path, "repo",
+                                          transfer], PASSPHRASE)
+        self.assertEqual(status, 1)
+        self.assertIn("exists already", output)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,22 +1,33 @@
 #!/usr/bin/env bash
-# postinst of hd-repo: sets up the user repo, its inboxes, the repository in /srv/hd-repo and
-# the signing key, makes and signs the indices, lets nginx serve the repository on 443 once the
-# server certificate is there, and enables and starts hd-repo-update.timer, which signs it again
-# every day, and hd-repo-site.path, which enables the nginx site when enrolment installs the
-# certificate. Running it again, on an upgrade or a reinstall, keeps the key and the packages.
+# postinst of hd-repo: sets up the upload account repo with its inboxes, the signing user
+# repo-sign with the home of its subkeys, and the repository in /srv/hd-repo; signs the indices
+# when there is a subkey; lets nginx serve the repository on 443 once the server certificate is
+# there; and enables and starts hd-repo-update.timer, which signs it again every night,
+# hd-repo-update.socket, through which repo asks for an update, and hd-repo-site.path, which
+# enables the nginx site when enrolment installs the certificate. Running it again, on an upgrade
+# or a reinstall, keeps the subkeys and the packages.
+#
+# The subkeys come from the offline vault with hd-repo-key import (BLD-1); the package makes no
+# key. The key of a 1.x repository, in OLD_GNUPGHOME and owned by repo, is put out of the reach of
+# repo, root 0700: nothing signs with it any more.
 set -euo pipefail
 
 REPO_USER="repo"
 REPO_HOME="/var/lib/hd-repo"
 INBOX_DIR="${REPO_HOME}/inbox"
+SIGN_USER="repo-sign"
+SIGN_HOME="/var/lib/hd-repo-sign"
+GNUPGHOME="${SIGN_HOME}/gnupg"
 SUITES=(trixie unstable)
 REPO_DIR="/srv/hd-repo"
-CONF_DIR="/etc/hyprdebian/hd-repo"
-GNUPGHOME="${CONF_DIR}/gnupg"
-UNITS=(hd-repo-update.timer hd-repo-site.path)
-# Where versions before 0.5 exported the public key, in the web root, from where systems
-# downloaded it over HTTP. hd-repo-update now exports it to /var/lib/hd-repo, for scp.
-OLD_KEY_FILE="${REPO_DIR}/hyprdebian-archive-keyring.pgp"
+ISO_DIR="${REPO_DIR}/iso"
+UNITS=(hd-repo-update.timer hd-repo-update.socket hd-repo-site.path)
+# What versions before 0.8 had: the key of the repository, made on the host, and its public key,
+# exported for hd-link-repo of 1.x; and before 0.5 the public key in the web root.
+OLD_GNUPGHOME="/etc/hyprdebian/hd-repo/gnupg"
+OLD_KEY_FILES=("${REPO_HOME}/hyprdebian-archive-keyring.pgp" "${REPO_DIR}/hyprdebian-archive-keyring.pgp")
+# The lock of the updates of repo before 0.8; repo-sign has its own.
+OLD_LOCK_FILE="${REPO_HOME}/update.lock"
 
 # configure is the only action that installs the package; the abort-* actions undo a failed
 # upgrade or removal.
@@ -24,54 +35,68 @@ if [[ "${1:-}" != "configure" ]]; then
     exit 0
 fi
 
-# repo logs in with ssh to upload packages and to run hd-repo-update, so it has a shell.
+# repo logs in with ssh to upload packages and to ask for an update, so it has a shell.
 if ! id -u "${REPO_USER}" > /dev/null 2>&1; then
     echo "Creating the user ${REPO_USER}..."
     useradd --system --user-group --home-dir "${REPO_HOME}" --shell /bin/bash \
         --comment "hyprdebian package repository" "${REPO_USER}"
 fi
-
-# A purge removes the user but keeps the repository and the key, so a new user takes them over.
-install -d -o "${REPO_USER}" -g "${REPO_USER}" -m 0755 "${REPO_HOME}" "${INBOX_DIR}"
-for suite in "${SUITES[@]}"; do
-    install -d -o "${REPO_USER}" -g "${REPO_USER}" -m 0755 "${INBOX_DIR}/${suite}"
-done
-install -d -o "${REPO_USER}" -g "${REPO_USER}" -m 0700 "${REPO_HOME}/.ssh"
-install -d -o "${REPO_USER}" -g "${REPO_USER}" -m 0755 "${REPO_DIR}"
-chown -R "${REPO_USER}:${REPO_USER}" "${REPO_DIR}"
-install -d -m 0755 "${CONF_DIR}"
-install -d -o "${REPO_USER}" -g "${REPO_USER}" -m 0700 "${GNUPGHOME}"
-chown -R "${REPO_USER}:${REPO_USER}" "${GNUPGHOME}"
-
-# The key has no passphrase, so the updates can sign without asking for one.
-if runuser -u "${REPO_USER}" -- gpg --homedir "${GNUPGHOME}" --batch --list-secret-keys --with-colons 2>/dev/null | grep -q '^sec'; then
-    echo "Keeping the signing key in ${GNUPGHOME}."
-else
-    echo "Generating the signing key in ${GNUPGHOME}..."
-    host=$(hostname -f 2>/dev/null || hostname)
-    runuser -u "${REPO_USER}" -- gpg --homedir "${GNUPGHOME}" --batch --passphrase '' \
-        --quick-gen-key "HyprDebian Repository <hd-repo@${host}>" ed25519 sign never
+# repo-sign never logs in: units start the updates as it.
+if ! id -u "${SIGN_USER}" > /dev/null 2>&1; then
+    echo "Creating the signing user ${SIGN_USER}..."
+    useradd --system --user-group --home-dir "${SIGN_HOME}" --shell /usr/sbin/nologin \
+        --comment "hyprdebian package repository signing" "${SIGN_USER}"
 fi
 
-# Lets repo snapshot the repository when it is a ZFS dataset; ZFS needs mount next to snapshot.
+# A purge removes the users but keeps the repository and the subkeys, so new users take them over.
+# The inboxes belong to repo, which uploads into them; repo-sign takes the packages out of them.
+install -d -o "${REPO_USER}" -g "${REPO_USER}" -m 0755 "${REPO_HOME}" "${INBOX_DIR}"
+for suite in "${SUITES[@]}"; do
+    install -d -o "${REPO_USER}" -g "${SIGN_USER}" -m 0775 "${INBOX_DIR}/${suite}"
+done
+install -d -o "${REPO_USER}" -g "${REPO_USER}" -m 0700 "${REPO_HOME}/.ssh"
+# The pool and the indices belong to repo-sign; the folder of the ISO to repo, which uploads it,
+# with the group repo-sign, which writes the signature of its checksums there.
+install -d -o "${SIGN_USER}" -g "${SIGN_USER}" -m 0755 "${REPO_DIR}"
+find "${REPO_DIR}" -xdev -path "${ISO_DIR}" -prune -o -exec chown -h "${SIGN_USER}:${SIGN_USER}" {} +
+install -d -o "${REPO_USER}" -g "${SIGN_USER}" -m 0775 "${ISO_DIR}"
+chown -hR "${REPO_USER}:${SIGN_USER}" "${ISO_DIR}"
+install -d -o "${SIGN_USER}" -g "${SIGN_USER}" -m 0700 "${SIGN_HOME}" "${GNUPGHOME}"
+chown -R "${SIGN_USER}:${SIGN_USER}" "${SIGN_HOME}"
+
+for file in "${OLD_KEY_FILES[@]}"; do
+    if [[ -e "${file}" ]]; then
+        echo "Removing the public key of 1.x ${file}: the keyring comes from enrolment and hyprdebian-archive-keyring."
+        rm -f "${file}"
+    fi
+done
+rm -f "${OLD_LOCK_FILE}"
+if [[ -d "${OLD_GNUPGHOME}" && "$(stat -c %U "${OLD_GNUPGHOME}")" != "root" ]]; then
+    echo "Putting the key of 1.x in ${OLD_GNUPGHOME} out of the reach of ${REPO_USER}: nothing signs with it any more."
+    runuser -u "$(stat -c %U "${OLD_GNUPGHOME}")" -- gpgconf --homedir "${OLD_GNUPGHOME}" --kill all || true
+    chown -R root:root "${OLD_GNUPGHOME}"
+    chmod 0700 "${OLD_GNUPGHOME}"
+fi
+
+# Lets repo-sign snapshot the repository when it is a ZFS dataset; ZFS needs mount next to
+# snapshot. repo, which had it before 0.8, no longer has it.
 mount=$(findmnt -n -o FSTYPE,SOURCE --mountpoint "${REPO_DIR}" || true)
 read -r fstype dataset <<< "${mount}"
 if [[ "${fstype}" == "zfs" ]]; then
-    echo "Allowing ${REPO_USER} to snapshot ${dataset}..."
-    /usr/sbin/zfs allow -u "${REPO_USER}" snapshot,mount "${dataset}"
+    echo "Allowing ${SIGN_USER} to snapshot ${dataset}..."
+    /usr/sbin/zfs allow -u "${SIGN_USER}" snapshot,mount "${dataset}"
+    /usr/sbin/zfs unallow -u "${REPO_USER}" snapshot,mount "${dataset}" 2> /dev/null || true
 fi
 
-# Only signs: the packages in the inboxes wait for a run of hd-repo-update by repo.
-echo "Making and signing the indices..."
-(cd "${REPO_HOME}" && runuser -u "${REPO_USER}" -- /usr/bin/hd-repo-update --sign-only)
-
-if [[ -e "${OLD_KEY_FILE}" ]]; then
-    echo "Removing the public key from the web root ${OLD_KEY_FILE}..."
-    rm -f "${OLD_KEY_FILE}"
+# Only signs, and only with a subkey: the packages in the inboxes wait for a request of
+# hd-repo-update.
+if runuser -u "${SIGN_USER}" -- /usr/sbin/hd-repo-key current > /dev/null 2>&1; then
+    echo "Making and signing the indices..."
+    (cd "${SIGN_HOME}" && runuser -u "${SIGN_USER}" -- /usr/lib/hd-repo/update --sign-only)
+    runuser -u "${SIGN_USER}" -- gpgconf --homedir "${GNUPGHOME}" --kill all || true
+else
+    echo "There is no signing subkey yet: take it from the offline vault with hd-repo-key import."
 fi
-
-# gpg started an agent for the key, which would otherwise keep running.
-runuser -u "${REPO_USER}" -- gpgconf --homedir "${GNUPGHOME}" --kill gpg-agent || true
 
 # nginx serves the repository on 443 alone, with the server certificate of the role, and nothing
 # on port 80: the site is enabled while the certificate is there, and the default site of nginx,

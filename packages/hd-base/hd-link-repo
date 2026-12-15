@@ -18,8 +18,9 @@ On a system without the anchors, as in 1.x (ENR-11):
     hd-link-repo <url> --suite <suite>   switch both
 
 In an estate it copies nothing and takes no URL: the repository is repo or repo-dev of the estate
-domain, the key hd-network of /etc/hyprdebian/config.json, over https, and the keyring is the one
-the enrolment pushed. It also writes /etc/apt/apt.conf.d/60hyprdebian-estate, with which apt
+domain, the key hd-network of /etc/hyprdebian/config.json, over https, and Signed-By names the
+keyring of that repository, DEV_KEYRING for repo-dev, which the enrolment pushed and the package
+hyprdebian-archive-keyring keeps up to date. It also writes /etc/apt/apt.conf.d/60hyprdebian-estate, with which apt
 trusts only the estate root for both names and checks the CRL file of the Estate CA (TLS-4).
 
 Without the anchors, a URL, also the URL of the current repository, copies the repository key from
@@ -48,6 +49,8 @@ from hyprdebian import estate  # noqa: E402
 
 SOURCES = "/etc/apt/sources.list.d/hyprdebian.sources"
 KEYRING = "/usr/share/keyrings/hyprdebian-archive-keyring.pgp"
+# The keyring of repo-dev in an estate, whose primary key is another one (BLD-3).
+DEV_KEYRING = "/usr/share/keyrings/hyprdebian-dev-archive-keyring.pgp"
 # The public repository key on the host of the repository, where hd-repo-update exports it.
 KEY_FILE = "hyprdebian-archive-keyring.pgp"
 REMOTE_KEY = f"/var/lib/hd-repo/{KEY_FILE}"
@@ -200,6 +203,7 @@ def main():
     old_key = read(KEYRING)
     key = None
     apt_conf = None
+    keyring = KEYRING
     if in_estate:
         # The estate: repo or repo-dev of the domain, with the keyring of the enrolment (BLD-4).
         if args.url is not None:
@@ -213,8 +217,9 @@ def main():
         if dev is None:
             dev = old_repo == estate_repository(True, domain)
         repo = estate_repository(dev, domain)
-        if old_key is None:
-            fail(f"The system has no repository key in {KEYRING}; it comes with the enrolment "
+        keyring = DEV_KEYRING if dev else KEYRING
+        if not os.path.exists(keyring):
+            fail(f"The system has no repository key in {keyring}; it comes with the enrolment "
                  "from a manager.")
         apt_conf = render_apt_conf(domain, anchors)
     else:
@@ -238,7 +243,7 @@ def main():
             fail(f"The system has no repository key in {KEYRING}; give the URL of the repository, "
                  "which copies it.")
     sources = TEMPLATES.get_template("hyprdebian.sources.j2").render(
-        repo=repo, suite=suite, keyring=KEYRING).encode("utf-8")
+        repo=repo, suite=suite, keyring=keyring).encode("utf-8")
 
     old_sources = read(SOURCES)
     old_apt_conf = read(APT_CONF)
@@ -252,7 +257,8 @@ def main():
 
     print(f"Checking {suite} of {repo}", flush=True)
     if not check_source():
-        write(KEYRING, old_key)
+        if key is not None:
+            write(KEYRING, old_key)
         if apt_conf is not None:
             write(APT_CONF, old_apt_conf)
         write(SOURCES, old_sources)

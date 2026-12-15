@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
-# postrm of hd-repo: a removal masks hd-repo-update.timer and hd-repo-site.path, whose unit files
-# are gone, so that they keep their enabled state for a reinstall. A purge also forgets that state, stops nginx from
-# serving the repository and removes the user repo with its home, the inboxes and the exported
-# public key. The repository in /srv/hd-repo and the signing key in /etc/hyprdebian/hd-repo stay:
-# every client trusts that key, and a reinstall takes both over.
+# postrm of hd-repo: a removal masks hd-repo-update.timer, hd-repo-update.socket and
+# hd-repo-site.path, whose unit files are gone, so that they keep their enabled state for a
+# reinstall. A purge also forgets that state, stops nginx from serving the repository, and removes
+# the user repo with its home and the inboxes, and the signing user repo-sign with its home and
+# the subkeys in it: a user made later may get its number, and the subkeys come back from the
+# offline vault with hd-repo-key import. The repository in /srv/hd-repo stays.
 set -euo pipefail
 
 REPO_USER="repo"
 REPO_HOME="/var/lib/hd-repo"
+SIGN_USER="repo-sign"
+SIGN_HOME="/var/lib/hd-repo-sign"
 SITE="hd-repo"
-UNITS=(hd-repo-update.timer hd-repo-site.path)
+UNITS=(hd-repo-update.timer hd-repo-update.socket hd-repo-site.path)
 
 case "${1:-}" in
     remove | purge) ;;
@@ -37,8 +40,10 @@ if [[ -d /run/systemd/system ]] && systemctl is-active --quiet nginx.service; th
     systemctl reload nginx.service || true
 fi
 
-if id -u "${REPO_USER}" > /dev/null 2>&1; then
-    echo "Removing the user ${REPO_USER}..."
-    userdel "${REPO_USER}" || true
-fi
-rm -rf "${REPO_HOME}"
+for user in "${REPO_USER}" "${SIGN_USER}"; do
+    if id -u "${user}" > /dev/null 2>&1; then
+        echo "Removing the user ${user}..."
+        userdel "${user}" || true
+    fi
+done
+rm -rf "${REPO_HOME}" "${SIGN_HOME}"

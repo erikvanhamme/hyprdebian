@@ -1,0 +1,17 @@
+[Unit]
+Description=Requests for an Update of the HyprDebian Package Repository
+Documentation=man:hd-repo-update(1)
+
+# hd-repo-update(1) connects here; each connection starts hd-repo-update@.service, which runs the
+# update as the signing user repo-sign. Only root and the group repo, the upload account, may
+# connect.
+[Socket]
+ListenStream=/run/hd-repo-update.sock
+SocketUser=root
+SocketGroup=repo
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

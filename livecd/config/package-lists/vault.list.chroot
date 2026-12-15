@@ -1,14 +1,14 @@
 # The tools of a session of the offline vault of the Estate CA, which hd-ca vault
 # runs (see build.sh): the LUKS2 sticks and their ext4, the X.509 root and intermediates, the
-# ssh CA keys, and the paper copy, encrypted with age and printed as text and
-# QR codes, read back from photos with zbarimg. paperkey is for the paper copy
-# of the OpenPGP primary keys of the repositories. openssl is in
-# hyprdebian.list.chroot.
+# ssh CA keys, the OpenPGP keys of the repositories with gpg and its agent, and the paper copy,
+# encrypted with age and printed as text and QR codes, read back from photos with zbarimg.
+# openssl is in hyprdebian.list.chroot.
 age
 e2fsprogs
 cryptsetup-bin
+gpg
+gpg-agent
 openssh-client
-paperkey
 python3
 qrencode
 zbar-tools

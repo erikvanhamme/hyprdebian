@@ -27,8 +27,12 @@ A second repository of the same estate, filled with packages built by hand on a 
 _Avoid_: Test repository, staging repository
 
 **Repository key**:
-The key the repository signs its indices with. The repository makes it and keeps it for its whole life; systems trust only that key for the packages of the repository.
-_Avoid_: Archive key, signing key, repo key
+The OpenPGP primary key of a repository, one for the repository and one for the dev repository. It lives only in the offline vault and only certifies; systems trust it through `Signed-By`, with the keyring of hyprdebian-archive-keyring, for the packages of that repository.
+_Avoid_: Archive key, repo key
+
+**Signing subkey**:
+A subkey of 1 year of a repository key, made in the offline vault and kept on the repository host by the signing user `repo-sign`, which signs the indices with it. A new one is made at least 2 months before the old one expires and reaches the systems in a new version of hyprdebian-archive-keyring.
+_Avoid_: Signing key
 
 **Build image**:
 The image of one suite that every package of that suite is built in.

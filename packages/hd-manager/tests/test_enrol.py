@@ -18,6 +18,8 @@ import unittest
 import unittest.mock
 
 PACKAGES_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+# What step 7 of enrol installs after apt-get update: the package that keeps the keyrings up to date.
+INSTALL_KEYRING = ["apt-get", "install", "--yes", "hyprdebian-archive-keyring"]
 sys.path.insert(0, os.path.join(PACKAGES_DIR, 'hd-base', 'tests'))
 from estate_fixture import DOMAIN, Estate, FakeRoot  # noqa: E402
 
@@ -103,6 +105,8 @@ class Manager(Estate):
         self.remotes = []
         with open(self.path("ca-anchors", "hyprdebian-archive-keyring.pgp"), "wb") as f:
             f.write(b"keyring\n")
+        with open(self.path("ca-anchors", "hyprdebian-dev-archive-keyring.pgp"), "wb") as f:
+            f.write(b"dev keyring\n")
         self.settings = {"url": "http://dash/", "key": self.manager_key, "manager_keys": [self.manager_public],
                          "anchors": self.path("ca-anchors"), "key_handles": []}
 
@@ -146,7 +150,8 @@ class TestEnrol(Manager):
         self.assertTrue(root.exists("etc/hyprdebian/ca/machine/certificate.pem"))
         self.assertEqual({entry["type"]: entry["state"] for entry in self.issuer.certificates(f"client.{DOMAIN}")},
                          {"machine": "valid", "host": "valid"})
-        self.assertEqual(self.remotes[0].sudo_commands, [["apt-get", "update", "--error-on=any"], ["hd-up"]])
+        self.assertEqual(self.remotes[0].sudo_commands, [["apt-get", "update", "--error-on=any"], INSTALL_KEYRING,
+                                                         ["hd-up"]])
         # The request is signed by the manager key and written into the log.
         requests = [entry for entry in self.issuer.chain().entries if entry["event"] == "request"]
         self.assertEqual(requests[-1]["kind"], "enrol")
@@ -158,7 +163,7 @@ class TestEnrol(Manager):
         self.new_root(version="2.3")
         result, output, _ = self.run_enrol("client", "yes", "yes")
         self.assertEqual(result, 0, output)
-        self.assertEqual(self.remotes[0].sudo_commands, [["apt-get", "update", "--error-on=any"]])
+        self.assertEqual(self.remotes[0].sudo_commands, [["apt-get", "update", "--error-on=any"], INSTALL_KEYRING])
 
     def test_a_fingerprint_that_is_not_confirmed_stops(self):
         root = self.new_root()

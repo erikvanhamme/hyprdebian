@@ -142,7 +142,7 @@ file of its own, over one
 so it logs in once, with the password of the user or an old key.
 It copies the anchors, the current lists of the issuer,
 .BR manager_keys ,
-the repository keyring, the templates of the apt source and of the apt
+the keyrings of both repositories, the templates of the apt source and of the apt
 settings of the estate, and the script
 .BR hd-enrol-system (8)
 of the hd-base of this system into a temporary folder in the home of the user,
@@ -159,7 +159,9 @@ A name that holds valid certificates is refused without
 The certificates go back to the system, which installs them with the rest and
 enables the renewal and revocation timers; then
 .B sudo apt-get update \-\-error\-on=any
-runs there, which fails when a source cannot be reached, and on a system of 1.x
+runs there, which fails when a source cannot be reached,
+.B sudo apt-get install \-\-yes hyprdebian-archive-keyring
+installs the package that keeps the keyrings up to date, and on a system of 1.x
 .B sudo hd-up
 follows. The reboot is left to you.
 Run again on an enrolled system, it asks only for the identities of a role
@@ -260,9 +262,15 @@ and
 .IR user-ca.pub ;
 the default is
 .IR /etc/hyprdebian/ca .
-It may hold the repository keyring
-.IR hyprdebian-archive-keyring.pgp ,
-otherwise that of this system is pushed.
+It may hold the keyrings of the repositories,
+.I hyprdebian-archive-keyring.pgp
+and
+.IR hyprdebian-dev-archive-keyring.pgp ,
+which
+.B hd-ca vault anchors
+writes; otherwise those in
+.I /usr/share/keyrings
+of this system are pushed.
 .TP
 .B key_handles
 The paths of the owner's FIDO2 key handles, each with its

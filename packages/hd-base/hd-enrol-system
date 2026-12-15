@@ -27,7 +27,8 @@ user.krl), root-owned; the machine key and certificate, the server key and certi
 folder of its role, the new host key and its certificate with every old host key deleted and sshd
 reloaded, the upload key and certificate of hd-buildserver; manager_keys into the settings of
 hd-agent, hd-dashboard and hd-ca, those that are installed; the estate domain when it is not set;
-the estate root in the store of the system; the repository keyring, the apt settings APT_CONF,
+the estate root in the store of the system; the keyrings of the repositories, unless the package
+hyprdebian-archive-keyring holds them already, the apt settings APT_CONF,
 with which apt trusts only the estate root for repo.<domain> and repo-dev.<domain> and checks the
 CRL file (TLS-4), and the apt source hyprdebian.sources for https://repo.<domain>/, or
 https://repo-dev.<domain>/ with --dev; the
@@ -40,7 +41,8 @@ The pushed folder holds what the manager sends:
 
     estate-root.pem, host-ca.pub, user-ca.pub     the anchors
     crl.pem, host.krl, user.krl                    the lists, fetched from ca by the manager
-    hyprdebian-archive-keyring.pgp                 the keyring of the repositories
+    hyprdebian-archive-keyring.pgp                 the keyring of repo
+    hyprdebian-dev-archive-keyring.pgp             the keyring of repo-dev
     manager_keys                                   one public manager key per line
     hyprdebian.sources.j2                          the template of the apt source
     hyprdebian-estate.apt.conf.j2                  the template of the apt settings
@@ -85,7 +87,11 @@ UPLOAD_KEY = "var/lib/hd-buildserver/.ssh/id_ed25519"
 SOURCES = "etc/apt/sources.list.d/hyprdebian.sources"
 DEBIAN_SOURCES = "etc/apt/sources.list.d/debian.sources"
 APT_CONF = "etc/apt/apt.conf.d/60hyprdebian-estate"
-KEYRING = "usr/share/keyrings/hyprdebian-archive-keyring.pgp"
+# The keyrings of the repositories, by role (BLD-3), and the package that keeps them up to date once
+# it is installed (BLD-2).
+KEYRINGS = {"repo": "usr/share/keyrings/hyprdebian-archive-keyring.pgp",
+            "repo-dev": "usr/share/keyrings/hyprdebian-dev-archive-keyring.pgp"}
+KEYRING_PACKAGE = "hyprdebian-archive-keyring"
 STORE_FILE = "usr/local/share/ca-certificates/hyprdebian-estate-root.crt"
 DPKG_STATUS = "var/lib/dpkg/status"
 UNIT_DIRS = ["usr/lib/systemd/system", "lib/systemd/system"]
@@ -97,7 +103,7 @@ ROOT = "estate-root.pem"
 SSH_CA = {"host": "host-ca.pub", "user": "user-ca.pub"}
 LISTS = ["crl.pem", "host.krl", "user.krl"]
 ANCHOR_FILES = [ROOT, SSH_CA["host"], SSH_CA["user"]] + LISTS
-KEYRING_FILE = "hyprdebian-archive-keyring.pgp"
+KEYRING_FILES = {role: os.path.basename(path) for role, path in KEYRINGS.items()}
 MANAGER_KEYS = "manager_keys"
 TEMPLATE = "hyprdebian.sources.j2"
 APT_TEMPLATE = "hyprdebian-estate.apt.conf.j2"
@@ -568,8 +574,9 @@ def templates(folder):
                               keep_trailing_newline=True, trim_blocks=True, lstrip_blocks=True)
 
 
-def render_sources(folder, repo, suite_name):
-    return templates(folder).get_template(TEMPLATE).render(repo=repo, suite=suite_name, keyring="/" + KEYRING)
+def render_sources(folder, repo, suite_name, dev=False):
+    return templates(folder).get_template(TEMPLATE).render(
+        repo=repo, suite=suite_name, keyring="/" + KEYRINGS["repo-dev" if dev else "repo"])
 
 
 def render_apt_conf(folder, domain):
@@ -648,9 +655,9 @@ def install(system, folder, dev=False):
         raise EnrolError(f"this system is {system.hostname().split('.')[0]}, not {name}: nothing changed")
     pushed = read_pushed(folder)
     keys = read_manager_keys(os.path.join(folder, MANAGER_KEYS))
-    keyring = os.path.join(folder, KEYRING_FILE)
-    if not os.path.isfile(keyring):
-        raise EnrolError(f"the folder holds no {KEYRING_FILE}")
+    for file_name in KEYRING_FILES.values():
+        if not os.path.isfile(os.path.join(folder, file_name)):
+            raise EnrolError(f"the folder holds no {file_name}")
     for template in (TEMPLATE, APT_TEMPLATE):
         if not os.path.isfile(os.path.join(folder, template)):
             raise EnrolError(f"the folder holds no {template}")
@@ -753,15 +760,21 @@ def install(system, folder, dev=False):
     system.command([UPDATE_CA_CERTIFICATES])
     system.say("Put the estate root in the store of the system.")
     repo = f"https://{'repo-dev' if dev else 'repo'}.{domain}/"
-    with open(keyring, "rb") as f:
-        keyring_path = system.path(KEYRING)
-        make_dir(os.path.dirname(keyring_path), 0o755)
-        write_file(keyring_path, f.read(), 0o644)
+    # Once the package holds the keyrings, it keeps them up to date; a pushed copy could be older.
+    if KEYRING_PACKAGE in system.installed_packages():
+        system.say(f"Kept the keyrings of the repositories of {KEYRING_PACKAGE}.")
+    else:
+        for role, file_name in KEYRING_FILES.items():
+            with open(os.path.join(folder, file_name), "rb") as f:
+                keyring_path = system.path(KEYRINGS[role])
+                make_dir(os.path.dirname(keyring_path), 0o755)
+                write_file(keyring_path, f.read(), 0o644)
+        system.say("Installed the keyrings of the repositories.")
     apt_conf = system.path(APT_CONF)
     make_dir(os.path.dirname(apt_conf), 0o755)
     write_file(apt_conf, render_apt_conf(folder, domain).encode("utf-8"), 0o644)
     system.say(f"apt trusts only the estate root for {' and '.join(f'{host}.{domain}' for host in REPO_HOSTS)}.")
-    write_file(system.path(SOURCES), render_sources(folder, repo, suite_name), 0o644)
+    write_file(system.path(SOURCES), render_sources(folder, repo, suite_name, dev), 0o644)
     system.say(f"Linked apt to {suite_name} of {repo}.")
     copied = install_key_handles(system, folder)
     if copied:

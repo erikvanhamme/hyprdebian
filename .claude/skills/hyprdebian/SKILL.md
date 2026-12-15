@@ -114,13 +114,14 @@ keyboard, and `hd-askpass`, which ssh runs (`man hd-askpass`). The screensaver i
 | `hd-ca init` | Sets up the issuer of the Estate CA on the console of a fresh `ca` from the export of a vault session (`issuer.age`, its passphrase typed there): the manager keys, the certificates of `ca`, `hd-ca.service`. | O |
 | `hd-ca update` | Takes the new intermediate and the CRL of the root from the export of the yearly renewal on `ca`. | O |
 | `hd-ca serve` | The issuer's HTTPS service on port 443, as `hd-ca.service` runs it; `journalctl -u hd-ca.service` names the caller of every renewal and request. | O |
-| `hd-ca vault` | The steps of a session of the offline vault of the Estate CA, on the live ISO with the network unplugged (doc page `Offline vault`); `hd-ca vault export` writes the export for `ca`. The vault is never opened on `ca`. | O |
+| `hd-ca vault` | The steps of a session of the offline vault of the Estate CA, on the live ISO with the network unplugged (doc page `Offline vault`); `hd-ca vault export` writes the export for `ca`, `hd-ca vault repo-init`, `repo-subkey`, `repo-revoke` and `repo-export` the OpenPGP keys of the repositories. The vault is never opened on `ca`. | O |
 
 ### Other servers
 
 | Command | What it does | Tier |
 | --- | --- | --- |
-| `hd-repo-update` | Adds uploaded packages to the repository; `--sign-only` only signs it again; every run also signs `iso/SHA256SUMS`. | O |
+| `hd-repo-update` | Asks the signing user `repo-sign` to add uploaded packages to the repository and sign it; `--sign-only` only signs it again; every run also signs `iso/SHA256SUMS`. | O |
+| `hd-repo-key` | The signing subkeys of a repository host: `show`; `import` takes the export of a vault session (`repo-signing.age`, its passphrase typed there). | O |
 | `hd-buildserver` | Builds HyprDebian and updates a repository. | O |
 | `hd-installer` | Installs HyprDebian from a live system. | O |
 | `hd-bootloader-update` | Writes the bootloader to an ESP. | O |

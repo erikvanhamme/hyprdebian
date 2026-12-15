@@ -294,7 +294,7 @@ class FakeRoot:
                              command=command, owner=lambda user: (os.getuid(), os.getgid()))
 
 
-def push_folder(test, directory, manager_keys, keyring=b"keyring\n"):
+def push_folder(test, directory, manager_keys, keyring=b"keyring\n", dev_keyring=b"dev keyring\n"):
     """Fills the folder the manager pushes, from the anchors and lists of the test estate."""
     os.makedirs(directory, exist_ok=True)
     for file_name in ("estate-root.pem", "host-ca.pub", "user-ca.pub", "crl.pem", "host.krl", "user.krl"):
@@ -303,6 +303,8 @@ def push_folder(test, directory, manager_keys, keyring=b"keyring\n"):
         f.write("".join(key + "\n" for key in manager_keys))
     with open(os.path.join(directory, "hyprdebian-archive-keyring.pgp"), "wb") as f:
         f.write(keyring)
+    with open(os.path.join(directory, "hyprdebian-dev-archive-keyring.pgp"), "wb") as f:
+        f.write(dev_keyring)
     shutil.copy(SOURCES_TEMPLATE, os.path.join(directory, "hyprdebian.sources.j2"))
     shutil.copy(APT_TEMPLATE, os.path.join(directory, "hyprdebian-estate.apt.conf.j2"))
     shutil.copy(ENROL_SCRIPT, os.path.join(directory, "hd-enrol-system"))

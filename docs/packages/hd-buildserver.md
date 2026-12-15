@@ -58,7 +58,7 @@ journalctl -fu hd-buildserver.service
 The first build takes long: it pulls the images and compiles every package from its sources.
 
 ## Signed commits
-Everything the build server builds is signed with the repository key and installed as root on every system of the estate, by `hd-up` or an upgrade job. So it only builds a head that the owner signed: whoever can push to the branch on GitHub, with a stolen token or a taken-over account, cannot get code onto the systems without the signing key of the owner.
+Everything the build server builds is signed with the signing subkey of the repository and installed as root on every system of the estate, by `hd-up` or an upgrade job. So it only builds a head that the owner signed: whoever can push to the branch on GitHub, with a stolen token or a taken-over account, cannot get code onto the systems without the signing key of the owner.
 
 Before it checks anything out, `hd-buildserver` checks the head of the branch:
 - It must be signed with an ssh key of the allowed signers file, `/etc/hyprdebian/hd-buildserver/allowed_signers` unless the setting `allowed_signers` names another, checked with `git verify-commit`. The signature of the head covers its tree and all commits before it, so the commits before it need no signature of their own. The settings of the check are given to git on its command line, `-c gpg.format=ssh -c gpg.ssh.allowedSignersFile=<file> -c gpg.ssh.program=ssh-keygen`, and never read from the checkout, whose `.git/config` the build container can write.

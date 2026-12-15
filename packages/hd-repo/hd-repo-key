@@ -1,0 +1,278 @@
+#!/usr/bin/python3
+"""The signing subkeys of the HyprDebian repository on its host, see hd-repo-key(8).
+
+The package hd-repo installs this as /usr/sbin/hd-repo-key. The subkeys live in the gpg home of
+the signing user repo-sign, GNUPGHOME, which only that user can read; the upload account repo
+cannot (BLD-1). They come from the offline vault, where the primary key of the repository stays:
+hd-ca vault repo-export writes them, encrypted with age -p under a passphrase of that one
+transfer, as <name>-signing.age on the plain stick.
+
+    hd-repo-key show               the subkeys, and the one that signs now
+    hd-repo-key import <file>      take the subkeys of <name>-signing.age, with the passphrase
+                                   that age asks for; as root
+    hd-repo-key current            print the fingerprint of the subkey that signs, for
+                                   /usr/lib/hd-repo/update; as root or repo-sign
+
+import refuses an export that holds a secret primary key, or whose primary key is not that of the
+keyring this host trusts for its repository (repo-dev on the host of that name, else repo), the
+one enrolment or hyprdebian-archive-keyring put in /usr/share/keyrings. Before enrolment, without
+the estate root, a keyring there is that of 1.x, if any: it shows the fingerprint of the primary
+key and asks to type yes.
+
+The subkey that signs is, of the valid subkeys with their secret here, the oldest that is valid
+for more than ROLLOVER more days; when none is, the one valid the longest. So a new subkey from
+the yearly session of the vault, at least 2 months before the old one expires, takes over 30 days
+before that, by itself, once the keyring package with it had time to reach the systems (BLD-2). A
+revoked subkey never signs.
+"""
+
+import argparse
+import datetime
+import os
+import pwd
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+SIGN_USER = "repo-sign"
+GNUPGHOME = "/var/lib/hd-repo-sign/gnupg"
+GPG = "/usr/bin/gpg"
+GPGCONF = "/usr/bin/gpgconf"
+AGE = "/usr/bin/age"
+RUNUSER = "/usr/sbin/runuser"
+# The estate root, there once the host is enrolled; the keyrings are those of the enrolment then.
+ESTATE_ROOT = "/etc/hyprdebian/ca/estate-root.pem"
+KEYRINGS = {"repo": "/usr/share/keyrings/hyprdebian-archive-keyring.pgp",
+            "repo-dev": "/usr/share/keyrings/hyprdebian-dev-archive-keyring.pgp"}
+DAY = 24 * 3600
+ROLLOVER = 30 * DAY
+# Warn when the subkey that signs is valid for less than this, with no other to take over.
+WARN = 60 * DAY
+ARMOUR_BEGIN = "-----BEGIN AGE ENCRYPTED FILE-----"
+EXPORT_MAX = 1024 * 1024
+
+
+class RepoKeyError(Exception):
+    """A step that cannot be done, with the message for the user."""
+
+
+def date(timestamp):
+    if timestamp is None:
+        return "never"
+    return datetime.datetime.fromtimestamp(timestamp, datetime.timezone.utc).strftime("%Y-%m-%d")
+
+
+def parse_keys(output):
+    """The keys of gpg --with-colons --fixed-list-mode output: a list of dicts with fingerprint,
+    secret (the secret is there, not a stub) and subkeys, each with fingerprint, created, expires,
+    revoked, signs and secret."""
+    keys = []
+    current = None
+    for line in output.splitlines():
+        record = line.split(":")
+        kind = record[0]
+        if kind in ("pub", "sec", "sub", "ssb"):
+            entry = {"created": int(record[5]) if record[5] else 0,
+                     "expires": int(record[6]) if record[6] else None,
+                     "revoked": record[1] == "r",
+                     "signs": "s" in record[11],
+                     # A secret record with # in field 15 is a stub: the key is not there.
+                     "secret": kind in ("sec", "ssb") and (len(record) < 15 or record[14] not in ("#", ">"))}
+            if kind in ("pub", "sec"):
+                entry["subkeys"] = []
+                keys.append(entry)
+            elif keys:
+                keys[-1]["subkeys"].append(entry)
+            current = entry
+        elif kind == "fpr" and current is not None and "fingerprint" not in current:
+            current["fingerprint"] = record[9]
+    return keys
+
+
+def valid(subkey, now):
+    return subkey["signs"] and not subkey["revoked"] and (subkey["expires"] is None or subkey["expires"] > now)
+
+
+def choose(subkeys, now):
+    """The subkey that signs, of the valid signing subkeys with their secret: the oldest valid
+    for more than ROLLOVER more, else the one valid the longest. None without one."""
+    usable = [subkey for subkey in subkeys if valid(subkey, now) and subkey["secret"]]
+    if not usable:
+        return None
+    lasting = [subkey for subkey in usable if subkey["expires"] is None or subkey["expires"] > now + ROLLOVER]
+    if lasting:
+        return min(lasting, key=lambda subkey: subkey["created"])
+    return max(usable, key=lambda subkey: subkey["expires"])
+
+
+def signer_command(arguments):
+    """gpg on the home of the signing user, as that user: run by root with runuser."""
+    command = [GPG, "--homedir", GNUPGHOME, "--batch", "--no-tty"] + arguments
+    user = pwd.getpwuid(os.geteuid()).pw_name
+    if os.geteuid() == 0:
+        return [RUNUSER, "-u", SIGN_USER, "--"] + command
+    if user != SIGN_USER:
+        raise RepoKeyError(f"only root and {SIGN_USER} can read the subkeys")
+    return command
+
+
+def signer_keys():
+    result = subprocess.run(signer_command(["--with-colons", "--fixed-list-mode", "--list-secret-keys"]),
+                            capture_output=True, text=True)
+    if result.returncode != 0 and "No secret key" not in result.stderr:
+        raise RepoKeyError(f"gpg could not list the subkeys: {result.stderr.strip()}")
+    return parse_keys(result.stdout)
+
+
+def repository():
+    """The repository of this host: repo-dev on the host of that name, else repo."""
+    return "repo-dev" if socket.gethostname().split(".")[0] == "repo-dev" else "repo"
+
+
+def keyring_primaries(path):
+    """The fingerprints of the primary keys in a keyring file."""
+    with tempfile.TemporaryDirectory(prefix="hd-repo-key-") as home:
+        result = subprocess.run([GPG, "--homedir", home, "--batch", "--no-tty", "--with-colons",
+                                 "--fixed-list-mode", "--show-keys", path], capture_output=True, text=True)
+        subprocess.run([GPGCONF, "--homedir", home, "--kill", "all"], capture_output=True)
+    if result.returncode != 0:
+        raise RepoKeyError(f"gpg could not read {path}: {result.stderr.strip()}")
+    return [key["fingerprint"] for key in parse_keys(result.stdout)]
+
+
+def export_keys(data):
+    """The keys of a decrypted export, read in a gpg home of its own."""
+    with tempfile.TemporaryDirectory(prefix="hd-repo-key-") as home:
+        try:
+            result = subprocess.run([GPG, "--homedir", home, "--batch", "--no-tty", "--import"],
+                                    input=data, capture_output=True)
+            if result.returncode != 0:
+                raise RepoKeyError("the export holds no keys gpg can import")
+            result = subprocess.run([GPG, "--homedir", home, "--batch", "--no-tty", "--with-colons",
+                                     "--fixed-list-mode", "--list-secret-keys"], capture_output=True, text=True)
+        finally:
+            subprocess.run([GPGCONF, "--homedir", home, "--kill", "all"], capture_output=True)
+    return parse_keys(result.stdout)
+
+
+def check_export(keys, trusted, now):
+    """Checks the keys of an export: one primary key, without its secret, of a trusted primary
+    when trusted is not None, with at least one valid signing subkey with its secret. Returns the
+    fingerprint of the primary and the subkeys with their secret."""
+    if not keys:
+        raise RepoKeyError("the export holds no valid signing subkey")
+    if len(keys) != 1:
+        raise RepoKeyError("the export does not hold the subkeys of one primary key")
+    key = keys[0]
+    if key["secret"]:
+        raise RepoKeyError("the export holds the secret primary key, which never leaves the offline vault")
+    if trusted is not None and key["fingerprint"] not in trusted:
+        raise RepoKeyError(f"the primary key {key['fingerprint']} of the export is not in the keyring of this "
+                        "repository")
+    subkeys = [subkey for subkey in key["subkeys"] if subkey["secret"]]
+    if not [subkey for subkey in subkeys if valid(subkey, now)]:
+        raise RepoKeyError("the export holds no valid signing subkey")
+    return key["fingerprint"], subkeys
+
+
+def show(arguments):
+    keys = signer_keys()
+    now = int(time.time())
+    if not keys:
+        print(f"{SIGN_USER} holds no subkeys: take them from the offline vault with hd-repo-key import.")
+        return 1
+    for key in keys:
+        print(f"Primary key {key['fingerprint']} (not here, it stays in the offline vault)")
+        active = choose(key["subkeys"], now)
+        for subkey in key["subkeys"]:
+            state = ("revoked" if subkey["revoked"] else "expired" if not valid(subkey, now)
+                     else "no secret" if not subkey["secret"] else "signs" if subkey is active else "valid")
+            print(f"  {subkey['fingerprint']}  {date(subkey['created'])} to {date(subkey['expires'])}  {state}")
+        if active is None:
+            print("No subkey can sign: the repository is not signed.")
+            return 1
+        others = [subkey for subkey in key["subkeys"] if valid(subkey, now) and subkey["secret"]
+                  and subkey is not active and (subkey["expires"] or 0) > (active["expires"] or 0)]
+        if active["expires"] is not None and active["expires"] < now + WARN and not others:
+            print(f"The subkey that signs expires on {date(active['expires'])}, and none takes over: "
+                  "make a new one in the offline vault.")
+    return 0
+
+
+def current(arguments):
+    keys = signer_keys()
+    active = choose([subkey for key in keys for subkey in key["subkeys"]], int(time.time()))
+    if active is None:
+        print(f"Error: {SIGN_USER} holds no valid signing subkey: take one from the offline vault with "
+              "hd-repo-key import.", file=sys.stderr)
+        return 1
+    print(active["fingerprint"])
+    return 0
+
+
+def import_(arguments):
+    if os.geteuid() != 0:
+        raise RepoKeyError("hd-repo-key import must be run as root")
+    with open(arguments.file) as f:
+        armour = f.read(EXPORT_MAX)
+    if not armour.lstrip().startswith(ARMOUR_BEGIN):
+        raise RepoKeyError(f"{arguments.file} is not an export of hd-ca vault repo-export")
+    print("age asks for the passphrase of this transfer.")
+    result = subprocess.run([AGE, "-d"], input=armour.encode(), stdout=subprocess.PIPE)
+    if result.returncode != 0:
+        raise RepoKeyError("age could not decrypt the export: a wrong passphrase")
+    data = result.stdout
+    now = int(time.time())
+    name = repository()
+    keyring = KEYRINGS[name]
+    enrolled = os.path.exists(ESTATE_ROOT)
+    if enrolled and not os.path.exists(keyring):
+        raise RepoKeyError(f"this host is enrolled, but has no keyring {keyring}")
+    trusted = keyring_primaries(keyring) if enrolled else None
+    primary, subkeys = check_export(export_keys(data), trusted, now)
+    if trusted is None:
+        print(f"This host is not enrolled yet, so there is no keyring of the estate to check the export "
+              f"against: {keyring} is not from the enrolment.")
+        print(f"The primary key of the export is {primary}.")
+        if input("Is it the primary key of the repository the vault printed? Type yes: ").strip() != "yes":
+            raise RepoKeyError("nothing changed")
+    held = [key["fingerprint"] for key in signer_keys()]
+    if held and held != [primary]:
+        raise RepoKeyError(f"{SIGN_USER} holds the subkeys of another primary key, {', '.join(held)}")
+    result = subprocess.run(signer_command(["--import"]), input=data, capture_output=True)
+    # gpg started an agent for the secret keys, which would otherwise keep running.
+    subprocess.run([RUNUSER, "-u", SIGN_USER, "--", GPGCONF, "--homedir", GNUPGHOME, "--kill", "all"],
+                   capture_output=True)
+    if result.returncode != 0:
+        raise RepoKeyError(f"gpg could not import the subkeys: {result.stderr.decode(errors='replace').strip()}")
+    print(f"Took the subkeys {', '.join(subkey['fingerprint'] for subkey in subkeys)} of {name}, "
+          f"primary key {primary}.")
+    print()
+    return show(arguments)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="hd-repo-key",
+                                     description="The signing subkeys of the HyprDebian repository on its host.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    step = commands.add_parser("show", help="the subkeys, and the one that signs now")
+    step.set_defaults(run=show)
+    step = commands.add_parser("import", help="take the subkeys of an export of the offline vault")
+    step.add_argument("file", help="<name>-signing.age, from hd-ca vault repo-export")
+    step.set_defaults(run=import_)
+    step = commands.add_parser("current", help="print the fingerprint of the subkey that signs")
+    step.set_defaults(run=current)
+    arguments = parser.parse_args()
+    try:
+        return arguments.run(arguments)
+    except (RepoKeyError, OSError) as error:
+        print(f"hd-repo-key: {error}", file=sys.stderr)
+        return 1
+    except (KeyboardInterrupt, EOFError):
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

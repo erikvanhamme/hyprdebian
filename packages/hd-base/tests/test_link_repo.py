@@ -57,6 +57,7 @@ class LinkRepoCase(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
         self.sources = os.path.join(self.dir.name, 'hyprdebian.sources')
         self.keyring = os.path.join(self.dir.name, 'keyrings', 'hyprdebian-archive-keyring.pgp')
+        self.dev_keyring = os.path.join(self.dir.name, 'keyrings', 'hyprdebian-dev-archive-keyring.pgp')
         self.commands = []
         # What the fakes of scp and the check of apt-get do.
         self.scp_ok = True
@@ -67,6 +68,7 @@ class LinkRepoCase(unittest.TestCase):
         self.config = os.path.join(self.dir.name, 'config.json')
         self.apt_conf = os.path.join(self.dir.name, 'apt.conf.d', '60hyprdebian-estate')
         for name, value in [('SOURCES', self.sources), ('KEYRING', self.keyring),
+                            ('DEV_KEYRING', self.dev_keyring),
                             ('ANCHORS_DIR', self.anchors), ('CONFIG_FILE', self.config),
                             ('APT_CONF', self.apt_conf)]:
             patcher = mock.patch.object(link, name, value)
@@ -252,8 +254,11 @@ ESTATE_SOURCES = ("Types: deb\nURIs: https://repo.hdtest.internal/\nSuites: unst
 class TestLinkRepoInEstate(LinkRepoCase):
     """A system with the estate root in its anchors: hd-link-repo switches locally (BLD-4)."""
 
-    def given_estate(self, sources=ESTATE_SOURCES, key=OLD_KEY, domain='hdtest.internal'):
+    def given_estate(self, sources=ESTATE_SOURCES, key=OLD_KEY, domain='hdtest.internal', dev_key=b'dev key\n'):
         self.given(sources, key)
+        if dev_key is not None:
+            with open(self.dev_keyring, 'wb') as f:
+                f.write(dev_key)
         os.makedirs(self.anchors)
         with open(os.path.join(self.anchors, 'estate-root.pem'), 'w') as f:
             f.write('root\n')
@@ -274,11 +279,14 @@ class TestLinkRepoInEstate(LinkRepoCase):
         self.assertEqual(self.read_keyring(), OLD_KEY)
         self.assertIn('URIs: https://repo-dev.hdtest.internal/\n', self.read_sources())
         self.assertIn('Suites: unstable\n', self.read_sources())
+        # repo-dev has a keyring of its own (BLD-3).
+        self.assertIn(f'Signed-By: {self.dev_keyring}\n', self.read_sources())
 
     def test_no_dev_switches_back(self):
         self.given_estate(sources=ESTATE_SOURCES.replace('//repo.', '//repo-dev.'))
         self.assertEqual(self.run_link('--no-dev')[0], 0)
         self.assertIn('URIs: https://repo.hdtest.internal/\n', self.read_sources())
+        self.assertIn(f'Signed-By: {self.keyring}\n', self.read_sources())
 
     def test_suite_keeps_repo_dev(self):
         self.given_estate(sources=ESTATE_SOURCES.replace('//repo.', '//repo-dev.'))
@@ -316,11 +324,13 @@ class TestLinkRepoInEstate(LinkRepoCase):
         self.assertFalse(os.path.exists(self.apt_conf))
 
     def test_without_keyring_stops(self):
-        self.given_estate(key=None)
+        self.given_estate(dev_key=None)
         code, stderr = self.run_link('--dev')
         self.assertEqual(code, 1)
         self.assertIn('enrolment', stderr)
+        self.assertIn(self.dev_keyring, stderr)
         self.assertEqual(self.commands, [])
+        self.assertEqual(self.read_sources(), ESTATE_SOURCES)
 
     def test_without_domain_stops(self):
         self.given_estate(domain=None)

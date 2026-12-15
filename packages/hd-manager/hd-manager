@@ -86,12 +86,14 @@ OPENSSH_MAGIC = b"openssh-key-v1\0"
 # The types of the keys on a security key, which need a touch to sign and no passphrase.
 SECURITY_KEY_TYPE = b"sk-"
 # What enrol pushes from this system: the script of its own hd-base, the template of the apt
-# source, and the repository keyring, which the folder of the anchors may hold instead.
+# source, and the keyrings of repo and repo-dev, which the folder of the anchors may hold instead;
+# then it installs the package that keeps the keyrings up to date (BLD-2, BLD-3).
 ENROL_SCRIPT = "/usr/lib/hd-base/hd-enrol-system"
 SOURCES_TEMPLATE = "/usr/share/hd-base/templates/hyprdebian.sources.j2"
 APT_TEMPLATE = "/usr/share/hd-base/templates/hyprdebian-estate.apt.conf.j2"
-KEYRING = "/usr/share/keyrings/hyprdebian-archive-keyring.pgp"
-KEYRING_FILE = "hyprdebian-archive-keyring.pgp"
+KEYRINGS = ["/usr/share/keyrings/hyprdebian-archive-keyring.pgp",
+            "/usr/share/keyrings/hyprdebian-dev-archive-keyring.pgp"]
+KEYRING_PACKAGE = "hyprdebian-archive-keyring"
 ANCHOR_FILES = [estate.ROOT, estate.SSH_CA["host"], estate.SSH_CA["user"]]
 SSH_KEYSCAN = "/usr/bin/ssh-keyscan"
 SSH = "/usr/bin/ssh"
@@ -603,13 +605,16 @@ def stage_pushed(settings, issuer, directory, manager_keys):
     paths.append(os.path.join(directory, "manager_keys"))
     with open(paths[-1], "w") as f:
         f.write("".join(key + "\n" for key in manager_keys))
-    keyring = os.path.join(settings["anchors"], KEYRING_FILE)
-    if not os.path.isfile(keyring):
-        keyring = KEYRING
-    if not os.path.isfile(keyring):
-        raise Failure(f"There is no repository keyring {KEYRING_FILE} in {settings['anchors']} or {KEYRING}.")
-    paths.append(os.path.join(directory, KEYRING_FILE))
-    shutil.copyfile(keyring, paths[-1])
+    for installed in KEYRINGS:
+        file_name = os.path.basename(installed)
+        keyring = os.path.join(settings["anchors"], file_name)
+        if not os.path.isfile(keyring):
+            keyring = installed
+        if not os.path.isfile(keyring):
+            raise Failure(f"There is no repository keyring {file_name} in {settings['anchors']} or "
+                          f"{os.path.dirname(installed)}.")
+        paths.append(os.path.join(directory, file_name))
+        shutil.copyfile(keyring, paths[-1])
     for installed, repository in ((SOURCES_TEMPLATE, "templates/hyprdebian.sources.j2"),
                                   (APT_TEMPLATE, "templates/hyprdebian-estate.apt.conf.j2"),
                                   (ENROL_SCRIPT, "hd-enrol-system")):
@@ -794,6 +799,9 @@ def enrol(settings, host, address=None, dev=False, replace=False, ask=input, sca
         # failure, so a source that does not work stops the upgrade.
         if remote.sudo(["apt-get", "update", "--error-on=any"]) != 0:
             raise Failure(f"{host} is enrolled, but apt-get update failed on it.")
+        # The package keeps the keyrings up to date from now on: a new subkey comes with it.
+        if remote.sudo(["apt-get", "install", "--yes", KEYRING_PACKAGE]) != 0:
+            raise Failure(f"{host} is enrolled, but apt-get could not install {KEYRING_PACKAGE} on it.")
         if is_1x(request["version"]):
             print(f"{host} runs HyprDebian {request['version']}: upgrading it with hd-up.")
             if remote.sudo(["hd-up"]) != 0:

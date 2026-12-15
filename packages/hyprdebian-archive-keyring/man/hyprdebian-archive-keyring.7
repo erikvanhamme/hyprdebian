@@ -1,0 +1,84 @@
+.TH HYPRDEBIAN-ARCHIVE-KEYRING 7 "December 2026" "hyprdebian-archive-keyring" "HyprDebian"
+.SH NAME
+hyprdebian-archive-keyring \- the keyrings of the HyprDebian repositories of the estate
+.SH DESCRIPTION
+The package
+.B hyprdebian-archive-keyring
+holds the public OpenPGP keys with which
+.BR apt (8)
+checks the HyprDebian repositories of the estate:
+.TP
+.I /usr/share/keyrings/hyprdebian\-archive\-keyring.pgp
+The keyring of the repository
+.BR repo ,
+which the
+.B Signed\-By
+of
+.I /etc/apt/sources.list.d/hyprdebian.sources
+names.
+.TP
+.I /usr/share/keyrings/hyprdebian\-dev\-archive\-keyring.pgp
+The keyring of the dev repository
+.BR repo\-dev ,
+named instead after
+.BR "hd\-link\-repo \-\-dev" (8).
+.PP
+Each holds the primary key of its repository, with its signing subkeys and
+their revocations.
+The primary key lives only in the offline vault; it never signs the
+repository, it only certifies the subkeys.
+A signing subkey is valid for 1 year and lives on the repository host, held by
+the signing user
+.B repo\-sign
+of
+.BR hd-repo (7).
+The two repositories have primary keys of their own, so a subkey of the dev
+repository can never sign for
+.BR repo .
+.SH ROLLOVER
+At least 2 months before a subkey expires, a new one is made in a session of
+the offline vault, and a new version of this package ships the keyrings with
+it.
+The repository still signs with the old subkey, so the systems take the new
+version with a normal upgrade, as
+.BR hd-up (8)
+does every week.
+The repository host takes the new subkey with
+.BR "hd-repo-key import" (8),
+and signs with it by itself from 30 days before the old one expires.
+Nothing changes by hand on the systems.
+.PP
+A stolen or lost subkey is revoked in the offline vault and the revocation
+ships the same way: the repository host takes the revocation only once the
+new version of this package has reached the systems, as from then on it signs
+with the new subkey alone.
+A revoked subkey makes every signature it made invalid, whatever time the
+signature gives.
+.SH ENROLMENT
+A system gets the keyrings with its enrolment from a manager, which pushes
+them with the anchors of the estate and installs this package after
+.BR "apt\-get update" ;
+from then on the package keeps them up to date, and a later enrolment leaves
+them alone.
+The live ISO and the installer hold no key of an estate, so the package is not
+on the ISO.
+.SH BUILDING
+The keyrings of an estate come from its own offline vault:
+.B hd\-ca vault anchors
+writes them, and they are copied into
+.I packages/hyprdebian\-archive\-keyring/keys/
+of the repository, with a new version in
+.IR version.json .
+Without them,
+.B make
+builds no package and says so.
+.SH SEE ALSO
+.BR hd-repo (7),
+.BR hd-repo-key (8),
+.BR hd-link-repo (8),
+.BR hd-enrol-system (8),
+.BR hd-ca (8),
+.BR sqv (1),
+.BR sources.list (5)
+.SH AUTHOR
+Erik Van Hamme <erik.vanhamme@gmail.com>

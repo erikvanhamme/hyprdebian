@@ -34,6 +34,16 @@ Offline vault for the procedures.
                                  the paper copy, encrypted with age -p
     hd-ca vault restore <folder> <file>...
                                  a vault of the keys of a paper copy, from its text or photos
+    hd-ca vault repo-init <vault>
+                                 the OpenPGP primary keys of repo and repo-dev, each with a
+                                 signing subkey of 1 year
+    hd-ca vault repo-subkey <vault> <repo|repo-dev> [--keyring <file>]
+                                 a new signing subkey of 1 year, for the yearly rollover
+    hd-ca vault repo-revoke <vault> <repo|repo-dev> <fingerprint> [--yes]
+                                 revoke a stolen or lost signing subkey
+    hd-ca vault repo-export <vault> <repo|repo-dev> <folder>
+                                 the signing subkeys for the repository host, <name>-signing.age,
+                                 encrypted with age -p under a passphrase of this one transfer
 """
 
 import argparse
@@ -172,7 +182,7 @@ def vault_paper(arguments):
     armour = hd_ca_vault.encrypt(archive)
     for path in hd_ca_vault.write_paper(vault, arguments.folder, armour):
         print(f"Wrote {path}.")
-    print(f"The paper copy holds {', '.join(hd_ca_vault.PAPER_FILES)}.")
+    print(f"The paper copy holds {', '.join(vault.paper_files())}.")
 
 
 def vault_restore(arguments):
@@ -181,6 +191,53 @@ def vault_restore(arguments):
     archive = hd_ca_vault.decrypt(armour)
     names = hd_ca_vault.restore(arguments.folder, archive)
     print(f"Restored {', '.join(names)} into {arguments.folder}, with its manifest.")
+
+
+def vault_repo_init(arguments):
+    vault = hd_ca_vault.Vault(arguments.vault)
+    for name, (primary, subkey) in vault.repository_init().items():
+        print(f"Made the primary key of {name}, {primary}, with the signing subkey "
+              f"{subkey['fingerprint']} until {hd_ca_vault.date(subkey['expires'])}.")
+    print("Write the fingerprints of the primary keys down: the keyring of the repositories is checked "
+          "against them.")
+    print_summary(vault)
+
+
+def vault_repo_subkey(arguments):
+    vault = hd_ca_vault.Vault(arguments.vault)
+    subkey, removed = vault.repository_subkey(arguments.repository, arguments.keyring)
+    print(f"Made the signing subkey {subkey['fingerprint']} of {arguments.repository}, until "
+          f"{hd_ca_vault.date(subkey['expires'])}.")
+    if removed:
+        print(f"Removed the secret of the subkeys that expired or are revoked: {', '.join(removed)}.")
+    print_summary(vault)
+
+
+def vault_repo_revoke(arguments):
+    vault = hd_ca_vault.Vault(arguments.vault)
+    vault.check()
+    if not arguments.yes:
+        answer = input(f"Revoke the subkey {arguments.fingerprint} of {arguments.repository}? "
+                       "Type the name of the repository to go ahead: ")
+        if answer.strip() != arguments.repository:
+            raise hd_ca_vault.VaultError("nothing changed")
+    valid = vault.repository_revoke(arguments.repository, arguments.fingerprint)
+    print(f"Revoked the subkey {arguments.fingerprint} of {arguments.repository}.")
+    if not valid:
+        print(f"{arguments.repository} has no valid signing subkey left: make one with repo-subkey.")
+    print_summary(vault)
+
+
+def vault_repo_export(arguments):
+    vault = hd_ca_vault.Vault(arguments.vault)
+    archive, subkeys = vault.signing_archive(arguments.repository)
+    print("age asks for a passphrase for this one transfer: leave it empty and age makes one and\n"
+          "prints it. Write it down for hd-repo-key import on the repository host; never the vault "
+          "passphrase.")
+    armour = hd_ca_vault.encrypt(archive, "the signing subkeys")
+    path = hd_ca_vault.write_signing_export(arguments.folder, arguments.repository, armour)
+    print(f"Wrote {path}, with the public keyring of {arguments.repository} and the signing subkeys "
+          f"{', '.join(subkey['fingerprint'] for subkey in subkeys)}; never the primary key.")
 
 
 def print_summary(vault):
@@ -261,6 +318,30 @@ def main():
     step.add_argument("folder")
     step.add_argument("files", nargs="+", help="the typed text, paper.age, or photos of the QR codes")
     step.set_defaults(run=vault_restore)
+
+    step = vault.add_parser("repo-init", help="make the primary keys of the repositories")
+    step.add_argument("vault")
+    step.set_defaults(run=vault_repo_init)
+
+    step = vault.add_parser("repo-subkey", help="make a new signing subkey of a repository")
+    step.add_argument("vault")
+    step.add_argument("repository", choices=sorted(hd_ca_vault.REPOSITORIES))
+    step.add_argument("--keyring", metavar="FILE",
+                      help="the public keyring of the repository from a system, for a vault restored from paper")
+    step.set_defaults(run=vault_repo_subkey)
+
+    step = vault.add_parser("repo-revoke", help="revoke a stolen or lost signing subkey of a repository")
+    step.add_argument("vault")
+    step.add_argument("repository", choices=sorted(hd_ca_vault.REPOSITORIES))
+    step.add_argument("fingerprint", help="the fingerprint of the subkey")
+    step.add_argument("--yes", action="store_true", help="do not ask")
+    step.set_defaults(run=vault_repo_revoke)
+
+    step = vault.add_parser("repo-export", help="write the signing subkeys for the repository host")
+    step.add_argument("vault")
+    step.add_argument("repository", choices=sorted(hd_ca_vault.REPOSITORIES))
+    step.add_argument("folder")
+    step.set_defaults(run=vault_repo_export)
 
     arguments = parser.parse_args()
     os.umask(0o077)

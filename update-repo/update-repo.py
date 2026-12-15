@@ -5,7 +5,8 @@ Each argument is a package with the suites it goes to, as <suites>:<path>, the s
 commas, such as trixie,unstable:build/both/hd-installer_1.8_all.deb. It asks for the host name of the
 repository, copies the packages to the inboxes of their suites of the user repo there,
 inbox/trixie and inbox/unstable, then runs hd-repo-update there for the suites that got packages,
-which moves them into the pools and signs the indices, see hd-repo(7). It logs in as repo with
+which has the signing user of the repository move them into the pools and sign the indices, see
+hd-repo(7). It logs in as repo with
 ssh, so the ssh key of the user must be in the authorized_keys of repo on that host.
 
     update-repo.py PACKAGE...             ask the host name, then upload and update
@@ -22,7 +23,7 @@ ssh, so the ssh key of the user must be in the authorized_keys of repo on that h
 
 With --host and --yes it asks nothing, so it can run unattended, as on a build server. --clean
 takes no packages; it asks to type the host name to go ahead, also with --yes, and keeps the
-signing key, so the clients stay linked to the empty repository.
+signing subkey, so the clients stay linked to the empty repository.
 
 The ISO is copied under a temporary name, checked against its sha256 on the repository and only
 then renamed into place, so downloads never get a half uploaded ISO. SHA256SUMS is written next
@@ -146,18 +147,18 @@ def iso_commands(host, iso, digest):
 
 
 def clean_commands(host):
-    """The commands that empty the repository: remove the packages of the pools and the inboxes
-    and the files in the folder of the ISO, then sign the empty indices with hd-repo-update."""
+    """The commands that empty the repository: remove the packages of the inboxes and the files in
+    the folder of the ISO, which belong to repo, then hd-repo-update --clean, which removes the
+    packages of the pools as the signing user and signs the empty indices."""
     target = f"{REPO_USER}@{host}"
-    debs = [f"{REPO_DIR}/pool/{suite}/main/*.deb" for suite in SUITES]
-    debs += [f"inbox/{suite}/*.deb" for suite in SUITES]
+    debs = [f"inbox/{suite}/*.deb" for suite in SUITES]
     # The folder of the ISO may be a ZFS dataset of its own, so only what is in it goes.
     remove = (f"rm -f -- {' '.join(debs)}"
               f" && if [ -d {shlex.quote(ISO_DIR)} ]; then"
               f" find {shlex.quote(ISO_DIR)} -mindepth 1 -delete; fi")
     return [
         ["ssh", target, remove],
-        ["ssh", target, "hd-repo-update"],
+        ["ssh", target, "hd-repo-update", "--clean"],
     ]
 
 

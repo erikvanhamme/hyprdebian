@@ -3,7 +3,7 @@ Version: @VERSION@
 Architecture: all
 Maintainer: Erik Van Hamme <erik.vanhamme@gmail.com>
 Installed-Size: @INSTALLED_SIZE@
-Depends: nginx, gnupg, apt-utils, passwd
+Depends: python3, nginx, gnupg, age, apt-utils, passwd
 Recommends: openssh-server
 Section: admin
 Priority: optional
@@ -14,7 +14,10 @@ Description: HyprDebian package repository
  repository serves nothing. Nothing is served on port 80.
  .
  The user repo uploads packages with scp to /var/lib/hd-repo/inbox/<suite>
- and runs hd-repo-update, which moves them into the pool, makes the indices
- and signs them with the key in /etc/hyprdebian/hd-repo/gnupg. The key is
- generated on the first installation. When /srv/hd-repo is a ZFS dataset,
- every update that adds packages takes a snapshot first.
+ and asks for an update with hd-repo-update. The signing user repo-sign,
+ which repo cannot reach, moves the packages into the pool, makes the
+ indices and signs them with the signing subkey of the repository, which
+ hd-repo-key import takes from the export of the offline vault, where the
+ primary key stays. A new subkey takes over by itself 30 days before the old
+ one expires. When /srv/hd-repo is a ZFS dataset, every update that adds
+ packages takes a snapshot first.

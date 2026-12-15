@@ -1,0 +1,141 @@
+.TH HD-REPO-KEY 8 "December 2026" "hd-repo" "HyprDebian"
+.SH NAME
+hd-repo-key \- the signing subkeys of the HyprDebian repository on its host
+.SH SYNOPSIS
+.B hd-repo-key show
+.br
+.B hd-repo-key import
+.I file
+.br
+.B hd-repo-key current
+.SH DESCRIPTION
+The HyprDebian repository is signed with a signing subkey of 1 year of the
+primary key of the repository, which lives only in the offline vault
+(BLD-1, ADR 0007).
+The subkeys are in the gpg home
+.I /var/lib/hd-repo-sign/gnupg
+of the signing user
+.BR repo\-sign ,
+0700, which only that user can read; the upload account
+.B repo
+cannot read them and never signs, see
+.BR hd-repo (7).
+.B hd-repo-key
+takes them from the export of the offline vault and shows them.
+.SH COMMANDS
+.TP
+.B show
+The subkeys
+.B repo\-sign
+holds, each with its fingerprint, its dates and its state:
+.BR signs ,
+.BR valid ,
+.BR expired ,
+.B revoked
+or
+.BR "no secret" .
+It warns when the subkey that signs expires within 60 days and no other takes
+over.
+Run it as root.
+.TP
+.BI import " file"
+Takes the subkeys of
+.IR file ,
+the
+.I repo\-signing.age
+or
+.I repo\-dev\-signing.age
+that
+.B hd\-ca vault repo\-export
+wrote on the plain stick, into the gpg home of
+.BR repo\-sign .
+.BR age (1)
+asks for the passphrase of that transfer.
+The export is decrypted in memory and checked first: it must hold the subkeys
+of one primary key, without the secret of that primary, with at least one
+valid signing subkey, and the primary key must be in the keyring this host
+trusts for its repository,
+.I /usr/share/keyrings/hyprdebian\-dev\-archive\-keyring.pgp
+on the host
+.BR repo\-dev ,
+else
+.IR /usr/share/keyrings/hyprdebian\-archive\-keyring.pgp .
+Before the enrolment of the host, without the estate root in
+.IR /etc/hyprdebian/ca ,
+a keyring there is that of 1.x, if any: it prints the fingerprint of the
+primary key and asks to type
+.B yes
+after comparing it with the one the vault printed.
+So the subkey is taken before the enrolment, whose last step runs
+.B apt\-get update
+against the repository.
+It refuses the subkeys of another primary key than the one
+.B repo\-sign
+holds.
+An import also takes the revocations of the keyring in the export.
+Run it as root, on the console.
+.TP
+.B current
+Prints the fingerprint of the subkey that signs now, or fails without one.
+.I /usr/lib/hd-repo/update
+uses it.
+Run it as root or as
+.BR repo\-sign .
+.SH THE SUBKEY THAT SIGNS
+Of the valid signing subkeys whose secret is here, the oldest that is valid
+for more than 30 more days signs; when none is, the one valid the longest.
+A new subkey from the yearly session of the vault, made at least 2 months
+before the old one expires, so takes over by itself 30 days before that, once
+the new version of
+.BR hyprdebian-archive-keyring (7)
+had time to reach the systems.
+A revoked subkey never signs.
+.SH ROLLOVER
+.IP 1. 4
+In the vault session:
+.B hd\-ca vault repo\-subkey
+and
+.BR "hd\-ca vault repo\-export" ;
+.B hd\-ca vault anchors
+writes the new keyrings.
+.IP 2. 4
+A new version of
+.B hyprdebian\-archive\-keyring
+with the new keyrings is uploaded; the repository still signs it with the old
+subkey.
+.IP 3. 4
+On the repository host:
+.B sudo hd\-repo\-key import
+.IR /mnt/transfer/repo\-signing.age .
+.PP
+For a stolen subkey,
+.B hd\-ca vault repo\-revoke
+and a new subkey in the same session; the import on the repository host waits
+until the new keyring package has reached the systems, as from then on the
+new subkey alone signs.
+.SH EXIT STATUS
+0 on success; 1 on an error, or for
+.B show
+and
+.B current
+when no subkey can sign.
+.SH FILES
+.TP
+.I /var/lib/hd-repo-sign/gnupg
+The gpg home of
+.BR repo\-sign ,
+with the subkeys.
+.TP
+.I /usr/share/keyrings/hyprdebian\-archive\-keyring.pgp
+.TQ
+.I /usr/share/keyrings/hyprdebian\-dev\-archive\-keyring.pgp
+The keyrings that an import is checked against.
+.SH SEE ALSO
+.BR hd-repo (7),
+.BR hd-repo-update (1),
+.BR hyprdebian-archive-keyring (7),
+.BR hd-ca (8),
+.BR age (1),
+.BR gpg (1)
+.SH AUTHOR
+Erik Van Hamme <erik.vanhamme@gmail.com>

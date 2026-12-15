@@ -57,6 +57,26 @@ hd-ca \- the issuer of the Estate CA: its setup, its service and the steps of a 
 .B hd-ca vault restore
 .I folder file
 \&...
+.br
+.B hd-ca vault repo-init
+.I vault
+.br
+.B hd-ca vault repo-subkey
+.I vault
+.BR repo | repo-dev
+.RB [ \-\-keyring
+.IR file ]
+.br
+.B hd-ca vault repo-revoke
+.I vault
+.BR repo | repo-dev
+.I fingerprint
+.RB [ \-\-yes ]
+.br
+.B hd-ca vault repo-export
+.I vault
+.BR repo | repo-dev
+.I folder
 .SH DESCRIPTION
 .B hd-ca init
 sets up the issuer on the console of a fresh system
@@ -217,7 +237,13 @@ and
 and
 .IR user-ca.pub ,
 each with the online key on the first line and the standby key on the
-second.
+second; and the public keyrings of the repositories the vault has keys of,
+.I hyprdebian-archive-keyring.pgp
+and
+.IR hyprdebian-dev-archive-keyring.pgp ,
+which the manager pushes at enrolment and
+.BR hyprdebian-archive-keyring (7)
+ships.
 .TP
 .BI "vault check" " vault"
 Checks the vault against its manifest.
@@ -263,7 +289,9 @@ Writes the paper copy of the long-lived keys
 .RI ( root.key ,
 .IR root.pem ,
 .IR root-crl.pem ,
-and the standby ssh CA keys) into the folder: a tar.gz encrypted with
+the standby ssh CA keys, and the OpenPGP primary keys of the repositories,
+.IR repository/ name /primary.pgp )
+into the folder: a tar.gz encrypted with
 .B age \-p \-a
 under the vault passphrase, which age asks for twice on the terminal, as
 .IR paper.age ;
@@ -286,6 +314,44 @@ age asks for the passphrase.
 Without the tool the files come back with
 .B age \-d paper.age | tar \-xz
 too.
+.TP
+.BI "vault repo-init" " vault"
+Makes the OpenPGP primary keys of the repositories
+.B repo
+and
+.BR repo-dev ,
+Ed25519, certify only, without an expiry date, each with a first signing
+subkey of 1 year, and prints their fingerprints.
+Refused when the vault has them.
+.TP
+.BI "vault repo-subkey" " vault name"
+Makes a new signing subkey of 1 year of the repository, Ed25519, sign only,
+and removes from the vault the secret of the subkeys that have expired or are
+revoked.
+After a restore from paper, which holds the primary keys alone, the vault has
+no public keyring of the repository:
+.BI \-\-keyring " file"
+gives it, the keyring in
+.I /usr/share/keyrings
+of a system, which must be of the same primary key.
+.TP
+.BI "vault repo-revoke" " vault name fingerprint"
+Revokes the signing subkey with that fingerprint as compromised, so every
+signature it made is refused, and removes its secret from the vault.
+Asks for the name of the repository to be typed, unless
+.BR \-\-yes .
+.TP
+.BI "vault repo-export" " vault name folder"
+Writes the export for the repository host into the folder, as
+.IR name -signing.age
+(0600): the public keyring of the repository and the secret subkeys that are
+valid, never the primary key, encrypted with
+.B age \-p \-a
+under a passphrase for this one transfer, as
+.BR "vault export" .
+.BR "hd-repo-key import" (8)
+takes it on the repository host.
+An existing file is never overwritten.
 .SH THE VAULT
 .TP
 .IR root.key ", " root.pem ", " root-crl.pem
@@ -306,6 +372,19 @@ takes to
 The standby ssh CA keys (0600), with their
 .I .pub
 files.
+.TP
+.IR repository/ name /primary.pgp
+The secret OpenPGP primary key of the repository
+.B repo
+or
+.B repo-dev
+alone (0600).
+.TP
+.IR repository/ name /keyring.pgp
+Its public keyring: the primary key with every subkey and revocation.
+.TP
+.IR repository/ name /subkeys/ fingerprint .pgp
+The secret signing subkeys that are valid (0600).
 .TP
 .I history
 One line per step that changed the vault.
@@ -335,4 +414,6 @@ reason on standard error.
 .BR age (1),
 .BR cryptsetup (8),
 .BR ssh-keygen (1),
+.BR gpg (1),
+.BR hd-repo-key (8),
 .BR openssl-x509 (1ssl)

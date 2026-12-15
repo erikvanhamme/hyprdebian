@@ -2,17 +2,18 @@
 The package `hd-repo` turns a Debian or hyprdebian system into the hyprdebian package repository. It holds packages that are not in Debian, for the suites `trixie` and `unstable`, signs them, and serves them over HTTPS on port 443 with nginx, with the live ISO under `/iso/`. It only hosts packages; they are built elsewhere.
 
 Installing the package sets everything up:
-- the user `repo`, which uploads packages and maintains the repository;
+- the upload account `repo`, which uploads packages and asks for an update;
 - an inbox per suite in `/var/lib/hd-repo/inbox`;
-- the repository in `/srv/hd-repo`;
-- the signing key in `/etc/hyprdebian/hd-repo/gnupg`, generated on the first installation when there is none;
+- the signing user `repo-sign`, which `repo` cannot reach, with the home of the signing subkeys `/var/lib/hd-repo-sign/gnupg`, 0700, see [The signing subkeys](#the-signing-subkeys);
+- the repository in `/srv/hd-repo`, owned by `repo-sign`;
 - the nginx site `/etc/nginx/sites-available/hd-repo`, which serves `/srv/hd-repo` on port 443 alone, with TLS 1.3 alone, once the server certificate of the role is there, see [HTTPS](#https); the default site of nginx, on port 80, is disabled;
+- `hd-repo-update.socket`, through which `repo` asks for an update, which `hd-repo-update@.service` runs as `repo-sign`;
 - `hd-repo-update.timer`, which signs the repository again every day at 23:00, see [Signing again every day](#signing-again-every-day);
 - `hd-repo-site.path`, which enables the nginx site as soon as enrolment installs the server certificate.
 
-The first, empty indices of both suites are made and signed during the installation, so the repository works as soon as the installation is done. An upgrade from a version before 0.5 removes the public key `/srv/hd-repo/hyprdebian-archive-keyring.pgp` from the web root: the key is now in `/var/lib/hd-repo`, where systems copy it over ssh.
+The package makes no key: the signing subkey comes from the offline vault with `hd-repo-key import`, and the indices are made and signed during the installation only when there is one. An upgrade from a version before 0.8 hands the pool and the indices to `repo-sign`, removes the public key that 1.x exported for `hd-link-repo` from `/var/lib/hd-repo` (and before 0.5 from the web root), and puts the key of 1.x in `/etc/hyprdebian/hd-repo/gnupg` out of the reach of `repo`, root 0700: nothing signs with it any more, and the systems of the estate no longer trust it once they are enrolled. Delete it once every system is enrolled.
 
-The package comes with two man pages: `man hd-repo` describes the repository and how to use it, `man hd-repo-update` the command that updates it.
+The package comes with three man pages: `man hd-repo` describes the repository and how to use it, `man hd-repo-update` the command that updates it, `man hd-repo-key` the signing subkeys.
 
 ## Building the package
 The package is built from `packages/hd-repo` in this repository:
@@ -21,7 +22,7 @@ cd packages/hd-repo
 make deb
 ```
 
-This builds `build/hd-repo_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `nginx`, `gnupg`, `apt-utils` and `passwd`, and recommends `openssh-server`. Install it with:
+This builds `build/hd-repo_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `nginx`, `gnupg`, `age`, `apt-utils` and `passwd`, and recommends `openssh-server`. Install it with:
 ```
 sudo apt install ./build/hd-repo_<version>_all.deb
 ```
@@ -31,6 +32,10 @@ The files involved are:
 packages/hd-repo/Makefile
 packages/hd-repo/version.json
 packages/hd-repo/hd-repo-update
+packages/hd-repo/update
+packages/hd-repo/hd-repo-key
+packages/hd-repo/hd-repo-update.socket
+packages/hd-repo/hd-repo-update@.service
 packages/hd-repo/hd-repo-update.service
 packages/hd-repo/hd-repo-update.timer
 packages/hd-repo/hd-repo-site
@@ -43,22 +48,25 @@ packages/hd-repo/deb/postrm
 packages/hd-repo/deb/etc/nginx/sites-available/hd-repo
 packages/hd-repo/man/hd-repo.7
 packages/hd-repo/man/hd-repo-update.1
+packages/hd-repo/man/hd-repo-key.8
 packages/hd-repo/tests/test_repo.py
 ```
 
-`make test` runs the tests in `tests/`: the signature of `iso/SHA256SUMS` by `hd-repo-update`, checked with `sqv` as a download checks it, on a copy of `hd-repo-update` whose paths lie in a temporary folder, with a key made there; the nginx site, on 443 alone with TLS 1.3 alone and without client certificates; and the order of the steps of `update-repo.py`. They need `gpg`, `sqv` and `apt-ftparchive` (apt-utils), and skip the signature without them.
+`make test` runs the tests in `tests/`, with the keys of a test vault that `hd-ca vault` of `../hd-ca` makes in a temporary folder: the update as the signing user, on a copy of `update` whose paths lie in that folder, with the subkeys of the export of the vault; the indices and the signature of `iso/SHA256SUMS` checked with `sqv` against the keyring, as apt and a download check them; packages taken from the inboxes, and a symlink or a file that is not a package refused; the request over the socket; which subkey signs, a new subkey taking over 30 days before the old one expires, and a revoked one refused; the checks of `hd-repo-key import`; the client `hd-repo-update` against a socket; the units; the nginx site, on 443 alone with TLS 1.3 alone and without client certificates; and the order of the steps of `update-repo.py`. They need `gpg`, `sqv`, `dpkg-deb` and `apt-ftparchive` (apt-utils), and skip the update without them.
 
 ## Setting up
+Take the signing subkey from the offline vault first, see [The signing subkeys](#the-signing-subkeys), before the enrolment of the host, whose last step runs `apt-get update` against the repository.
+
 `repo` logs in with ssh using a key; it has no password. Add the public keys of the people who may upload packages to `/var/lib/hd-repo/.ssh/authorized_keys`, owned by `repo` with mode 0600:
 ```
 sudo install -o repo -g repo -m 0600 id_ed25519.pub \
     /var/lib/hd-repo/.ssh/authorized_keys
 ```
 
-The SSH server is recommended, not required, by `hd-repo`; install `openssh-server` when it is missing. Systems also need it to link to the repository: they copy the public key over ssh, see [Using the repository](#using-the-repository).
+The SSH server is recommended, not required, by `hd-repo`; install `openssh-server` when it is missing.
 
 ## Adding packages
-Copy the packages to the inbox of their suite, then run `hd-repo-update` as `repo`:
+Copy the packages to the inbox of their suite, then ask for an update with `hd-repo-update` as `repo`:
 ```
 scp foo_1.0_amd64.deb repo@repo.example:inbox/unstable/
 ssh repo@repo.example hd-repo-update
@@ -66,7 +74,7 @@ ssh repo@repo.example hd-repo-update
 
 The inboxes are `inbox/trixie` and `inbox/unstable` in the home directory of `repo`. A package built for trixie goes in the first, one built for unstable in the second; a package that fits both is copied to both.
 
-`hd-repo-update` checks every package in the inboxes, moves them into the pool of their suite, replacing older versions of the same package, and makes and signs the indices. A package that is not valid, or not for amd64 or all, stops the update before anything changes.
+The update, run as `repo-sign`, checks every package in the inboxes, moves them into the pool of their suite, replacing older versions of the same package, and makes and signs the indices. A package that is not valid, or not for amd64 or all, stops the update before anything changes.
 
 ### The HyprDebian packages
 From the root of this repository:
@@ -101,11 +109,11 @@ From the root of this repository:
 make clean-repo
 ```
 
-This runs `update-repo.py --clean`, which asks for the host name of the repository, shows how many packages each suite has and asks to type the host name again. Then it removes every package from the pools and the inboxes and everything in `/srv/hd-repo/iso`, and runs `hd-repo-update`, which signs the empty indices. The signing key stays, so the clients stay linked and only find no packages; nothing is removed from them. Use it to start a repository over, such as the dev repository before you fill it again with `make update-repo`.
+This runs `update-repo.py --clean`, which asks for the host name of the repository, shows how many packages each suite has and asks to type the host name again. Then it removes every package from the inboxes and everything in `/srv/hd-repo/iso`, which belong to `repo`, and runs `hd-repo-update --clean`, which removes every package from the pools as `repo-sign` and signs the empty indices. The signing subkey stays, so the clients stay linked and only find no packages; nothing is removed from them. Use it to start a repository over, such as the dev repository before you fill it again with `make update-repo`.
 
-`hd-repo-update` only takes a ZFS snapshot when it adds packages, so emptying takes none. To be able to undo it, take one first:
+The update only takes a ZFS snapshot when it adds packages, so emptying takes none. To be able to undo it, take one first, on the repository host:
 ```
-ssh repo@repo.example /usr/sbin/zfs snapshot rpool/hd-repo@before-clean
+sudo zfs snapshot rpool/hd-repo@before-clean
 ```
 
 `--clean` takes no packages, `--iso` or `--only-new`. With `--host` it does not ask for the host name, but it always asks to type it again, also with `--yes`.
@@ -114,30 +122,29 @@ ssh repo@repo.example /usr/sbin/zfs snapshot rpool/hd-repo@before-clean
 ```
 hd-repo-update [suite...]
 hd-repo-update --sign-only
+hd-repo-update --clean
 ```
 
-`hd-repo-update` adds the packages in the inboxes to the repository in `/srv/hd-repo`, then makes the indices of every suite and signs them.
+`hd-repo-update` asks for an update of the repository in `/srv/hd-repo`: the packages in the inboxes are added, then the indices of every suite are made and signed. It does not sign anything itself: it sends the request to `hd-repo-update.socket`, `/run/hd-repo-update.sock` (root:repo, 0660), which starts `hd-repo-update@.service` for it, and that runs the update `/usr/lib/hd-repo/update` as the signing user `repo-sign`. It prints what the update says and exits with its status. `repo`, the upload account, and root may ask; `repo` can neither read the subkey nor run the update itself (BLD-1).
 
-Without arguments, it takes the packages from the inboxes of all suites, `/var/lib/hd-repo/inbox/trixie` and `/var/lib/hd-repo/inbox/unstable`. With arguments, only from the inboxes of the suites named, `trixie` or `unstable`. The indices of all suites are made and signed again either way. With `--sign-only`, which takes no suites, it leaves the inboxes and the pool alone, takes no snapshot, and only makes and signs the indices of all suites again; `hd-repo-update.timer` runs it every day.
-
-Run it as the user `repo`, without sudo: the repository and the key belong to that user.
+Without arguments, it takes the packages from the inboxes of all suites, `/var/lib/hd-repo/inbox/trixie` and `/var/lib/hd-repo/inbox/unstable`. With arguments, only from the inboxes of the suites named, `trixie` or `unstable`. The indices of all suites are made and signed again either way. With `--sign-only`, which takes no suites, it leaves the inboxes and the pool alone, takes no snapshot, and only makes and signs the indices of all suites again; `hd-repo-update.timer` does that every day. `--clean` removes every package from the pools, then signs the empty indices.
 
 An update goes through these steps:
-1. Every package in the inboxes is checked first. A file that is not a package, or a package that is not for amd64 or all, stops the update, and the repository and the inboxes stay as they were.
-2. When there are packages and `/srv/hd-repo` is a ZFS dataset of its own, a snapshot `<dataset>@hd-repo-update-<date>-<time>` is taken, so the update can be undone with `zfs rollback`. When the snapshot fails, the update stops before it changes anything.
-3. Each package is moved from its inbox to the pool of its suite, `/srv/hd-repo/pool/<suite>/main`. Older versions of the same package in that pool are removed.
-4. For every suite, the `Packages` index is made with `apt-ftparchive`, then the `Release` file with its hashes and a `Valid-Until` 7 days after its `Date`, the time it is signed, which is signed into `InRelease` and `Release.gpg`. They are made in a temporary directory and moved into place together, so clients never see indices without the signed Release that matches them.
-5. When `/srv/hd-repo/iso/SHA256SUMS` is there, it is signed with the same key into the detached signature `SHA256SUMS.gpg` next to it, made in the temporary directory and moved into place. Without `SHA256SUMS` an old `SHA256SUMS.gpg` is removed.
-6. The public key is exported to `/var/lib/hd-repo/hyprdebian-archive-keyring.pgp`, mode 0644, outside the web root, where systems copy it with scp.
+1. The subkey to sign with is the one `hd-repo-key current` names, see [The signing subkeys](#the-signing-subkeys). Without one, nothing is signed and the update stops.
+2. Every package in the inboxes is copied into a folder of the run and checked there, so `repo` cannot swap it once it is checked. A symlink or anything but a plain file that `repo-sign` can read, a file that is not a package, a package with a name that is not one of Debian, or a package that is not for amd64 or all stops the update, and the repository and the inboxes stay as they were.
+3. When there are packages and `/srv/hd-repo` is a ZFS dataset of its own, a snapshot `<dataset>@hd-repo-update-<date>-<time>` is taken, so the update can be undone with `zfs rollback`. When the snapshot fails, the update stops before it changes anything.
+4. Each package goes from its copy to the pool of its suite, `/srv/hd-repo/pool/<suite>/main`, and is removed from the inbox. Older versions of the same package in that pool are removed.
+5. For every suite, the `Packages` index is made with `apt-ftparchive`, then the `Release` file with its hashes and a `Valid-Until` 7 days after its `Date`, the time it is signed, which is signed into `InRelease` and `Release.gpg`. They are made in a temporary directory and moved into place together, so clients never see indices without the signed Release that matches them.
+6. When `/srv/hd-repo/iso/SHA256SUMS` is there, it is signed with the same subkey into the detached signature `SHA256SUMS.gpg` next to it, written under a new name of `mktemp` in the folder and renamed into place. Without `SHA256SUMS` an old `SHA256SUMS.gpg` is removed.
 
-Without new packages, nothing is snapshotted or moved; the repository is only signed again. Only one `hd-repo-update` runs at a time; a second one stops with an error, kept apart by the lock file `/var/lib/hd-repo/update.lock`.
+Without new packages, nothing is snapshotted or moved; the repository is only signed again. Only one update runs at a time; a second one stops with an error, kept apart by the lock file `/var/lib/hd-repo-sign/update.lock`.
 
-It exits with 0 when the repository was updated and signed, and with 1 when the update stopped on an error.
+It exits with 0 when the repository was updated and signed, 1 when the update stopped on an error, and 2 for a request that is not one.
 
 ## Signing again every day
 Each `Release` file is valid for 7 days after it is signed. After that, apt refuses it, so someone who sits between a client and the repository cannot keep serving an old, validly signed index to hold back updates without apt noticing.
 
-The repository is signed again every day by `hd-repo-update.timer`, which runs `hd-repo-update.service` at 23:00, away from the nightly build of [hd-buildserver](hd-buildserver.md) at 5:00. The service runs `hd-repo-update --sign-only` as `repo`. With `Persistent=true`, a day the repository host was off is caught up at the next boot. When an `hd-repo-update` of an upload holds the lock at that moment, the run of the timer fails, which is harmless: that run signs too. The installation enables and starts the timer; a removal masks it, so a reinstall keeps the state the admin gave it.
+The repository is signed again every day by `hd-repo-update.timer`, which runs `hd-repo-update.service` at 23:00, away from the nightly build of [hd-buildserver](hd-buildserver.md) at 5:00. The service runs `/usr/lib/hd-repo/update --sign-only` as `repo-sign`. With `Persistent=true`, a day the repository host was off is caught up at the next boot. When an `hd-repo-update` of an upload holds the lock at that moment, the run of the timer fails, which is harmless: that run signs too. The installation enables and starts the timer; a removal masks it, so a reinstall keeps the state the admin gave it.
 
 When the repository is not signed again in time, as when the host is off for more than 7 days, `apt-get update` fails on every client for the HyprDebian source, with an error that its Release file is expired, so `hd-up` and the upgrade jobs fail until the repository is signed again. Sign it by hand, or start the service:
 ```
@@ -146,28 +153,9 @@ sudo systemctl start hd-repo-update.service
 ```
 
 ## Using the repository
-A system in an estate is linked to `https://repo.<domain>/`, or `https://repo-dev.<domain>/`, by its enrolment from a manager, see [hd-manager](hd-manager.md#enrolment): the manager pushes the keyring, and `hd-enrol-system` writes the apt source and `/etc/apt/apt.conf.d/60hyprdebian-estate`, with which apt trusts only the estate root for both names and checks the CRL file of the Estate CA. `hd-link-repo --dev`, `--no-dev` and `--suite` switch between them afterwards without copying anything, see [hd-base](hd-base.md#hd-link-repo).
+A system in an estate is linked to `https://repo.<domain>/`, or `https://repo-dev.<domain>/`, by its enrolment from a manager, see [hd-manager](hd-manager.md#enrolment): the manager pushes the keyrings of both repositories, `hd-enrol-system` writes the apt source and `/etc/apt/apt.conf.d/60hyprdebian-estate`, with which apt trusts only the estate root for both names and checks the CRL file of the Estate CA, and the manager installs [hyprdebian-archive-keyring](hyprdebian-archive-keyring.md), which keeps the keyrings up to date. `hd-link-repo --dev`, `--no-dev` and `--suite` switch between them afterwards without copying anything, and `Signed-By` names the keyring of the repository the source points at, see [hd-base](hd-base.md#hd-link-repo).
 
-Without the anchors of an estate, as on 1.x, a client needs the public key and an apt source. Copy the key from the repository host with scp, from `/var/lib/hd-repo`, where `hd-repo-update` exports it; nginx does not serve it:
-```
-scp you@repo.example:/var/lib/hd-repo/hyprdebian-archive-keyring.pgp .
-sudo install -m 0644 hyprdebian-archive-keyring.pgp \
-    /usr/share/keyrings/hyprdebian-archive-keyring.pgp
-```
-
-and add `/etc/apt/sources.list.d/hyprdebian.sources`:
-```
-Types: deb
-URIs: https://repo.example/
-Suites: unstable
-Components: main
-Signed-By: /usr/share/keyrings/hyprdebian-archive-keyring.pgp
-Architectures: amd64
-```
-
-For trixie, set `Suites` to `trixie`. On a HyprDebian system, `hd-link-repo` of `hd-base` does both: `sudo hd-link-repo http://repo.example/ --suite unstable` copies the key with scp as the user who ran sudo, logging in under the same name on the host of the URL, so that user needs an ssh login there; see [hd-base](hd-base.md#hd-link-repo).
-
-The trust in the key rests on that ssh login and on the host key of the repository in the `known_hosts` of the user, not on the network: someone who can change the traffic cannot hand a client a key of their own. Systems linked before hd-base 1.136 downloaded the key over HTTP and keep that key until `sudo hd-link-repo <url>` is run on them once; nothing migrates them.
+The repository of 2.0 no longer exports a public key for the `hd-link-repo` of 1.x: a system of 1.x gets the keyrings with its enrolment.
 
 ## Layout
 ```
@@ -182,26 +170,44 @@ The trust in the key rests on that ssh login and on the host key of the reposito
                                     and SHA256SUMS.gpg from hd-repo-update
 ```
 
-The public key is not in it: it is `/var/lib/hd-repo/hyprdebian-archive-keyring.pgp`. Each directory in `dists` holds `Release`, its signatures `InRelease` and `Release.gpg`, and `main/binary-amd64/Packages(.gz)`.
+It holds no key. Each directory in `dists` holds `Release`, its signatures `InRelease` and `Release.gpg`, and `main/binary-amd64/Packages(.gz)`.
 
 The suites have their own pools, so a package built for one suite never replaces the one built for the other. Clients may ask for trixie by its codename or as `stable`, and for unstable by its name or as `sid`.
 
 ## ZFS
-When `/srv/hd-repo` is a ZFS dataset of its own, `hd-repo-update` takes a snapshot of it before it adds packages, so an update can be undone with `zfs rollback`. The installation lets `repo` take those snapshots when the dataset already exists. When the dataset is made later, allow it by hand:
+When `/srv/hd-repo` is a ZFS dataset of its own, the update takes a snapshot of it before it adds packages, so an update can be undone with `zfs rollback`. The installation lets `repo-sign` take those snapshots when the dataset already exists, and takes that right from `repo`, which had it before 0.8. When the dataset is made later, allow it by hand:
 ```
-sudo zfs allow -u repo snapshot,mount rpool/hd-repo
+sudo zfs allow -u repo-sign snapshot,mount rpool/hd-repo
 ```
 
-Those snapshots also keep every live ISO that `update-repo.py --iso` replaced. To keep the ISOs out of them, make `/srv/hd-repo/iso` a dataset of its own, owned by `repo`:
+Those snapshots also keep every live ISO that `update-repo.py --iso` replaced. To keep the ISOs out of them, make `/srv/hd-repo/iso` a dataset of its own, owned by `repo` with the group `repo-sign`, which writes the signature of the checksums there:
 ```
 sudo zfs create rpool/hd-repo/iso
-sudo chown repo:repo /srv/hd-repo/iso
+sudo chown repo:repo-sign /srv/hd-repo/iso
+sudo chmod 0775 /srv/hd-repo/iso
 ```
 
-## The signing key
-Every client trusts the key in `/etc/hyprdebian/hd-repo/gnupg`. It has no passphrase, so updates can sign without asking for one. Back it up: there is no rollover to another key. A new key means a new repository: `apt update` fails on every client until it is linked again with `sudo hd-link-repo <url>`, which copies the new public key, as in [Using the repository](#using-the-repository).
+## The signing subkeys
+The repository is signed with a signing subkey of 1 year of the primary key of the repository; the primary key lives only in the offline vault and is trusted by the systems through `Signed-By` (BLD-1, [ADR 0007](../adr/0007-repository-key-in-the-vault-with-subkeys.md)). The dev repository has a primary key of its own (BLD-3). The subkeys are in `/var/lib/hd-repo-sign/gnupg`, the gpg home of the signing user `repo-sign`, 0700, without a passphrase so the updates sign without asking. Only `repo-sign` and root can read them: `repo`, the upload account, cannot, and runs no update itself, so a stolen upload account gives no key. An update runs as `repo-sign`, started by `hd-repo-update.socket` or the timer, never by `repo`.
 
-Removing the package keeps everything, but masks the timer and `hd-repo-site.path`. Purging it removes the user `repo`, its home directory with the inboxes and the exported public key, and the nginx site, but keeps `/srv/hd-repo` and the key, so a new installation takes them over and exports the public key again.
+`hd-repo-key` takes them from the offline vault and shows them, see `man hd-repo-key`:
+```
+sudo hd-repo-key import /mnt/transfer/repo-signing.age
+sudo hd-repo-key show
+```
+
+`import` takes the export that `hd-ca vault repo-export` wrote on the plain stick, `repo-signing.age` (or `repo-dev-signing.age` on `repo-dev`); `age` asks for the passphrase of that transfer. The export is decrypted in memory and checked: the subkeys of one primary key, without the secret of the primary, with a valid signing subkey, of the primary key that the keyring of this repository in `/usr/share/keyrings` holds. Before the enrolment of the host there is no keyring of the estate yet: it prints the fingerprint of the primary key and asks to type `yes`, after comparing it with the one the vault printed. See [Offline vault](../HyprDebian/Offline%20vault.md#the-keys-of-the-repositories).
+
+Of the valid subkeys, the oldest that is valid for more than 30 more days signs; when none is, the one valid the longest. A new subkey from the yearly session, made at least 2 months before the old one expires, so takes over by itself 30 days before that, by when the new version of [hyprdebian-archive-keyring](hyprdebian-archive-keyring.md) with it has reached the systems. A revoked subkey never signs. `show` warns when the subkey that signs expires within 60 days and none takes over.
+
+A rollover:
+1. In the vault session, `hd-ca vault repo-subkey`, `hd-ca vault repo-export` and `hd-ca vault anchors`, which writes the new keyrings.
+2. A new version of hyprdebian-archive-keyring with them goes to the repository, which still signs it with the old subkey; the systems take it with their weekly `hd-up`.
+3. `sudo hd-repo-key import` of the new export on the repository host.
+
+A stolen subkey: `hd-ca vault repo-revoke` and a new subkey in the same session, then the new keyring package, as above; the import on the repository host waits until that package has reached the systems, as from then on only the new subkey signs.
+
+Removing the package keeps everything, but masks the timer, the socket and `hd-repo-site.path`. Purging it removes the users `repo` and `repo-sign` with their homes, the inboxes and the subkeys, and the nginx site, but keeps `/srv/hd-repo`. The subkeys come back from the vault with `hd-repo-key import`.
 
 ## HTTPS
 nginx serves the repository on port 443 alone, with TLS 1.3 alone, with the server certificate of the role `repo` or `repo-dev`, `/etc/hyprdebian/ca/server/certificate.pem` with its intermediate and `key.pem`, root 0600. Enrolment from a manager installs it and reloads nginx; `hd-cert-renew` of hd-base renews it at 8 weeks of 12 and reloads nginx. Nothing listens on port 80: HTTP is refused at once, not redirected. The repository asks for no client certificate: the installer and the download of the ISO work before enrolment, and a system that is cut off can still download packages, which hold no secrets.
@@ -209,7 +215,7 @@ nginx serves the repository on port 443 alone, with TLS 1.3 alone, with the serv
 `/usr/lib/hd-repo/hd-repo-site` enables the site while the certificate is there and disables it while it is not, so a repository that is not enrolled yet, as right after the upgrade from 1.x, serves nothing; it also disables the default site of nginx, which listens on port 80, and checks and reloads nginx. The postinst runs it, and `hd-repo-site.path` runs it through `hd-repo-site.service` as soon as enrolment installs the certificate. `hd-harden --ufw` opens port 443 from the local networks and deletes the rules that let port 80 in from anywhere, as the `ufw allow 80/tcp` of a repository of 1.x, see [hd-base](hd-base.md).
 
 ## The live ISO
-The build server uploads the live ISO with `update-repo.py --iso` to `/srv/hd-repo/iso`, with its `SHA256SUMS`, and `hd-repo-update` signs `SHA256SUMS` into `SHA256SUMS.gpg` with the repository key at every run. Download both and check them against the keyring of the repository, see [Live cd](../Livecd/Overview.md#downloading):
+The build server uploads the live ISO with `update-repo.py --iso` to `/srv/hd-repo/iso`, with its `SHA256SUMS`, and every update signs `SHA256SUMS` into `SHA256SUMS.gpg` with the signing subkey. Download both and check them against the keyring of the repository, see [Live cd](../Livecd/Overview.md#downloading):
 ```
 sqv --keyring /usr/share/keyrings/hyprdebian-archive-keyring.pgp --signature-file SHA256SUMS.gpg SHA256SUMS
 sha256sum -c SHA256SUMS
@@ -218,17 +224,21 @@ sha256sum -c SHA256SUMS
 ## Files
 | Path | Purpose |
 | --- | --- |
-| `/srv/hd-repo` | The repository, served by nginx. |
-| `/srv/hd-repo/iso` | The live ISO and its `SHA256SUMS`, uploaded by `update-repo.py --iso`, and `SHA256SUMS.gpg`, signed by `hd-repo-update`. |
+| `/srv/hd-repo` | The repository, served by nginx, owned by `repo-sign`. |
+| `/srv/hd-repo/iso` | The live ISO and its `SHA256SUMS`, uploaded by `update-repo.py --iso`, and `SHA256SUMS.gpg`, signed by the update; owned by `repo`, group `repo-sign`. |
 | `/etc/hyprdebian/ca/server` | The server key and certificate that nginx serves with. |
 | `/usr/lib/hd-repo/hd-repo-site` | Enables the nginx site while the certificate is there. |
 | `/usr/lib/systemd/system/hd-repo-site.path`, `hd-repo-site.service` | Run `hd-repo-site` once the certificate is there. |
 | `/var/lib/hd-repo` | The home directory of `repo`. |
-| `/var/lib/hd-repo/hyprdebian-archive-keyring.pgp` | The public key, which systems copy with scp. |
-| `/var/lib/hd-repo/inbox/trixie`, `/var/lib/hd-repo/inbox/unstable` | The inboxes, emptied by a successful update. |
-| `/var/lib/hd-repo/update.lock` | Keeps two updates from running at the same time. |
-| `/etc/hyprdebian/hd-repo/gnupg` | The signing key. |
+| `/var/lib/hd-repo/inbox/trixie`, `/var/lib/hd-repo/inbox/unstable` | The inboxes, owned by `repo`, group `repo-sign`, emptied by a successful update. |
+| `/var/lib/hd-repo-sign` | The home directory of `repo-sign`, 0700. |
+| `/var/lib/hd-repo-sign/gnupg` | The signing subkeys. |
+| `/var/lib/hd-repo-sign/update.lock` | Keeps two updates from running at the same time. |
 | `/etc/nginx/sites-available/hd-repo` | The nginx site, a conffile. |
-| `/usr/bin/hd-repo-update` | Updates the repository. |
-| `/usr/lib/systemd/system/hd-repo-update.service` | Runs `hd-repo-update --sign-only` as `repo`. |
+| `/usr/bin/hd-repo-update` | Asks for an update. |
+| `/usr/lib/hd-repo/update` | The update, run as `repo-sign`. |
+| `/usr/sbin/hd-repo-key` | The signing subkeys: import, show. |
+| `/usr/lib/systemd/system/hd-repo-update.socket`, `hd-repo-update@.service` | Run an update that `hd-repo-update` asks for, as `repo-sign`. |
+| `/usr/lib/systemd/system/hd-repo-update.service` | Runs the update with `--sign-only` as `repo-sign`. |
 | `/usr/lib/systemd/system/hd-repo-update.timer` | Runs `hd-repo-update.service` every day at 23:00. |
+| `/etc/hyprdebian/hd-repo/gnupg` | The key of 1.x, root 0700 after the upgrade; delete it once every system is enrolled. |

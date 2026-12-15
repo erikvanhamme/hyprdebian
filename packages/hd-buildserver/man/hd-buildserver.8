@@ -155,7 +155,7 @@ For example:
 sudo hd-config-update hd-buildserver '{"repo": "repo.example"}'
 .RE
 .SH SIGNED COMMITS
-What the build server builds is signed with the repository key and installed
+What the build server builds is signed with the signing subkey of the repository and installed
 as root on every system, so it only builds a head the owner signed.
 Before it checks anything out, it checks the head of the branch:
 .IP \(bu 2

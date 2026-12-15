@@ -40,7 +40,19 @@ to
 without either it keeps the one of the source, and a source of another URL
 becomes
 .BR repo .
-The keyring is the one that the enrolment pushed; without it, it stops.
+The keyring is the one that the enrolment pushed or that
+.BR hyprdebian-archive-keyring (7)
+installed,
+.I /usr/share/keyrings/hyprdebian\-archive\-keyring.pgp
+for
+.B repo
+and
+.I hyprdebian\-dev\-archive\-keyring.pgp
+for
+.BR repo\-dev ,
+which
+.B Signed\-By
+of the source names; without it, it stops.
 A switch writes the apt source and
 .IR /etc/apt/apt.conf.d/60hyprdebian\-estate ,
 with which apt trusts only the estate root for both names
@@ -71,8 +83,10 @@ from
 on the host of the
 .IR url ,
 where
-.BR hd-repo-update (1)
-exports it, and stops when that fails, with nothing changed.
+.B hd-repo-update
+of 1.x exports it, and stops when that fails, with nothing changed.
+A repository of hd-repo 0.8 or later exports no key: a system links to it by
+its enrolment.
 scp runs as the user who ran
 .BR sudo (8),
 from
@@ -212,6 +226,7 @@ The estate root, which switches estate mode on.
 The user who copies the key with scp, set by
 .BR sudo (8).
 .SH SEE ALSO
+.BR hyprdebian-archive-keyring (7),
 .BR hd-base (7),
 .BR hd-issue (8),
 .BR hd-up (1),
