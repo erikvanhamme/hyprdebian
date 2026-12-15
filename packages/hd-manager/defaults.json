@@ -1,4 +1,7 @@
 {
     "url": "http://dash.rsq-online.ddns.net/",
-    "key": "~/.ssh/hd-manager"
+    "key": "~/.ssh/hd-manager",
+    "manager_keys": [],
+    "anchors": "/etc/hyprdebian/ca",
+    "key_handles": []
 }

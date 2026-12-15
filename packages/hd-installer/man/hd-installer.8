@@ -27,16 +27,20 @@ over https checked against the public CAs of
 .BR ca-certificates ,
 so it needs internet access but no HyprDebian repository.
 The installed system keeps only the Debian repositories.
-To get updates of the hd-* packages, link it to a HyprDebian repository
-after the first boot with
-.BR hd-link-repo (8):
+To get updates of the hd-* packages, enrol it in the estate from a manager
+after the first boot, with
+.BR hd-manager (1),
+which links it to the repository of the estate:
 .PP
 .RS
-.B sudo hd-link-repo
-.I url
-.B \-\-suite
-.I suite
+.B hd-manager enrol
+.I host
 .RE
+.PP
+The banner on its console shows the fingerprint of its Ed25519 host key,
+which
+.B enrol
+asks to compare; the closing note of the installer says the same.
 .PP
 The installation is a tree of tasks in phases.
 A task runs once: when it succeeds it is marked done, and a rerun skips it.
@@ -500,6 +504,7 @@ from.
 .SH SEE ALSO
 .BR hd-base (7),
 .BR hd-bootloader (7),
+.BR hd-manager (1),
 .BR hd-link-repo (8),
 .BR hd-network (7),
 .BR hd-firmware (8),

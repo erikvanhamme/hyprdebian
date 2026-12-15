@@ -1,7 +1,7 @@
 ## Introduction
 The package `hd-base` depends on the packages that every hyprdebian system has, so that they are installed with it and stay installed. Besides the settings below, a package it pulls in is set up the way that package does it.
 
-It installs `hd-up`, which upgrades the system after a ZFS snapshot, by hand and every week, `hd-rollback`, which undoes an upgrade from the recovery rows of the boot menu, `hd-reboot-check`, which tells whether a reboot is needed, as after a new kernel, `hd-reboot` and `hd-poweroff`, which reboot and power off the system on a desktop and without one, `hd-issue`, which writes the login banner, `hd-link-repo`, which switches the HyprDebian repository and suite of apt and copies the repository key with scp, `hd-firmware`, which finds and installs the firmware packages that the hardware needs, `hd-harden`, which hardens the SSH server and the `~/.ssh` of the users, the kernel, the home directories and the firewall and sets the recovery password, `hd-zfs-passphrase`, which changes the passphrase of an encrypted ZFS pool, `hd-revocation-fetch` and `hd-cert-renew`, which fetch the revocation lists and renew the certificates of the Estate CA on a system in an estate, see [Estate anchors and timers](#estate-anchors-and-timers), the files that new users get in their home directory, from `/etc/skel`, with `hd-sync-skel`, which brings them into an existing home directory, and a few settings of the system. The files of the package are in `etc/` and `usr/` in this repository, at the path they are installed to; those in `etc/` are conffiles.
+It installs `hd-up`, which upgrades the system after a ZFS snapshot, by hand and every week, `hd-rollback`, which undoes an upgrade from the recovery rows of the boot menu, `hd-reboot-check`, which tells whether a reboot is needed, as after a new kernel, `hd-reboot` and `hd-poweroff`, which reboot and power off the system on a desktop and without one, `hd-issue`, which writes the login banner, `hd-link-repo`, which switches the HyprDebian repository and suite of apt and copies the repository key with scp, `hd-firmware`, which finds and installs the firmware packages that the hardware needs, `hd-harden`, which hardens the SSH server and the `~/.ssh` of the users, the kernel, the home directories and the firewall and sets the recovery password, `hd-zfs-passphrase`, which changes the passphrase of an encrypted ZFS pool, `hd-revocation-fetch` and `hd-cert-renew`, which fetch the revocation lists and renew the certificates of the Estate CA on a system in an estate, see [Estate anchors and timers](#estate-anchors-and-timers), `hd-enrol-system`, the system's half of an enrolment, which `hd-manager enrol` copies to the system and runs there, see [Enrolment](#enrolment), the files that new users get in their home directory, from `/etc/skel`, with `hd-sync-skel`, which brings them into an existing home directory, and a few settings of the system. The files of the package are in `etc/` and `usr/` in this repository, at the path they are installed to; those in `etc/` are conffiles.
 
 It also holds the parts that every hyprdebian system shares, each with a page of its own:
 - [hd-config](hd-config.md): the hyprdebian configuration in `/etc/hyprdebian/config.json`, where hyprdebian packages keep their settings, and that of each user in `~/.config/hyprdebian/config.json`, with `hd-config-update` and `hd-config-remove`;
@@ -13,7 +13,7 @@ These were the packages `hd-config`, `hd-network` and `hd-secboot` before. `hd-b
 
 When a package becomes part of every hyprdebian system, it is added to the `Depends` of `hd-base`, to its man page and to this page.
 
-The package comes with man pages: `man hd-base` describes the package, `man hd-up`, `man hd-reboot-check`, `man hd-reboot` (also `man hd-poweroff`), `man hd-sync-skel`, `man hd-mdview`, `man hd-issue`, `man hd-link-repo`, `man hd-firmware`, `man hd-harden`, `man hd-zfs-passphrase`, `man hd-rollback`, `man hd-revocation-fetch` and `man hd-cert-renew` the commands. The man pages of the shared parts are listed on their pages.
+The package comes with man pages: `man hd-base` describes the package, `man hd-up`, `man hd-reboot-check`, `man hd-reboot` (also `man hd-poweroff`), `man hd-sync-skel`, `man hd-mdview`, `man hd-issue`, `man hd-link-repo`, `man hd-firmware`, `man hd-harden`, `man hd-zfs-passphrase`, `man hd-rollback`, `man hd-revocation-fetch`, `man hd-cert-renew` and `man hd-enrol-system` the commands. The man pages of the shared parts are listed on their pages.
 
 ## Building the package
 The package is built from `packages/hd-base` in this repository:
@@ -42,6 +42,7 @@ packages/hd-base/hd-firmware
 packages/hd-base/hd-harden
 packages/hd-base/hd-zfs-passphrase
 packages/hd-base/hd-rollback
+packages/hd-base/hd-enrol-system
 packages/hd-base/initramfs/hd-rollback
 packages/hd-base/templates/hyprdebian.sources.j2
 packages/hd-base/templates/hd-harden-sshd.conf.j2
@@ -81,6 +82,7 @@ packages/hd-base/deb/control
 packages/hd-base/man/hd-base.7
 packages/hd-base/man/hd-up.1
 packages/hd-base/man/hd-rollback.8
+packages/hd-base/man/hd-enrol-system.8
 packages/hd-base/man/hd-reboot-check.1
 packages/hd-base/man/hd-reboot.1
 packages/hd-base/man/hd-poweroff.1
@@ -99,12 +101,13 @@ packages/hd-base/tests/test_job.py
 packages/hd-base/tests/test_work.py
 packages/hd-base/tests/test_issuance.py
 packages/hd-base/tests/test_ca_request.py
+packages/hd-base/tests/test_enrol_system.py
 packages/hd-base/tests/test_zfs_passphrase.py
 ```
 
 The files of the shared parts are listed on their pages: [hd-config](hd-config.md#building-the-package), [hd-network](hd-network.md#building-the-package), [hd-secboot](hd-secboot.md#building-the-package) and [hd-mdview](hd-mdview.md#building-the-package).
 
-`make test` runs the tests in `packages/hd-base/tests`, see [Firmware](#firmware), [hd-up](#hd-up), [hd-rollback](#hd-rollback), [hd-reboot-check](#hd-reboot-check), [hd-issue](#hd-issue), [hd-harden](#hd-harden), [hd-zfs-passphrase](#hd-zfs-passphrase), [Jobs](#jobs), [Work lock](#work-lock) and [hd-secboot](hd-secboot.md#tests): first the Python tests, then the C++ tests of [hd-mdview](hd-mdview.md#building-the-package), which it compiles in a container of `hd-build:unstable`.
+`make test` runs the tests in `packages/hd-base/tests`, see [Firmware](#firmware), [hd-up](#hd-up), [hd-rollback](#hd-rollback), [hd-reboot-check](#hd-reboot-check), [hd-issue](#hd-issue), [hd-harden](#hd-harden), [hd-zfs-passphrase](#hd-zfs-passphrase), [Jobs](#jobs), [Work lock](#work-lock), [Enrolment](#enrolment) and [hd-secboot](hd-secboot.md#tests): first the Python tests, then the C++ tests of [hd-mdview](hd-mdview.md#building-the-package), which it compiles in a container of `hd-build:unstable`.
 
 ## Packages
 The installer starts from the minimal base of Debian, the `minbase` variant of debootstrap, so these are all the packages besides the required ones of Debian.
@@ -415,6 +418,7 @@ Services are enabled on their installation as on Debian: a package that comes wi
 | `/usr/sbin/hd-harden` | Hardens the SSH server, the kernel, the home directories and the firewall, and sets the recovery password. |
 | `/usr/sbin/hd-zfs-passphrase` | Changes the passphrase of an encrypted ZFS pool. |
 | `/usr/lib/hd-base/hd-rollback`, `/usr/share/initramfs-tools/hooks/hd-base` | Undoes an upgrade, see [hd-rollback](#hd-rollback), and the hook that puts it and the hash of the recovery password in every initrd. |
+| `/usr/lib/hd-base/hd-enrol-system` | The system's half of an enrolment, which `hd-manager enrol` and `push-keys` copy to the system, see [Enrolment](#enrolment). |
 | `/usr/share/initramfs-tools/scripts/init-top/hd-recovery` | Asks for the recovery password before the shell of the recovery rows, see [The recovery password](#the-recovery-password). |
 | `/usr/share/initramfs-tools/conf-hooks.d/hd-base` | Writes the initrds with mode 0600. |
 | `/etc/hyprdebian/hd-base/recovery-password` | The yescrypt hash of the recovery password, written by `hd-harden --recpwd`, mode 0600, not a conffile. |
@@ -447,7 +451,7 @@ Services are enabled on their installation as on Debian: a package that comes wi
 | `/usr/bin/hd-config-*`, `/etc/hyprdebian/config.json` | The hyprdebian configuration, see [hd-config](hd-config.md#files). |
 | `/usr/sbin/hd-network-*`, `/usr/lib/hd-network`, `/usr/share/hd-network`, `/usr/lib/systemd/network/*.link` | The network configuration, see [hd-network](hd-network.md#files). |
 | `/usr/sbin/hd-secboot`, `/etc/hyprdebian/secboot` | The Secure Boot keys, see [hd-secboot](hd-secboot.md#files). |
-| `/usr/share/man/man7/hd-base.7.gz`, `/usr/share/man/man1/hd-up.1.gz`, `/usr/share/man/man1/hd-reboot-check.1.gz`, `/usr/share/man/man1/hd-reboot.1.gz`, `/usr/share/man/man1/hd-poweroff.1.gz`, `/usr/share/man/man1/hd-sync-skel.1.gz`, `/usr/share/man/man8/hd-issue.8.gz`, `/usr/share/man/man8/hd-link-repo.8.gz`, `/usr/share/man/man8/hd-firmware.8.gz`, `/usr/share/man/man8/hd-harden.8.gz`, `/usr/share/man/man8/hd-zfs-passphrase.8.gz`, `/usr/share/man/man8/hd-rollback.8.gz`, `/usr/share/man/man8/hd-revocation-fetch.8.gz`, `/usr/share/man/man8/hd-cert-renew.8.gz` | The man pages. |
+| `/usr/share/man/man7/hd-base.7.gz`, `/usr/share/man/man1/hd-up.1.gz`, `/usr/share/man/man1/hd-reboot-check.1.gz`, `/usr/share/man/man1/hd-reboot.1.gz`, `/usr/share/man/man1/hd-poweroff.1.gz`, `/usr/share/man/man1/hd-sync-skel.1.gz`, `/usr/share/man/man8/hd-issue.8.gz`, `/usr/share/man/man8/hd-link-repo.8.gz`, `/usr/share/man/man8/hd-firmware.8.gz`, `/usr/share/man/man8/hd-harden.8.gz`, `/usr/share/man/man8/hd-zfs-passphrase.8.gz`, `/usr/share/man/man8/hd-rollback.8.gz`, `/usr/share/man/man8/hd-revocation-fetch.8.gz`, `/usr/share/man/man8/hd-cert-renew.8.gz`, `/usr/share/man/man8/hd-enrol-system.8.gz` | The man pages. |
 
 ## Jobs
 `hd-base` installs the Python package `hyprdebian` in `/usr/lib/python3/dist-packages/hyprdebian`, with the code that other hd-* packages share. Its module `hyprdebian.job` holds the format of the jobs of the estate and their signatures, see [ADR 0001](../adr/0001-jobs-signed-by-manager.md); `hd-agent`, `hd-dashboard` and `hd-manager` import it and depend on `hd-base` 1.139 or later, which brings the limit on sequence numbers ahead of the clock. A job is one command for one host, to run once, not before `not_before` and not after `expires`, with a sequence number that is the time the manager signed it, in microseconds since the Unix epoch:
@@ -515,7 +519,7 @@ Every request has `kind`, `time`, when it was signed, a Unix timestamp, and `non
 The tests in `packages/hd-base/tests/test_ca_request.py` check the fields of every kind and sign requests with test keys that they make in a temporary directory, also one in the namespace of the jobs.
 
 ## Estate anchors and timers
-A system is in the estate once the anchors are in `/etc/hyprdebian/ca`: enrolment from a manager installs them, and `hd-ca init` on `ca`. The X.509 root of the Estate CA, `estate-root.pem`, switches estate mode on, not the estate domain; without it the system behaves as 1.x, also with a domain. Next to it are the combined CRL file `crl.pem`, the KRLs `host.krl` and `user.krl`, and `host-ca.pub` and `user-ca.pub`, each with the online and then the standby ssh CA key, all readable by everyone; the machine key and certificate are in `machine/`, root 0600. The server key and certificate of a role are in the folder of the service that uses them, readable by it alone: `/var/lib/hd-ca/server` of `hd-ca.service` on `ca`.
+A system is in the estate once the anchors are in `/etc/hyprdebian/ca`: enrolment from a manager installs them, and `hd-ca init` on `ca`. The X.509 root of the Estate CA, `estate-root.pem`, switches estate mode on, not the estate domain; without it the system behaves as 1.x, also with a domain. Next to it are the combined CRL file `crl.pem`, the KRLs `host.krl` and `user.krl`, and `host-ca.pub` and `user-ca.pub`, each with the online and then the standby ssh CA key, all readable by everyone; the machine key and certificate are in `machine/`, root 0600. The server key and certificate of a role are in the folder of the service that uses them, readable by it alone: `/var/lib/hd-ca/server` of `hd-ca.service` on `ca`, `/etc/hyprdebian/ca/server`, root 0700, for the other roles.
 
 Two timers of hd-base work with them. They are enabled on every system, but their services have a `ConditionPathExists` on the root, and the commands check it too, so they do nothing until the anchors are installed.
 
@@ -532,3 +536,12 @@ When `ca` cannot be reached, it keeps the lists it has and says so in the journa
 A machine certificate that has expired renews nothing: the command says so and fails, and the system is enrolled again. Without a machine certificate, before enrolment has installed one, it does nothing. The serial, the end, the moment of renewal and the result of the last renewal of each certificate are kept in `/var/lib/hd-cert-renew/state.json`, mode 0644, for the report; `hd-cert-renew --status` shows them, for any user.
 
 The module `hyprdebian.estate`, since 2.3, holds what both share: the paths of the anchors, the domain, the versions of the lists, the atomic replace, the reload of units and the connection to the issuer. The tests in `packages/hd-base/tests/test_revocation_fetch.py` and `test_cert_renew.py` run the issuer of `packages/hd-ca/lib` on a free port of localhost, enrol a system there and run the commands on it, with its clock moved forward for the renewals; they cover doing nothing without the anchors, a cut-off that reaches the system in one run, a list replayed by a fake server, the atomic replace, the moment of renewal, an expired machine certificate and the lists that stay when the issuer cannot be reached.
+
+## Enrolment
+`hd-manager enrol <host>` on a manager enrols a system, a new install or one of 1.x, see [hd-manager](hd-manager.md#enrolment). It copies `hd-enrol-system` of its own hd-base, `/usr/lib/hd-base/hd-enrol-system`, with what it pushes into a temporary folder in the home of the user it logs in as on the system, and runs that copy with sudo, so 1.x and 2.x run the same script. The script needs only `python3` with jinja2, `openssl` and `ssh-keygen`. It is not run by hand; `man hd-enrol-system` describes it.
+
+- `prepare <folder> --name <host> --domain <domain> [--replace]` refuses when the host name of the system is not `<host>` or its estate domain is another one, finds the roles from the packages (`hd-repo` gives `repo`, or `repo-dev` on the host of that name, `hd-dashboard` gives `dash`, `hd-ca` gives `ca`, `hd-buildserver` gives `buildserver`), and makes the new keys in `/etc/hyprdebian/ca/pending`, root 0700: on a system without a valid machine certificate, or with `--replace`, a machine key, a new Ed25519 host key, a server key with a role that serves HTTPS and an upload key of the user `hd-buildserver` with the role `buildserver`; on an enrolled system only those of a role added later (ENR-8). It writes the request into `<folder>/request.json` and changes nothing else, so an enrolment that stops here leaves the system as it was.
+- `install <folder> [--dev]` checks every certificate of the answer of the issuer against its pending key, the full name and the pushed anchors before it changes anything. Then it installs the anchors and lists in `/etc/hyprdebian/ca`, the machine key and certificate, the server key and certificate, the new host key and its certificate with every other host key deleted and sshd reloaded, the upload key and certificate of `hd-buildserver`; writes `manager_keys` into the settings of hd-agent, hd-dashboard and hd-ca, those that are installed; sets the estate domain when it is missing; puts the root in the store of the system; installs the pushed repository keyring and writes `hyprdebian.sources` for `https://repo.<domain>/`, or `https://repo-dev.<domain>/` with `--dev`, with the suite the system has; copies the owner's FIDO2 key handles into the `~/.ssh` of the user; enables `hd-cert-renew.timer` and `hd-revocation-fetch.timer` where hd-base has them, as on 1.x they come with the upgrade; and writes the login banner again, which shows the new host key.
+- `push-keys <folder>` writes `manager_keys` into the same settings, for `hd-manager push-keys`.
+
+The tests in `packages/hd-base/tests/test_enrol_system.py` run the script on a fake root against the issuer of `packages/hd-ca/lib`: the roles from the packages, the refusal of another host name and domain, the keys `prepare` makes and that it changes nothing else, a whole enrolment with every file it installs, an answer for another key or name, a re-run with a role added later, `--replace`, the key handles and `push-keys`.

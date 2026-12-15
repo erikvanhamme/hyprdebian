@@ -1,6 +1,8 @@
 ## Introduction
 The package `hd-manager` makes a system a manager of the estate: it makes the jobs, signs them with the manager key and sends them to the dashboard, see [hd-dashboard](hd-dashboard.md#jobs), which hands them out to the agents of [hd-agent](hd-agent.md). An agent only runs a job that is signed by one of its `manager_keys`, see [ADR 0001](../adr/0001-jobs-signed-by-manager.md). The estate can have several managers; they share one sequence of job numbers.
 
+A manager also enrols the systems in the estate, see [Enrolment](#enrolment): it checks their host key against the console, pushes the anchors and `manager_keys`, and sends the requests of their certificates, signed with the manager key, to the issuer of [hd-ca](hd-ca.md). The issuer makes a certificate for a new identity only on such a request (CA-9). `enrol-key` enrols a FIDO2 key of the owner, and `push-keys` writes a changed `manager_keys` into the systems.
+
 `hd-manager` runs as the user, never as root. The manager key is a passphrase-protected Ed25519 key in `~/.ssh`, and the settings are those of the user, in `~/.config/hyprdebian/config.json`. Installing the package sets nothing up.
 
 The package comes with the man page `man hd-manager`.
@@ -12,7 +14,7 @@ cd packages/hd-manager
 make deb
 ```
 
-This builds `build/hd-manager_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `openssh-client` and `hd-base` 1.139 or later, whose module `hyprdebian.job` signs the jobs, see [hd-base](hd-base.md#jobs), and suggests `hd-dashboard`. Run from this repository, it takes that module from `packages/hd-base/lib`. Install it with:
+This builds `build/hd-manager_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `openssh-client` and `hd-base` 2.4 or later, whose module `hyprdebian.job` signs the jobs, see [hd-base](hd-base.md#jobs), `hyprdebian.ca_request` the requests to the issuer, `hyprdebian.estate` and `hyprdebian.issuance` reach the issuer and check its log, and whose `/usr/lib/hd-base/hd-enrol-system` enrol pushes, see [hd-base](hd-base.md#enrolment); it suggests `hd-dashboard`. Run from this repository, it takes those from `packages/hd-base`. Install it with:
 ```
 sudo apt install ./build/hd-manager_<version>_all.deb
 ```
@@ -26,6 +28,7 @@ packages/hd-manager/defaults.json
 packages/hd-manager/deb/control
 packages/hd-manager/man/hd-manager.1
 packages/hd-manager/tests/test_manager.py
+packages/hd-manager/tests/test_enrol.py
 ```
 
 ## Setting up a manager
@@ -34,7 +37,11 @@ Make the manager key, which asks for its passphrase, and print its public key:
 hd-manager key
 ```
 
-Put the public key in `manager_keys` of every agent and of the dashboard; a job signed by any key on the list is valid. On each managed system and on the dashboard, with all the keys of the managers:
+Put the public keys of all managers in the setting `manager_keys` of each manager, the one list kept by hand (EST-14, RULE-8), and give the issuer the list at `hd-ca init`, see [hd-ca](hd-ca.md). Enrolment writes it into the agent of every system and the dashboard, and `hd-manager push-keys` writes it again after a change; a job or request signed by any key on the list is valid.
+
+The first manager gets the public anchors of the estate by hand, from the vault session that made them (`hd-ca vault anchors`, see [Offline vault](../HyprDebian/Offline%20vault.md)); point the setting `anchors` at that folder until the manager has enrolled itself, over ssh to its own name, which installs them in `/etc/hyprdebian/ca`, the default.
+
+Without the anchors, on a system of 1.x, `manager_keys` is set by hand. On each managed system and on the dashboard, with all the keys of the managers:
 ```
 sudo hd-config-update hd-agent '{"url": "http://dash.example/", "manager_keys": ["ssh-ed25519 AAAA... hd-manager@beast"]}'
 sudo hd-config-update hd-dashboard '{..., "manager_keys": ["ssh-ed25519 AAAA... hd-manager@beast"]}'
@@ -49,6 +56,9 @@ The settings are the key `hd-manager` of `~/.config/hyprdebian/config.json`; a s
 | --- | --- | --- |
 | `url` | `"http://dash.rsq-online.ddns.net/"` | The URL of the dashboard, `http://` or `https://`. |
 | `key` | `"~/.ssh/hd-manager"` | The private manager key; its public key is next to it, with `.pub`. |
+| `manager_keys` | `[]` | The public keys of all managers, one ssh public key each; `enrol` and `push-keys` write them into the systems. |
+| `anchors` | `"/etc/hyprdebian/ca"` | The folder with the anchors `enrol` pushes, `estate-root.pem`, `host-ca.pub` and `user-ca.pub`; the estate root also checks the issuer. It may hold the repository keyring `hyprdebian-archive-keyring.pgp`; otherwise `enrol` pushes `/usr/share/keyrings/hyprdebian-archive-keyring.pgp` of this system. |
+| `key_handles` | `[]` | The paths of the owner's FIDO2 key handles in `~/.ssh`, each with its `.pub`, which `enrol` copies to the systems with hd-desktop. |
 
 They are set without sudo:
 ```
@@ -60,6 +70,9 @@ hd-config-update hd-manager '{"url": "http://dash.example/"}'
 hd-manager key
 hd-manager schedule upgrade | reboot <host>... | all [--at <time>] [--expires <time>]
 hd-manager jobs [<host>]
+hd-manager enrol <host> [--address <address>] [--dev] [--replace]
+hd-manager enrol-key <pubkey-file> <key ID>
+hd-manager push-keys <host>... | all
 ```
 
 It exits with 0 on success, 1 on an error and 2 on wrong arguments. It refuses to run as root.
@@ -88,8 +101,32 @@ When another manager took the numbers in the meantime, the dashboard refuses the
 ### jobs
 `jobs` lists the jobs of `GET /api/jobs` of the dashboard, of all hosts or of one: their sequence number, host, command and state, `waiting`, `scheduled`, `ok`, `failed`, `expired` or `cancelled`, see [hd-dashboard](hd-dashboard.md#jobs), when they may run and expire, and when they started and ended.
 
+## Enrolment
+`enrol <host>` enrols one system, a new install or one of 1.x, with the steps of ENR-6. The issuer is `https://ca.<domain>/`, the domain that of the key `hd-network` of this system, checked against the estate root of `anchors`; the system is reached at `<host>.<domain>`, or at `--address` when DNS does not know it yet.
+
+1. It fetches the issuance log of the issuer and checks its chain. `ssh-keyscan` gives the Ed25519 host key of the system, and `enrol` shows its fingerprint in the form of the banner of `hd-issue`, `SHA256:` and 43 characters. The owner compares the whole string with the console of the system and types `yes`; anything else stops it, and nothing has changed.
+2. All further connections use only that key, from a `known_hosts` file of their own with `StrictHostKeyChecking yes`, over one `ControlMaster`, so the login, with the password of the user on a new install or the owner's old key on 1.x, happens once.
+3. It copies with `scp`, into a temporary folder in the home of the user: the anchors, the current CRL file and KRLs fetched from `ca`, `manager_keys`, the repository keyring, the template of the apt source and `hd-enrol-system` of its own hd-base.
+4. It runs `sudo python3 <folder>/hd-enrol-system prepare`, which refuses another host name or domain and makes the new keys on the system, see [hd-base](hd-base.md#enrolment).
+5. It fetches the request and shows one summary: the full name, the roles, the version of HyprDebian, the fingerprint of each new key, computed here from the request, and what the issuer already holds for the name. A name that holds valid certificates is refused, unless `--replace`, which cuts them off in the same request; when every one is expired or revoked the enrolment goes ahead and the summary says so (ENR-9). One `yes` signs the request with the manager key and sends it to the issuer; the system never talks to the issuer during its enrolment.
+6. It copies the certificates back, with the new lists after `--replace`, and on a system with hd-desktop the key handles of `key_handles`; `hd-enrol-system install` checks and installs them with everything else and enables the timers of hd-base.
+7. `sudo apt-get update --error-on=any` shows that the https source works: a source it cannot reach stops the enrolment there. On a system of 1.x `sudo hd-up` follows, the upgrade to 2.x with its snapshot; the reboot is left to the owner.
+
+Run again on an enrolled system, `enrol` asks only for the identities of a role added later, without new machine or host keys (ENR-8); with nothing missing it says so and stops. `--replace` makes every key new. `--dev` links the system to `https://repo-dev.<domain>/`.
+
+```
+hd-manager enrol client
+hd-manager enrol new-box --address 192.168.1.57
+```
+
+### enrol-key
+`enrol-key <pubkey-file> <key ID>` enrols a FIDO2 key of the owner: it shows the Key ID and the fingerprint of the public key, and on a `yes` sends a request signed with the manager key, which has the issuer certify the key for logins and uploads. The Key ID is `<user>@<key name>` and is used once: a replacement key gets a new one.
+
+### push-keys
+`push-keys <host>... | all` writes `manager_keys` of the settings into the settings of hd-agent, hd-dashboard and hd-ca on each system, those that are installed, over ssh as usual, one connection per host, with `hd-enrol-system push-keys`; it restarts hd-dashboard and hd-ca. `all` is every system with a valid machine certificate in the issuance log of the issuer (AUD-4). A host that fails is named at the end, and the command exits with 1.
+
 ## Tests
-The tests are in `packages/hd-manager/tests`: the settings, the times of `--at` and `--expires`, picking the hosts, and scheduling against a local test dashboard, `hd-dashboard` of this repository on a free local port: for hosts and for `all`, an upgrade and a reboot, a host with `hd-report`, sequence numbers from the clock, consecutive within a run, a sequence number that another manager takes in the meantime, a dashboard that has seen a number ahead of the clock, a counter of an older version that is neither read nor written, listing the jobs, and the passphrase of the manager key: a new key without one that `key` removes, a new key with one, the warning for an existing key without one and before signing, and the header of a key with and without a passphrase, of another type, on a security key and of a file that is no key. They sign the jobs with test keys that they make in a temporary directory, with a temporary `HOME`, and need nothing beyond Python and `ssh-keygen`:
+The tests are in `packages/hd-manager/tests`: the settings, the times of `--at` and `--expires`, picking the hosts, and scheduling against a local test dashboard, `hd-dashboard` of this repository on a free local port: for hosts and for `all`, an upgrade and a reboot, a host with `hd-report`, sequence numbers from the clock, consecutive within a run, a sequence number that another manager takes in the meantime, a dashboard that has seen a number ahead of the clock, a counter of an older version that is neither read nor written, listing the jobs, and the passphrase of the manager key: a new key without one that `key` removes, a new key with one, the warning for an existing key without one and before signing, and the header of a key with and without a passphrase, of another type, on a security key and of a file that is no key. They sign the jobs with test keys that they make in a temporary directory, with a temporary `HOME`. The tests of `enrol`, `enrol-key` and `push-keys` in `test_enrol.py` run the issuer of `packages/hd-ca/lib` on a free port of localhost, as those of hd-base do, and stand in for ssh with a fake that runs the copy of `hd-enrol-system` that `enrol` pushed on a fake root: a 1.x and a 2.x system, a host key that is not confirmed or changed, another host name, a summary that is not confirmed, a name with valid certificates without and with `--replace`, one whose certificates are revoked, a re-run with a role added later, the key handles, `enrol-key` and its Key ID used once, and `push-keys` to hosts and to `all`. They need Python, `ssh-keygen` and `openssl`:
 ```
 cd packages/hd-manager
 make test
@@ -100,7 +137,7 @@ make test
 ## Files
 | Path | Purpose |
 | --- | --- |
-| `/usr/bin/hd-manager` | Makes the key, and schedules and lists the jobs. |
+| `/usr/bin/hd-manager` | Makes the key, schedules and lists the jobs, and enrols the systems and the owner's keys. |
 | `/usr/share/hd-manager/defaults.json` | The default settings. |
 | `~/.config/hyprdebian/config.json` | The settings, in the key `hd-manager`. |
 | `~/.ssh/hd-manager`, `~/.ssh/hd-manager.pub` | The manager key. |

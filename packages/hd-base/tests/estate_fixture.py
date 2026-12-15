@@ -79,6 +79,7 @@ class Estate(unittest.TestCase):
         self.vault = hd_ca_vault.Vault(self.path("vault"))
         self.vault.init(DOMAIN)
         self.manager_key, manager_public = self.ssh_key("manager")
+        self.manager_public = manager_public
         self.manager = ca_request.key_fingerprint(manager_public)
         manager_keys = self.write("manager_keys", manager_public + "\n")
         self.ca_config = self.write("ca-config.json", json.dumps({"hd-network": {"domain": DOMAIN}}))
@@ -205,3 +206,102 @@ class FakeIssuer:
             self.server.server_close()
             thread.join()
         test.addCleanup(stop)
+
+
+# A system for hd-enrol-system: a root folder with what the script reads and writes, and the
+# folder the manager pushes.
+
+ENROL_SCRIPT = os.path.join(PACKAGES_DIR, 'hd-base', 'hd-enrol-system')
+SOURCES_TEMPLATE = os.path.join(PACKAGES_DIR, 'hd-base', 'templates', 'hyprdebian.sources.j2')
+
+
+def dpkg_status(packages):
+    """The text of /var/lib/dpkg/status with the packages installed, and one removed."""
+    paragraphs = [f"Package: {name}\nStatus: install ok installed\nVersion: 1\n" for name in packages]
+    paragraphs.append("Package: hd-removed\nStatus: deinstall ok config-files\nVersion: 1\n")
+    return "\n".join(paragraphs)
+
+
+class FakeRoot:
+    """The root folder of a system: dpkg status, version, configuration with the domain, apt
+    sources, ssh host keys of three types, the templates folder, and the commands the script runs,
+    recorded."""
+
+    def __init__(self, directory, name="client", packages=("hd-base", "hd-agent"), version="1.148",
+                 domain=DOMAIN, suite="unstable", sources=False):
+        self.root = directory
+        self.name = name
+        self.commands = []
+        self.home = os.path.join(directory, "home", "rsq")
+        os.makedirs(self.home)
+        self.set_packages(packages)
+        major, minor = version.split(".")
+        self.write("etc/hyprdebian/version.json", json.dumps({"major": int(major), "minor": int(minor)}))
+        network = {"interfaces": {}}
+        if domain is not None:
+            network["domain"] = domain
+        self.write("etc/hyprdebian/config.json", json.dumps({"hd-network": network, "hd-agent": {"url": "x"}}))
+        self.write("etc/apt/sources.list.d/debian.sources", f"Types: deb\nURIs: https://deb.debian.org/debian/\n"
+                   f"Suites: {suite}\nComponents: main\n")
+        if sources:
+            self.write("etc/apt/sources.list.d/hyprdebian.sources", f"Types: deb\nURIs: http://repo/\n"
+                       f"Suites: {suite}\nComponents: main\n")
+        os.makedirs(self.path("etc/ssh"))
+        subprocess.run([SSH_KEYGEN, "-q", "-t", "ed25519", "-N", "", "-C", "old",
+                        "-f", self.path("etc/ssh/ssh_host_ed25519_key")], check=True)
+        # OpenSSH 10 of unstable also makes an ML-DSA hybrid host key.
+        for key_type in ("rsa", "ecdsa", "mldsa44_ed25519"):
+            self.write(f"etc/ssh/ssh_host_{key_type}_key", "old private key\n")
+            self.write(f"etc/ssh/ssh_host_{key_type}_key.pub", "old public key\n")
+        self.write("etc/ssh/sshd_config", "# sshd\n")
+
+    def path(self, relative):
+        return os.path.join(self.root, relative)
+
+    def write(self, relative, data, mode=0o644):
+        path = self.path(relative)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb" if isinstance(data, bytes) else "w") as f:
+            f.write(data)
+        os.chmod(path, mode)
+        return path
+
+    def read(self, relative):
+        with open(self.path(relative)) as f:
+            return f.read()
+
+    def exists(self, relative):
+        return os.path.exists(self.path(relative))
+
+    def set_packages(self, packages):
+        self.write("var/lib/dpkg/status", dpkg_status(packages))
+
+    def add_timers(self):
+        for timer in ("hd-cert-renew.timer", "hd-revocation-fetch.timer"):
+            self.write(f"usr/lib/systemd/system/{timer}", "[Timer]\n")
+
+    def host_key(self):
+        with open(self.path("etc/ssh/ssh_host_ed25519_key.pub")) as f:
+            return " ".join(f.read().split()[:2])
+
+    def system(self, module, hostname=None):
+        """The System of the script module on this root."""
+        def command(arguments):
+            self.commands.append(arguments)
+            return ""
+        return module.System(root=self.root, hostname=hostname or self.name, user="rsq", home=self.home,
+                             command=command, owner=lambda user: (os.getuid(), os.getgid()))
+
+
+def push_folder(test, directory, manager_keys, keyring=b"keyring\n"):
+    """Fills the folder the manager pushes, from the anchors and lists of the test estate."""
+    os.makedirs(directory, exist_ok=True)
+    for file_name in ("estate-root.pem", "host-ca.pub", "user-ca.pub", "crl.pem", "host.krl", "user.krl"):
+        shutil.copy(test.path("ca-anchors", file_name), os.path.join(directory, file_name))
+    with open(os.path.join(directory, "manager_keys"), "w") as f:
+        f.write("".join(key + "\n" for key in manager_keys))
+    with open(os.path.join(directory, "hyprdebian-archive-keyring.pgp"), "wb") as f:
+        f.write(keyring)
+    shutil.copy(SOURCES_TEMPLATE, os.path.join(directory, "hyprdebian.sources.j2"))
+    shutil.copy(ENROL_SCRIPT, os.path.join(directory, "hd-enrol-system"))
+    return directory

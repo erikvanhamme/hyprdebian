@@ -34,8 +34,8 @@ Every command falls in one of three tiers, on this system and over ssh alike.
 - **User-level**: changes only what belongs to the user who runs it, without sudo. Run it after
   the normal permission prompt.
 - **Owner-only**: everything that needs sudo or another user (`sudo`, `sudo -u`, `runuser`),
-  everything that asks questions while it runs, and `hd-manager key` and
-  `hd-manager schedule`. The owner runs these; your part ends at the command line. Never run an
+  everything that asks questions while it runs, and `hd-manager key`, `schedule`, `enrol`,
+  `enrol-key` and `push-keys`. The owner runs these; your part ends at the command line. Never run an
   owner-only command, also not when the owner says they are sure. Instead:
   1. Warn: what the command changes, and what can go wrong (a lost ssh connection, a wiped drive,
      a system that does not boot, other systems that act on it).
@@ -65,6 +65,7 @@ R is read-only, U user-level, O owner-only. The man page of each command has its
 | `hd-harden` | Shows and hardens ssh, sysctl, modules, zfs and ufw; `--recpwd` sets the recovery password of the recovery rows, asked for on a terminal. | no options, `--json` R; the rest O |
 | `hd-zfs-passphrase` | Changes the passphrase of an encrypted ZFS pool; asks for it on a terminal. | O |
 | `hd-revocation-fetch` | Fetches the revocation lists of the Estate CA from `ca` and keeps only newer ones; its timer runs it every 15 minutes, once the anchors are in `/etc/hyprdebian/ca`. | `--status` R; the rest O |
+| `hd-enrol-system` | `/usr/lib/hd-base/hd-enrol-system`: the system's half of an enrolment, which `hd-manager enrol` and `push-keys` copy to a system and run there with sudo; never run by hand. | O |
 | `hd-cert-renew` | Renews the certificates of the Estate CA the system holds at two thirds of their lifetime; its timer runs it every 6 hours. | `--status` R; the rest O |
 | `hd-secboot` | The Secure Boot keys of the owner (`man 7 hd-secboot`). | `--status` R; the rest O |
 | `hd-issue` | Writes the login banner. | O |
@@ -108,7 +109,7 @@ keyboard, and `hd-askpass`, which ssh runs (`man hd-askpass`). The screensaver i
 | Command | What it does | Tier |
 | --- | --- | --- |
 | `hd-agent` | Sends the report and runs the jobs. | O |
-| `hd-manager` | Makes, signs and lists the jobs, which upgrade or reboot systems. | `jobs` R; `schedule`, `key` O |
+| `hd-manager` | Makes, signs and lists the jobs, which upgrade or reboot systems; enrols a system in the estate (`enrol <host>`, host key checked against its console, ENR-6) and the owner's FIDO2 keys (`enrol-key`) at the issuer; writes `manager_keys` into systems (`push-keys`). | `jobs` R; `schedule`, `key`, `enrol`, `enrol-key`, `push-keys` O |
 | `hd-dashboard` | Runs the dashboard. | O |
 | `hd-ca init` | Sets up the issuer of the Estate CA on the console of a fresh `ca` from the export of a vault session (`issuer.age`, its passphrase typed there): the manager keys, the certificates of `ca`, `hd-ca.service`. | O |
 | `hd-ca update` | Takes the new intermediate and the CRL of the root from the export of the yearly renewal on `ca`. | O |

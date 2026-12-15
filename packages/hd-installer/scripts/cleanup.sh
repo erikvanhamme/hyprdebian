@@ -16,7 +16,7 @@ c_post() {
 }
 
 # The new system keeps only the Debian repositories. Its hd-* packages get updates once it is
-# linked to a HyprDebian repository with hd-link-repo, see c_repo_note. The apt config of the
+# enrolled in the estate from a manager, which links it to the repository, see c_repo_note. The apt config of the
 # installer goes too: hd-base has the same settings for the installed system.
 c_live_repo() {
     rm -f "${TARGET_DIR}/etc/apt/sources.list.d/hyprdebian-live.sources" || return 1
@@ -44,9 +44,10 @@ c_unmount() {
 }
 
 c_repo_note() {
-    echo "The new system has no HyprDebian repository. To get updates of the hd-* packages, link it"
-    echo "to one after the first boot, with sudo, see hd-link-repo(8):"
-    echo "    sudo hd-link-repo <url> --suite ${Q_SUITE}"
+    echo "The new system has no HyprDebian repository. To get updates of the hd-* packages, enrol it"
+    echo "in the estate from a manager after the first boot, see hd-manager(1):"
+    echo "    hd-manager enrol ${Q_HOSTNAME}"
+    echo "The banner on its console shows the fingerprint of its host key, which enrol asks to compare."
 }
 
 add_dependencies "c_main" \

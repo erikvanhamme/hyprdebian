@@ -78,6 +78,10 @@ and
 .BR hd-cert-renew (8),
 which fetch the revocation lists and renew the certificates of the Estate CA
 on a system in an estate,
+.BR hd-enrol-system (8),
+the system's half of an enrolment, which
+.BR hd-manager (1)
+copies to the system and runs there,
 .BR hd-mdview (1),
 which shows a markdown file readably in the terminal, and
 the files
@@ -734,6 +738,14 @@ which hd\-agent, hd\-dashboard and hd\-manager import as
 The work lock, which the commands that upgrade, back up and restore import as
 .BR hyprdebian.work .
 .TP
+.I /usr/lib/hd\-base/hd\-enrol\-system
+The system's half of an enrolment, which
+.B hd-manager enrol
+and
+.B push-keys
+copy to the system and run there with sudo; see
+.BR hd-enrol-system (8).
+.TP
 .I /usr/lib/python3/dist\-packages/hyprdebian/estate.py
 The anchors of the estate on a system, the versions of the revocation lists
 and the connection to the issuer, which
@@ -769,6 +781,7 @@ at boot; the installation of the package makes it too.
 .BR hd-rollback (8),
 .BR hd-revocation-fetch (8),
 .BR hd-cert-renew (8),
+.BR hd-enrol-system (8),
 .BR hd-config (7),
 .BR hd-network (7),
 .BR hd-secboot (7),

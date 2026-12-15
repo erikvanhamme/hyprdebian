@@ -95,16 +95,22 @@ class Home(unittest.TestCase):
 class TestSettings(Home):
     def test_defaults(self):
         self.assertEqual(manager.load_config(),
-                         {"url": "http://dash.rsq-online.ddns.net/", "key": f"{self.home.name}/.ssh/hd-manager"})
+                         {"url": "http://dash.rsq-online.ddns.net/", "key": f"{self.home.name}/.ssh/hd-manager",
+                          "manager_keys": [], "anchors": "/etc/hyprdebian/ca", "key_handles": []})
 
     def test_settings_of_the_user(self):
-        self.write_config({"url": "http://dash.example/", "key": "~/keys/manager"})
-        self.assertEqual(manager.load_config(), {"url": "http://dash.example/", "key": f"{self.home.name}/keys/manager"})
+        self.write_config({"url": "http://dash.example/", "key": "~/keys/manager", "manager_keys": [MANAGER_KEY],
+                           "anchors": "~/anchors", "key_handles": ["~/.ssh/id_ed25519_sk"]})
+        self.assertEqual(manager.load_config(), {"url": "http://dash.example/", "key": f"{self.home.name}/keys/manager",
+                                                 "manager_keys": [MANAGER_KEY], "anchors": f"{self.home.name}/anchors",
+                                                 "key_handles": [f"{self.home.name}/.ssh/id_ed25519_sk"]})
 
     def test_wrong_settings(self):
         defaults = {"url": "http://dash.example/", "key": "~/.ssh/hd-manager"}
         for config in [{"hd-manager": []}, {"hd-manager": {"url": "dash.example"}}, {"hd-manager": {"key": ""}},
-                       {"hd-manager": {"key": None}}]:
+                       {"hd-manager": {"key": None}}, {"hd-manager": {"manager_keys": "x"}},
+                       {"hd-manager": {"manager_keys": ["ssh-rsa AAAA"]}}, {"hd-manager": {"anchors": ""}},
+                       {"hd-manager": {"key_handles": "x"}}, {"hd-manager": {"key_handles": [""]}}]:
             with self.subTest(config=config), self.assertRaises(manager.Failure):
                 manager.parse_config(config, defaults)
 

@@ -1,6 +1,6 @@
-.TH HD-MANAGER 1 "November 2026" "hd-manager" "HyprDebian"
+.TH HD-MANAGER 1 "December 2026" "hd-manager" "HyprDebian"
 .SH NAME
-hd-manager \- make and sign the jobs of the hyprdebian estate
+hd-manager \- make and sign the jobs of the hyprdebian estate, and enrol its systems
 .SH SYNOPSIS
 .B hd-manager key
 .br
@@ -13,6 +13,19 @@ hd-manager \- make and sign the jobs of the hyprdebian estate
 .br
 .B hd-manager jobs
 .RI [ host ]
+.br
+.B hd-manager enrol
+.I host
+.RB [ \-\-address
+.IR address ]
+.RB [ \-\-dev ]
+.RB [ \-\-replace ]
+.br
+.B hd-manager enrol-key
+.I pubkey-file key-ID
+.br
+.B hd-manager push-keys
+.IR host ...\ | \ all
 .SH DESCRIPTION
 .B hd-manager
 makes the jobs of the estate, signs them with the manager key and sends them
@@ -22,6 +35,20 @@ The dashboard hands them out to the agents of
 .BR hd-agent (8),
 which run a job only when it is signed by one of their
 .BR manager_keys .
+.PP
+It also enrols the systems of the estate and the owner's FIDO2 keys at the
+issuer of the Estate CA,
+.BI https://ca. domain /\fR,
+with requests signed with the manager key, see
+.BR hd-ca (8),
+and writes
+.B manager_keys
+into the systems.
+.I domain
+is the estate domain of this system, the key
+.B hd-network
+of
+.IR /etc/hyprdebian/config.json .
 .PP
 Run it as your own user, never as root: the manager key is a
 passphrase-protected Ed25519 key in
@@ -39,7 +66,14 @@ An existing key that opens without a passphrase gives a warning; a key on a
 security key, of type
 .BR sk\-ssh\-ed25519@openssh.com ,
 needs none.
-Put that in
+Put that in the setting
+.B manager_keys
+of every manager;
+.B enrol
+and
+.B push-keys
+write it into the systems.
+On a system without the anchors of the estate, put it by hand in
 .B manager_keys
 of the key
 .B hd-agent
@@ -88,10 +122,90 @@ stops with a message that its clock is behind.
 .TP
 .BI "jobs " \fR[\fIhost\fR]
 List the jobs and their states, of all hosts or of one.
+.TP
+.BI "enrol " host
+Enrol a system, a new install or one of 1.x, reached at
+.IB host . domain
+or at
+.BR \-\-address .
+It fetches the issuance log of the issuer, and shows the fingerprint of the
+Ed25519 host key that
+.B ssh-keyscan
+finds, as the banner of
+.BR hd-issue (8)
+on the console of the system shows it; compare the whole string and type
+.BR yes .
+From then on it trusts that key alone, from a
+.I known_hosts
+file of its own, over one
+.BR ControlMaster ,
+so it logs in once, with the password of the user or an old key.
+It copies the anchors, the current lists of the issuer,
+.BR manager_keys ,
+the repository keyring and the script
+.BR hd-enrol-system (8)
+of the hd-base of this system into a temporary folder in the home of the user,
+and runs it with
+.BR sudo ,
+which checks the host name and makes the new keys.
+Then it shows one summary: the full name, the roles, the version of
+HyprDebian, the fingerprints of the new keys and what the issuer already holds
+for the name; a
+.B yes
+signs the request with the manager key and sends it to the issuer.
+A name that holds valid certificates is refused without
+.BR \-\-replace .
+The certificates go back to the system, which installs them with the rest and
+enables the renewal and revocation timers; then
+.B sudo apt-get update \-\-error\-on=any
+runs there, which fails when a source cannot be reached, and on a system of 1.x
+.B sudo hd-up
+follows. The reboot is left to you.
+Run again on an enrolled system, it asks only for the identities of a role
+added later.
+.TP
+.BI "enrol-key " "pubkey-file key-ID"
+Enrol a FIDO2 key of the owner: show its Key ID, of the form
+.IB user @ "key name" \fR,
+and the fingerprint of the public key in
+.IR pubkey-file ,
+and on a
+.B yes
+have the issuer certify it for logins and uploads.
+A Key ID is used once.
+.TP
+.BI "push-keys " host ...
+Write
+.B manager_keys
+of the settings into the settings of hd-agent, hd-dashboard and hd-ca of each
+system, those that are installed, over ssh, with
+.BR hd-enrol-system (8).
+With
+.BR all ,
+every system with a valid machine certificate in the issuance log.
 .SH OPTIONS
 .TP
 .BR \-h ,\  \-\-help
 Show a short help and exit.
+.TP
+.BI \-\-address " address"
+For
+.BR enrol :
+the address to reach the system at, when DNS does not know it yet.
+.TP
+.B \-\-dev
+For
+.BR enrol :
+link the system to
+.BI https://repo-dev. domain /
+instead of
+.BI https://repo. domain /\fR.
+.TP
+.B \-\-replace
+For
+.BR enrol :
+make every key of the system new, and cut off the certificates the issuer
+holds for the name in the same request.
 .TP
 .BI \-\-at " time"
 When the job may run; the default is now.
@@ -127,6 +241,34 @@ The default is
 .B key
 The private manager key; the default is
 .IR ~/.ssh/hd-manager .
+.TP
+.B manager_keys
+The public keys of all managers, the list kept by hand that
+.B enrol
+and
+.B push-keys
+write into the systems; the default is none.
+.TP
+.B anchors
+The folder of the anchors
+.B enrol
+pushes,
+.IR estate-root.pem ,
+.I host-ca.pub
+and
+.IR user-ca.pub ;
+the default is
+.IR /etc/hyprdebian/ca .
+It may hold the repository keyring
+.IR hyprdebian-archive-keyring.pgp ,
+otherwise that of this system is pushed.
+.TP
+.B key_handles
+The paths of the owner's FIDO2 key handles, each with its
+.IR .pub ,
+which
+.B enrol
+copies to systems with hd-desktop; the default is none.
 .PP
 For example, without sudo:
 .PP
@@ -150,6 +292,8 @@ The default settings.
 The manager key.
 .SH SEE ALSO
 .BR hd-dashboard (7),
+.BR hd-ca (8),
+.BR hd-enrol-system (8),
 .BR hd-agent (8),
 .BR hd-config-update (1),
 .BR ssh-keygen (1)

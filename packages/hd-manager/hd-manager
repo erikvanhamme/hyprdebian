@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """Makes the jobs of the estate, signs them with the manager key and sends them to the dashboard,
-see hd-manager(1) and hd-dashboard(7).
+see hd-manager(1) and hd-dashboard(7), and enrols the systems of the estate at the issuer of hd-ca.
 
 The package hd-manager installs this as /usr/bin/hd-manager. It runs as the user, never as root:
 the manager key is a passphrase-protected Ed25519 key in ~/.ssh, and the settings are the key
@@ -14,18 +14,41 @@ run a job when it is signed by one of their manager_keys.
     hd-manager schedule upgrade | reboot <host>... | all [--at <time>] [--expires <time>]
                                          make, sign and send a job for each host
     hd-manager jobs [<host>]             list the jobs and their states
+    hd-manager enrol <host> [--address <address>] [--dev] [--replace]
+                                         enrol a system in the estate, see below
+    hd-manager enrol-key <pubkey-file> <key ID>
+                                         enrol a FIDO2 key of the owner at the issuer
+    hd-manager push-keys <host>... | all write manager_keys into the settings of the systems
+
+Enrolment (ENR-6) is the one way a system gets its anchors and its first certificates. enrol checks
+the Ed25519 host key that ssh-keyscan finds against the fingerprint the owner reads on the console
+of the system, and from then on trusts that key alone, over one ControlMaster. It copies the
+anchors, the lists of the issuer, manager_keys, the repository keyring and the script
+hd-enrol-system of the hd-base of this system into a temporary folder in the home of the user it
+logs in as, and runs the script with sudo: it checks the host name and makes the new keys on the
+system. The manager shows one summary of the request, and on a yes signs it with the manager key
+and sends it to the issuer at https://ca.<domain>/; the system never talks to the issuer during
+its enrolment. The certificates go back to the system, the script installs them with the rest,
+and apt-get update shows that the https source works; a system of 1.x is upgraded with hd-up.
+The other commands of the issuer are requests signed with the manager key in the same way (CA-9).
 """
 
 import argparse
 import base64
 import binascii
 import datetime
+import hashlib
+import http.client
 import json
 import os
 import re
+import shlex
+import shutil
 import socket
+import ssl
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -33,11 +56,15 @@ import urllib.request
 # The format of the jobs and their signatures, from hd-base, or from the repository when
 # hd-manager runs from there.
 sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
 try:
-    from hyprdebian import job
+    from hyprdebian import ca_request, estate, issuance, job
 except ImportError:
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hd-base", "lib"))
-    from hyprdebian import job
+    # An older hd-base is installed: the package of the repository replaces it.
+    for module in [name for name in sys.modules if name == "hyprdebian" or name.startswith("hyprdebian.")]:
+        del sys.modules[module]
+    sys.path.insert(0, os.path.join(HERE, "..", "hd-base", "lib"))
+    from hyprdebian import ca_request, estate, issuance, job
 
 CONFIG_KEY = "hd-manager"
 DEFAULTS_FILE = "/usr/share/hd-manager/defaults.json"
@@ -58,6 +85,20 @@ OPENSSH_PRIVATE_KEY = re.compile(
 OPENSSH_MAGIC = b"openssh-key-v1\0"
 # The types of the keys on a security key, which need a touch to sign and no passphrase.
 SECURITY_KEY_TYPE = b"sk-"
+# What enrol pushes from this system: the script of its own hd-base, the template of the apt
+# source, and the repository keyring, which the folder of the anchors may hold instead.
+ENROL_SCRIPT = "/usr/lib/hd-base/hd-enrol-system"
+SOURCES_TEMPLATE = "/usr/share/hd-base/templates/hyprdebian.sources.j2"
+KEYRING = "/usr/share/keyrings/hyprdebian-archive-keyring.pgp"
+KEYRING_FILE = "hyprdebian-archive-keyring.pgp"
+ANCHOR_FILES = [estate.ROOT, estate.SSH_CA["host"], estate.SSH_CA["user"]]
+SSH_KEYSCAN = "/usr/bin/ssh-keyscan"
+SSH = "/usr/bin/ssh"
+SCP = "/usr/bin/scp"
+HOST_KEY_TYPE = "ssh-ed25519"
+X509_TYPES = ["machine", "server"]
+KEY_TYPES = ["machine", "host", "server", "upload"]
+LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 
 
 class Failure(Exception):
@@ -104,7 +145,22 @@ def parse_config(config, defaults):
     if not isinstance(key, str) or not key:
         raise Failure(f"The key {CONFIG_KEY} in {config_file()} needs a key, the path of the manager key.")
 
-    return {"url": url, "key": os.path.expanduser(key)}
+    manager_keys = settings.get("manager_keys", [])
+    try:
+        ca_request.allowed_signers(manager_keys)
+    except ca_request.RequestError as error:
+        raise Failure(f"The key {CONFIG_KEY} in {config_file()} has a wrong manager_keys: {error}.")
+
+    anchors = settings.get("anchors", estate.ANCHORS_DIR)
+    if not isinstance(anchors, str) or not anchors:
+        raise Failure(f"The key {CONFIG_KEY} in {config_file()} has a wrong anchors: the path of a folder.")
+
+    handles = settings.get("key_handles", [])
+    if not isinstance(handles, list) or not all(isinstance(path, str) and path for path in handles):
+        raise Failure(f"The key {CONFIG_KEY} in {config_file()} has a wrong key_handles: a list of paths.")
+
+    return {"url": url, "key": os.path.expanduser(key), "manager_keys": list(manager_keys),
+            "anchors": os.path.expanduser(anchors), "key_handles": [os.path.expanduser(path) for path in handles]}
 
 
 def load_config():
@@ -317,6 +373,513 @@ def warn_without_passphrase(path):
         print(f"Warning: the manager key {path} opens without a passphrase.", file=sys.stderr)
 
 
+# --- The issuer ---------------------------------------------------------------------------------
+
+def estate_domain():
+    """The estate domain of this system, from the key hd-network of /etc/hyprdebian/config.json."""
+    try:
+        return estate.domain()
+    except estate.EstateError as error:
+        raise Failure(f"This system has no estate domain: {error}.")
+
+
+def anchor_files(settings):
+    """The paths of the anchors in the folder of the setting anchors. Raises Failure when one is
+    missing."""
+    paths = {name: os.path.join(settings["anchors"], name) for name in ANCHOR_FILES}
+    missing = [name for name, path in paths.items() if not os.path.isfile(path)]
+    if missing:
+        raise Failure(f"The folder of the anchors, {settings['anchors']}, has no {', '.join(missing)}: "
+                      "set anchors to the folder the vault wrote them into.")
+    return paths
+
+
+class Issuer:
+    """The issuer at https://ca.<domain>/, checked against the estate root of the anchors.
+    address and port are for the tests."""
+
+    def __init__(self, settings, domain, address=None, port=estate.CA_PORT):
+        self.root = anchor_files(settings)[estate.ROOT]
+        self.domain = domain
+        self.address = address
+        self.port = port
+
+    def connection(self):
+        try:
+            context = estate.tls_context(self.root)
+        except (OSError, ssl.SSLError) as error:
+            raise Failure(f"The estate root {self.root} cannot be used: {error}")
+        return estate.Issuer(self.domain, context, self.address, self.port)
+
+    def get(self, path):
+        connection = self.connection()
+        try:
+            return connection.get(path)
+        except (OSError, ssl.SSLError, http.client.HTTPException, estate.EstateError) as error:
+            raise Failure(f"Unable to fetch {connection.url(path)}: {error}")
+
+    def lists(self):
+        """The current CRL file and KRLs, by their file names."""
+        return {name: self.get(name) for name in estate.LISTS}
+
+    def log(self):
+        """The issuance log, with its chain checked."""
+        data = self.get("log")
+        try:
+            return issuance.verify(data)
+        except issuance.LogError as error:
+            raise Failure(f"The issuance log of the issuer is broken: {error}.")
+
+    def request(self, settings, kind, fields):
+        """Signs a request of a kind with the manager key and sends it. Returns the answer."""
+        warn_without_passphrase(settings["key"])
+        try:
+            signed = ca_request.sign(ca_request.new(kind, fields), settings["key"])
+        except ca_request.RequestError as error:
+            raise Failure(f"The request cannot be signed: {error}.")
+        connection = self.connection()
+        try:
+            return connection.post("request", signed)
+        except (OSError, ssl.SSLError, http.client.HTTPException, estate.EstateError) as error:
+            raise Failure(f"The request to {connection.url('request')} failed: {error}")
+
+
+def holdings(chain, name, now):
+    """The certificates of a system in the issuance log: those of its full name and those whose
+    system it is, each with its type, serial, end and state, valid, expired or revoked."""
+    revoked_serials = set()
+    revoked_keys = set()
+    for entry in chain.entries:
+        if entry.get("event") == "revoke":
+            if entry.get("type") in X509_TYPES:
+                revoked_serials.add(entry.get("serial"))
+            else:
+                revoked_keys.add(entry.get("key"))
+    found = []
+    for entry in chain.entries:
+        if entry.get("event") != "issue" or name not in (entry.get("name"), entry.get("system")):
+            continue
+        if entry.get("type") in X509_TYPES:
+            revoked = entry.get("serial") in revoked_serials
+        else:
+            revoked = entry.get("key") in revoked_keys
+        not_after = entry.get("not_after", 0)
+        found.append({"type": entry.get("type"), "serial": entry.get("serial"), "not_after": not_after,
+                      "state": "revoked" if revoked else "expired" if not_after <= now else "valid"})
+    return found
+
+
+def enrolled_hosts(chain, domain, now):
+    """The host names of the systems with a valid machine certificate in the issuance log."""
+    names = {entry["name"] for entry in chain.entries
+             if entry.get("event") == "issue" and entry.get("type") == "machine"}
+    return sorted(name[:-len(domain) - 1] for name in names
+                  if name.endswith("." + domain)
+                  and any(held["type"] == "machine" and held["state"] == "valid"
+                          for held in holdings(chain, name, now)))
+
+
+# --- ssh to a system ----------------------------------------------------------------------------
+
+def scan_host_key(address):
+    """The Ed25519 host key of the system at the address, as ssh-keyscan finds it: a line of its
+    type and base64."""
+    result = subprocess.run([SSH_KEYSCAN, "-T", "10", "-t", "ed25519", address], capture_output=True, text=True)
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) >= 3 and fields[1] == HOST_KEY_TYPE:
+            return f"{fields[1]} {fields[2]}"
+    raise Failure(f"ssh-keyscan found no Ed25519 host key at {address}.")
+
+
+class Remote:
+    """ssh to one system over one ControlMaster. With host_key, the connections trust that key
+    alone, from a known_hosts file of its own, and nothing else (ENR-6, step 2); without it, ssh
+    checks the host as it always does."""
+
+    def __init__(self, address, alias, host_key=None):
+        self.address = address
+        self.directory = tempfile.mkdtemp(prefix="hd-manager-")
+        self.options = ["-o", f"ControlPath={self.directory}/master"]
+        if host_key is not None:
+            known_hosts = os.path.join(self.directory, "known_hosts")
+            with open(known_hosts, "w") as f:
+                f.write(f"{alias} {host_key}\n")
+            self.options += ["-o", f"UserKnownHostsFile={known_hosts}", "-o", "GlobalKnownHostsFile=/dev/null",
+                             "-o", "StrictHostKeyChecking=yes", "-o", f"HostKeyAlias={alias}",
+                             "-o", f"HostKeyAlgorithms={HOST_KEY_TYPE}", "-o", "CheckHostIP=no",
+                             "-o", "UpdateHostKeys=no", "-o", "CanonicalizeHostname=no"]
+        self.opened = False
+
+    def scp_target(self, path):
+        host = f"[{self.address}]" if ":" in self.address else self.address
+        return f"{host}:{path}"
+
+    def open(self):
+        """Logs in once, with the password or a key, and keeps the connection for the others."""
+        result = subprocess.run([SSH, "-M", "-N", "-f", "-o", "ControlMaster=yes", "-o", "ControlPersist=yes"]
+                                + self.options + ["--", self.address])
+        if result.returncode != 0:
+            raise Failure(f"Unable to log in on {self.address} over ssh.")
+        self.opened = True
+
+    def run(self, arguments, tty=False):
+        """Runs a command; returns its exit code."""
+        return subprocess.run([SSH, "-t" if tty else "-T", "-o", "ControlMaster=no"] + self.options
+                              + ["--", self.address, shlex.join(arguments)]).returncode
+
+    def output(self, command):
+        result = subprocess.run([SSH, "-T", "-o", "ControlMaster=no"] + self.options + ["--", self.address, command],
+                                stdout=subprocess.PIPE, text=True)
+        if result.returncode != 0:
+            raise Failure(f"{command} failed on {self.address}.")
+        return result.stdout.strip()
+
+    def make_folder(self):
+        """A new temporary folder in the home of the user; returns its path."""
+        return self.output('mktemp -d -p "$HOME" .hd-enrol.XXXXXXXX')
+
+    def put(self, paths, folder):
+        result = subprocess.run([SCP, "-q", "-r", "-o", "ControlMaster=no"] + self.options + list(paths)
+                                + [self.scp_target(folder + "/")])
+        if result.returncode != 0:
+            raise Failure(f"Unable to copy {', '.join(os.path.basename(path) for path in paths)} to "
+                          f"{self.address}.")
+
+    def get(self, path, local):
+        result = subprocess.run([SCP, "-q", "-o", "ControlMaster=no"] + self.options
+                                + [self.scp_target(path), local])
+        if result.returncode != 0:
+            raise Failure(f"Unable to copy {path} from {self.address}.")
+
+    def script(self, folder, arguments):
+        """Runs the pushed hd-enrol-system with sudo; returns its exit code."""
+        return self.run(["sudo", "python3", f"{folder}/hd-enrol-system"] + list(arguments) + [folder], tty=True)
+
+    def sudo(self, arguments):
+        return self.run(["sudo"] + list(arguments), tty=True)
+
+    def remove(self, folder):
+        self.run(["rm", "-rf", folder])
+
+    def close(self):
+        if self.opened:
+            subprocess.run([SSH, "-O", "exit"] + self.options + [self.address], capture_output=True)
+        shutil.rmtree(self.directory, ignore_errors=True)
+
+
+# --- Enrolment ----------------------------------------------------------------------------------
+
+def package_file(installed, repository):
+    """A file of hd-base: the installed one, or the one of the repository when hd-manager runs from
+    there."""
+    if os.path.exists(installed):
+        return installed
+    path = os.path.join(HERE, "..", "hd-base", repository)
+    if os.path.exists(path):
+        return path
+    raise Failure(f"There is no {installed}: hd-base is too old.")
+
+
+def stage_lists(issuer, directory):
+    """Puts the current CRL file and KRLs of the issuer into the folder. Returns their paths."""
+    paths = []
+    for name, data in issuer.lists().items():
+        paths.append(os.path.join(directory, name))
+        with open(paths[-1], "wb") as f:
+            f.write(data)
+    return paths
+
+
+def stage_pushed(settings, issuer, directory, manager_keys):
+    """Puts what enrol pushes into the folder directory: the anchors, the lists of the issuer,
+    manager_keys, the keyring, the template of the apt source and the script. Returns the paths."""
+    paths = []
+    for name, path in anchor_files(settings).items():
+        paths.append(os.path.join(directory, name))
+        shutil.copyfile(path, paths[-1])
+    paths += stage_lists(issuer, directory)
+    paths.append(os.path.join(directory, "manager_keys"))
+    with open(paths[-1], "w") as f:
+        f.write("".join(key + "\n" for key in manager_keys))
+    keyring = os.path.join(settings["anchors"], KEYRING_FILE)
+    if not os.path.isfile(keyring):
+        keyring = KEYRING
+    if not os.path.isfile(keyring):
+        raise Failure(f"There is no repository keyring {KEYRING_FILE} in {settings['anchors']} or {KEYRING}.")
+    paths.append(os.path.join(directory, KEYRING_FILE))
+    shutil.copyfile(keyring, paths[-1])
+    for installed, repository in ((SOURCES_TEMPLATE, "templates/hyprdebian.sources.j2"),
+                                  (ENROL_SCRIPT, "hd-enrol-system")):
+        paths.append(os.path.join(directory, os.path.basename(installed)))
+        shutil.copyfile(package_file(installed, repository), paths[-1])
+    return paths
+
+
+def stage_key_handles(settings, directory):
+    """Copies the owner's FIDO2 key handles and their .pub files into the folder keys. Returns
+    its path, or None without key handles."""
+    if not settings["key_handles"]:
+        return None
+    keys = os.path.join(directory, "keys")
+    os.makedirs(keys)
+    for path in settings["key_handles"]:
+        for name in (path, path + ".pub"):
+            if not os.path.isfile(name):
+                raise Failure(f"The key handle {name} of key_handles does not exist.")
+            shutil.copyfile(name, os.path.join(keys, os.path.basename(name)))
+    return keys
+
+
+def x509_key_fingerprint(csr):
+    """The fingerprint of the key of a certificate signing request whose signature checks, as the
+    issuance log has it."""
+    try:
+        public = estate.openssl(["req", "-noout", "-verify", "-pubkey"], input=csr)
+    except estate.EstateError:
+        raise Failure("The request of the system holds a certificate signing request that does not check.")
+    blocks = estate.pem_blocks(public, "PUBLIC KEY")
+    der = base64.b64decode("".join(blocks[0].splitlines()[1:-1]))
+    return "SHA256:" + base64.b64encode(hashlib.sha256(der).digest()).decode().rstrip("=")
+
+
+def read_request(path, full_name):
+    """The request the script wrote on the system, checked: the fields of an enrolment, and what
+    the summary shows."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            request = json.load(f)
+    except (OSError, ValueError) as error:
+        raise Failure(f"The request of the system cannot be read: {error}")
+    if not isinstance(request, dict) or request.get("name") != full_name:
+        raise Failure(f"The request of the system is not for {full_name}.")
+    fields = {field: request.get(field) for field in ("name", "roles", "machine", "server", "host", "upload")}
+    if any(fields[type_] is not None for type_ in KEY_TYPES):
+        try:
+            ca_request.check(dict(fields, kind="enrol", time=1, nonce="0" * 32, replace=False))
+        except ca_request.RequestError as error:
+            raise Failure(f"The request of the system is wrong: {error}.")
+    fingerprints = {}
+    for type_ in KEY_TYPES:
+        if fields[type_] is None:
+            continue
+        if type_ in X509_TYPES:
+            fingerprints[type_] = x509_key_fingerprint(fields[type_])
+        else:
+            try:
+                fingerprints[type_] = ca_request.key_fingerprint(fields[type_])
+            except ca_request.RequestError as error:
+                raise Failure(f"The {type_} key of the request is wrong: {error}.")
+    return {"fields": fields, "fingerprints": fingerprints, "full": request.get("full") is True,
+            "version": request.get("version"), "desktop": request.get("desktop") is True}
+
+
+def summary(request, held, replace):
+    """The summary of an enrolment that the owner confirms (ENR-6, step 5), as lines."""
+    fields = request["fields"]
+    lines = [f"Enrolment of {fields['name']}" + ("" if request["full"] else ", identities added later (ENR-8)"),
+             f"  Roles:      {', '.join(fields['roles']) or 'none'}",
+             f"  System:     HyprDebian {request['version'] or 'of an unknown version'}"
+             + (", upgraded with hd-up after the enrolment" if is_1x(request["version"]) else ""),
+             "  New keys:"]
+    for type_ in KEY_TYPES:
+        if type_ in request["fingerprints"]:
+            lines.append(f"    {type_:<10}{request['fingerprints'][type_]}")
+    valid = [entry for entry in held if entry["state"] == "valid"]
+    if not held:
+        lines.append(f"  The issuer holds no certificate for {fields['name']}.")
+    else:
+        counts = {state: sum(1 for entry in held if entry["state"] == state) for state in ("valid", "expired", "revoked")}
+        lines.append(f"  The issuer holds for {fields['name']}: "
+                     + ", ".join(f"{count} {state}" for state, count in counts.items() if count))
+        for entry in valid:
+            lines.append(f"    {entry['type']:<10}{entry['serial']}, valid until {show_time(entry['not_after'])}")
+        if not valid:
+            lines.append("    All of them are expired or revoked: the enrolment goes ahead.")
+        elif replace:
+            lines.append("    --replace cuts off every one of them in the same request.")
+    return lines
+
+
+def is_1x(version):
+    return isinstance(version, str) and version.split(".")[0] == "1"
+
+
+def confirm(ask, question):
+    return ask(f"{question} Type yes: ").strip() == "yes"
+
+
+def enrol(settings, host, address=None, dev=False, replace=False, ask=input, scan=scan_host_key,
+          remote_class=Remote, issuer=None, domain=None, now=None):
+    """hd-manager enrol: the steps of ENR-6 for one system. Returns the exit code."""
+    if not LABEL.match(host):
+        raise Failure(f"{host} is not a host name: lower-case letters, digits and -, without the domain.")
+    if not settings["manager_keys"]:
+        raise Failure(f"The key {CONFIG_KEY} in {config_file()} has no manager_keys, which enrol pushes.")
+    domain = domain or estate_domain()
+    full_name = f"{host}.{domain}"
+    address = address or full_name
+    issuer = issuer or Issuer(settings, domain)
+    anchor_files(settings)
+    chain = issuer.log()
+
+    # 1. The host key, against the console.
+    host_key = scan(address)
+    fingerprint = ca_request.key_fingerprint(host_key)
+    print(f"The Ed25519 host key of {host} at {address} is\n\n    {fingerprint}\n\n"
+          f"The console of {host} shows its fingerprint in its banner, as Host key SHA256:... (ED25519).")
+    if not confirm(ask, "Compare the whole string. Are they the same?"):
+        raise Failure("The host key was not confirmed; nothing changed.")
+
+    remote = remote_class(address, host, host_key)
+    staging = tempfile.mkdtemp(prefix="hd-manager-enrol-")
+    folder = None
+    try:
+        # 2. One connection, with that key alone.
+        remote.open()
+        # 3. What the script needs.
+        pushed = stage_pushed(settings, issuer, staging, settings["manager_keys"])
+        folder = remote.make_folder()
+        remote.put(pushed, folder)
+        # 4. The new keys, made on the system.
+        arguments = ["prepare", "--name", host, "--domain", domain] + (["--replace"] if replace else [])
+        if remote.script(folder, arguments) != 0:
+            raise Failure(f"The script on {host} stopped; nothing was sent to the issuer.")
+        local_request = os.path.join(staging, "request.json")
+        remote.get(f"{folder}/request.json", local_request)
+        request = read_request(local_request, full_name)
+        if not request["fingerprints"]:
+            raise Failure(f"{full_name} holds every certificate of its roles already: nothing to enrol. "
+                          "--replace enrols it again with new keys.")
+
+        # 5. The summary, and one yes.
+        now = int(time.time()) if now is None else now
+        held = holdings(chain, full_name, now)
+        if request["full"] and any(entry["state"] == "valid" for entry in held) and not replace:
+            raise Failure(f"The issuer holds valid certificates for {full_name}; --replace cuts them off "
+                          "and enrols it with the new keys (ENR-9).")
+        print("\n".join(summary(request, held, replace)))
+        if not confirm(ask, "Sign this enrolment and send it to the issuer?"):
+            raise Failure("The enrolment was not confirmed; nothing was sent to the issuer.")
+        fields = dict(request["fields"], replace=replace)
+        answer = issuer.request(settings, "enrol", fields)
+        cut_off = answer.get("cut_off")
+        if isinstance(cut_off, dict):
+            print(f"Cut off {len(cut_off.get('revoked', []))} certificates of {full_name}: CRL Number "
+                  f"{cut_off.get('crl_number')}, krl_version {cut_off.get('krl_version')}.")
+        issued = [type_ for type_ in KEY_TYPES if answer.get(type_)]
+        print(f"The issuer issued the {', '.join(issued)} certificates of {full_name}.")
+
+        # 6. The certificates back; the script installs everything. With a new CRL or KRL, the
+        # lists go again.
+        certificates = os.path.join(staging, "certificates.json")
+        with open(certificates, "w") as f:
+            json.dump(answer, f, indent=4)
+        paths = [certificates]
+        if replace:
+            paths += stage_lists(issuer, staging)
+        if request["desktop"]:
+            keys = stage_key_handles(settings, staging)
+            if keys is not None:
+                paths.append(keys)
+        remote.put(paths, folder)
+        if remote.script(folder, ["install"] + (["--dev"] if dev else [])) != 0:
+            raise Failure(f"The script on {host} could not install the certificates. They are issued: "
+                          f"enrol {host} --replace makes new keys and cuts these off.")
+
+        # 7. The https source, and on 1.x the upgrade.
+        # apt-get update exits 0 when a source cannot be reached; --error-on=any makes that a
+        # failure, so a source that does not work stops the upgrade.
+        if remote.sudo(["apt-get", "update", "--error-on=any"]) != 0:
+            raise Failure(f"{host} is enrolled, but apt-get update failed on it.")
+        if is_1x(request["version"]):
+            print(f"{host} runs HyprDebian {request['version']}: upgrading it with hd-up.")
+            if remote.sudo(["hd-up"]) != 0:
+                raise Failure(f"{host} is enrolled, but hd-up failed on it.")
+            print(f"{host} is upgraded; reboot it when it suits.")
+        print(f"Enrolled {full_name}.")
+        return 0
+    finally:
+        if folder is not None:
+            remote.remove(folder)
+        remote.close()
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def enrol_key(settings, path, key_id, ask=input, issuer=None, domain=None):
+    """hd-manager enrol-key: enrols a FIDO2 key of the owner at the issuer, which certifies it for
+    logins and uploads. Returns the answer."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            public = f.readline().strip()
+    except OSError as error:
+        raise Failure(f"Cannot read {path}: {error}")
+    try:
+        fingerprint = ca_request.key_fingerprint(public)
+    except ca_request.RequestError as error:
+        raise Failure(f"{path} holds no ssh public key: {error}.")
+    domain = domain or estate_domain()
+    issuer = issuer or Issuer(settings, domain)
+    print(f"Enrolment of the key {key_id}\n  Public key: {public.split()[0]} {fingerprint}")
+    if not confirm(ask, "Sign this enrolment and send it to the issuer?"):
+        raise Failure("The enrolment was not confirmed; nothing was sent to the issuer.")
+    answer = issuer.request(settings, "enrol-key", {"key_id": key_id, "public_key": public})
+    for type_ in ("login", "upload"):
+        try:
+            info = estate.ssh_certificate_info(answer.get(type_) or "")
+        except estate.EstateError:
+            raise Failure(f"The answer of the issuer holds no {type_} certificate.")
+        print(f"Issued the {type_} certificate {info['serial']} of {key_id}, valid until {show_time(info['not_after'])}.")
+    return answer
+
+
+def push_keys(settings, targets, remote_class=Remote, issuer=None, domain=None, now=None):
+    """hd-manager push-keys: writes manager_keys into the settings of each system over ssh
+    (ENR-12). With all, every system with a valid machine certificate in the issuance log. Returns
+    the exit code: 1 when a system failed."""
+    if not settings["manager_keys"]:
+        raise Failure(f"The key {CONFIG_KEY} in {config_file()} has no manager_keys to push.")
+    if "all" in targets:
+        if targets != ["all"]:
+            raise Failure("all cannot be given together with host names.")
+        domain = domain or estate_domain()
+        issuer = issuer or Issuer(settings, domain)
+        targets = enrolled_hosts(issuer.log(), domain, int(time.time()) if now is None else now)
+        if not targets:
+            raise Failure("The issuance log has no system with a valid machine certificate.")
+    staging = tempfile.mkdtemp(prefix="hd-manager-push-")
+    failed = []
+    try:
+        keys = os.path.join(staging, "manager_keys")
+        with open(keys, "w") as f:
+            f.write("".join(key + "\n" for key in settings["manager_keys"]))
+        script = os.path.join(staging, "hd-enrol-system")
+        shutil.copyfile(package_file(ENROL_SCRIPT, "hd-enrol-system"), script)
+        for host in dict.fromkeys(targets):
+            remote = remote_class(host, host)
+            folder = None
+            try:
+                remote.open()
+                folder = remote.make_folder()
+                remote.put([keys, script], folder)
+                if remote.script(folder, ["push-keys"]) != 0:
+                    raise Failure(f"The script on {host} stopped.")
+                print(f"Pushed {len(settings['manager_keys'])} manager keys to {host}.")
+            except Failure as error:
+                print(f"Error: {error}", file=sys.stderr)
+                failed.append(host)
+            finally:
+                if folder is not None:
+                    remote.remove(folder)
+                remote.close()
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    if failed:
+        print(f"Pushing failed on {', '.join(failed)}.", file=sys.stderr)
+        return 1
+    return 0
+
+
 # --- Commands -----------------------------------------------------------------------------------
 
 def make_key(path):
@@ -373,7 +936,8 @@ def list_jobs(settings, host=None):
 
 def main():
     parser = argparse.ArgumentParser(description="Make the jobs of the estate, sign them with the manager key "
-                                     "and send them to the hyprdebian dashboard.")
+                                     "and send them to the hyprdebian dashboard, and enrol the systems of the "
+                                     "estate at the issuer.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("key", help="make the manager key when there is none, and print its public key")
     schedule_parser = commands.add_parser("schedule", help="make, sign and send a job for each host")
@@ -387,6 +951,19 @@ def main():
                                  help="when the job expires if it has not run, as --at; default 24 hours after it")
     jobs_parser = commands.add_parser("jobs", help="list the jobs and their states")
     jobs_parser.add_argument("host", nargs="?", help="only the jobs of this host")
+    enrol_parser = commands.add_parser("enrol", help="enrol a system in the estate")
+    enrol_parser.add_argument("host", help="its host name, without the domain")
+    enrol_parser.add_argument("--address", help="the address to reach it at, when DNS does not know it yet")
+    enrol_parser.add_argument("--dev", action="store_true", help="link it to the dev repository")
+    enrol_parser.add_argument("--replace", action="store_true",
+                              help="cut off the certificates the issuer holds for the name, and enrol it "
+                                   "with new keys")
+    key_parser = commands.add_parser("enrol-key", help="enrol a FIDO2 key of the owner at the issuer")
+    key_parser.add_argument("public_key", metavar="pubkey-file", help="its public key, a .pub file")
+    key_parser.add_argument("key_id", metavar="key-ID", help="its Key ID, <user>@<key name>")
+    push_parser = commands.add_parser("push-keys", help="write manager_keys into the settings of systems")
+    push_parser.add_argument("targets", metavar="host", nargs="+",
+                             help="the hosts, or all for every system enrolled at the issuer")
     args = parser.parse_args()
 
     try:
@@ -401,8 +978,14 @@ def main():
             for value in schedule(settings, args.job_command, args.targets, args.at, args.expires):
                 print(f"Stored job {value['sequence']}: {value['command']} on {value['host']}, "
                       f"from {show_time(value['not_before'])} until {show_time(value['expires'])}.")
-        else:
+        elif args.command == "jobs":
             list_jobs(settings, args.host)
+        elif args.command == "enrol":
+            return enrol(settings, args.host, args.address, args.dev, args.replace)
+        elif args.command == "enrol-key":
+            enrol_key(settings, args.public_key, args.key_id)
+        else:
+            return push_keys(settings, args.targets)
     except Failure as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

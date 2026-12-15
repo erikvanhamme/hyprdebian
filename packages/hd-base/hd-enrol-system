@@ -1,0 +1,798 @@
+#!/usr/bin/python3
+"""The system's half of an enrolment in the estate, run with sudo by hd-manager enrol over ssh.
+
+The package hd-base installs this as /usr/lib/hd-base/hd-enrol-system. It is not run from there:
+hd-manager enrol and push-keys copy the one of the manager's own hd-base with scp into a temporary
+folder in the home of the user they log in as, and run that copy with sudo, so a 1.x system runs
+the same script as a 2.x one. It uses only what 1.x has: python3 with jinja2, openssl and
+ssh-keygen.
+
+    hd-enrol-system prepare <folder> --name <host> --domain <domain> [--replace]
+    hd-enrol-system install <folder> [--dev]
+    hd-enrol-system push-keys <folder>
+
+prepare checks the system and makes its new keys; it changes nothing else. It refuses when the
+host name of the system is not <host>, or when the estate domain in the key hd-network of
+/etc/hyprdebian/config.json is another one than <domain>. It finds the roles from the packages that
+are installed (ROLE_PACKAGES) and makes the keys of the identities the system does not hold yet, in
+PENDING_DIR, root 0700: on a system without a valid machine certificate, or with --replace, every
+one of them, a machine key, a new Ed25519 host key, a server key with a role of SERVER_ROLES and an
+upload key of the user hd-buildserver with the role buildserver; on an enrolled system (ENR-8) only
+those of a role added later. It writes the request into <folder>/request.json, for the manager.
+
+install takes the answer of the issuer, <folder>/certificates.json, checks every certificate
+against the pending key it is for and the anchors, and installs: the anchors and the lists the
+manager pushed into ANCHORS_DIR (estate-root.pem, host-ca.pub, user-ca.pub, crl.pem, host.krl,
+user.krl), root-owned; the machine key and certificate, the server key and certificate in the
+folder of its role, the new host key and its certificate with every old host key deleted and sshd
+reloaded, the upload key and certificate of hd-buildserver; manager_keys into the settings of
+hd-agent, hd-dashboard and hd-ca, those that are installed; the estate domain when it is not set;
+the estate root in the store of the system; the repository keyring and the apt source
+hyprdebian.sources for https://repo.<domain>/, or https://repo-dev.<domain>/ with --dev; the
+owner's FIDO2 key handles in <folder>/keys into the ~/.ssh of the user who ran sudo; and it enables
+hd-cert-renew.timer and hd-revocation-fetch.timer where hd-base has them (2.3 and later).
+
+push-keys writes <folder>/manager_keys into the same settings, for hd-manager push-keys (ENR-12).
+
+The pushed folder holds what the manager sends:
+
+    estate-root.pem, host-ca.pub, user-ca.pub     the anchors
+    crl.pem, host.krl, user.krl                    the lists, fetched from ca by the manager
+    hyprdebian-archive-keyring.pgp                 the keyring of the repositories
+    manager_keys                                   one public manager key per line
+    hyprdebian.sources.j2                          the template of the apt source
+    keys/                                          the owner's FIDO2 key handles, with hd-desktop
+"""
+
+import argparse
+import base64
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+import pwd
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+
+OPENSSL = "/usr/bin/openssl"
+SSH_KEYGEN = "/usr/bin/ssh-keygen"
+SYSTEMCTL = "/usr/bin/systemctl"
+UPDATE_CA_CERTIFICATES = "/usr/sbin/update-ca-certificates"
+HD_ISSUE = "/usr/sbin/hd-issue"
+
+# The paths on the system, below its root.
+CONFIG_FILE = "etc/hyprdebian/config.json"
+VERSION_FILE = "etc/hyprdebian/version.json"
+ANCHORS_DIR = "etc/hyprdebian/ca"
+MACHINE_DIR = "etc/hyprdebian/ca/machine"
+PENDING_DIR = "etc/hyprdebian/ca/pending"
+SSH_DIR = "etc/ssh"
+HOST_KEY = "ssh_host_ed25519_key"
+# The host keys of every type that sshd may have; only the new Ed25519 key stays.
+OLD_HOST_KEYS = re.compile(r"^ssh_host_[a-z0-9_]+_key(\.pub|-cert\.pub)?$")
+UPLOAD_USER = "hd-buildserver"
+UPLOAD_KEY = "var/lib/hd-buildserver/.ssh/id_ed25519"
+SOURCES = "etc/apt/sources.list.d/hyprdebian.sources"
+DEBIAN_SOURCES = "etc/apt/sources.list.d/debian.sources"
+KEYRING = "usr/share/keyrings/hyprdebian-archive-keyring.pgp"
+STORE_FILE = "usr/local/share/ca-certificates/hyprdebian-estate-root.crt"
+DPKG_STATUS = "var/lib/dpkg/status"
+UNIT_DIRS = ["usr/lib/systemd/system", "lib/systemd/system"]
+TIMERS = ["hd-cert-renew.timer", "hd-revocation-fetch.timer"]
+SSH_UNIT = "ssh.service"
+
+# The files the manager pushes.
+ROOT = "estate-root.pem"
+SSH_CA = {"host": "host-ca.pub", "user": "user-ca.pub"}
+LISTS = ["crl.pem", "host.krl", "user.krl"]
+ANCHOR_FILES = [ROOT, SSH_CA["host"], SSH_CA["user"]] + LISTS
+KEYRING_FILE = "hyprdebian-archive-keyring.pgp"
+MANAGER_KEYS = "manager_keys"
+TEMPLATE = "hyprdebian.sources.j2"
+KEY_HANDLES = "keys"
+REQUEST = "request.json"
+CERTIFICATES = "certificates.json"
+PENDING_STATE = "state.json"
+
+# The roles of a system, from its packages (ENR-6); hd-repo serves repo-dev on the host of that
+# name.
+ROLE_PACKAGES = {"hd-repo": "repo", "hd-dashboard": "dash", "hd-ca": "ca", "hd-buildserver": "buildserver"}
+SERVER_ROLES = ["ca", "dash", "repo", "repo-dev"]
+# The folder of the server key and certificate, by role: where the service of the role reads it,
+# root 0700. The issuer gives a system one server certificate, for its full name.
+SERVER_DIRS = {"ca": "var/lib/hd-ca/server"}
+SERVER_DIR = "etc/hyprdebian/ca/server"
+# The packages whose settings hold manager_keys, and the units that read them only at their start.
+MANAGER_KEY_PACKAGES = ["hd-agent", "hd-dashboard", "hd-ca"]
+MANAGER_KEY_UNITS = {"hd-dashboard": "hd-dashboard.service", "hd-ca": "hd-ca.service"}
+SUITES = ["trixie", "unstable"]
+KEY = "key.pem"
+CERTIFICATE = "certificate.pem"
+
+LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+DOMAIN = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$")
+PUBLIC_KEY = re.compile(r"^(ssh-ed25519|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/]+={0,2}( \S.*)?$")
+KEY_HANDLE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+PEM_CERTIFICATE = re.compile(r"-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n?")
+
+
+class EnrolError(Exception):
+    """A refusal or a failure, with the message to print."""
+
+
+def run(command, input=None):
+    """Runs a command; returns its output as text. Raises EnrolError when it fails."""
+    result = subprocess.run(command, input=input.encode() if isinstance(input, str) else input,
+                            capture_output=True)
+    if result.returncode != 0:
+        lines = result.stderr.decode(errors="replace").strip().splitlines()
+        raise EnrolError(f"{os.path.basename(command[0])} {command[1] if len(command) > 1 else ''} failed: "
+                         f"{lines[-1] if lines else 'exit code ' + str(result.returncode)}")
+    return result.stdout.decode(errors="replace")
+
+
+def openssl(arguments, input=None, files=None):
+    """openssl with the arguments; {name} stands for the path of a file of files, written into a
+    temporary folder first."""
+    with tempfile.TemporaryDirectory(prefix="hd-enrol-") as directory:
+        paths = {}
+        for name, data in (files or {}).items():
+            paths[name] = os.path.join(directory, name)
+            with open(os.open(paths[name], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+                f.write(data.encode() if isinstance(data, str) else data)
+        return run([OPENSSL] + [paths.get(argument[1:-1], argument)
+                                if argument.startswith("{") and argument.endswith("}") else argument
+                                for argument in arguments], input)
+
+
+def ssh_fingerprint(line):
+    """The fingerprint of an ssh public key, one line of a .pub file, as ssh-keygen -l shows it."""
+    try:
+        blob = base64.b64decode(line.split()[1], validate=True)
+    except (IndexError, ValueError):
+        raise EnrolError("not an ssh public key") from None
+    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+
+
+def x509_fingerprint(public_pem):
+    """The fingerprint of an X.509 public key in PEM, as the issuance log has it: that of its DER
+    SubjectPublicKeyInfo."""
+    der = base64.b64decode("".join(line for line in public_pem.strip().splitlines()[1:-1]))
+    return "SHA256:" + base64.b64encode(hashlib.sha256(der).digest()).decode().rstrip("=")
+
+
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def write_file(path, data, mode, owner=None):
+    """Writes a file whole or not at all, through a temporary file in the same folder and a
+    rename. owner is (uid, gid), root's by default."""
+    if isinstance(data, str):
+        data = data.encode()
+    directory = os.path.dirname(path)
+    descriptor, temporary = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", dir=directory)
+    try:
+        with os.fdopen(descriptor, "wb") as f:
+            os.fchmod(f.fileno(), mode)
+            if owner is not None:
+                os.fchown(f.fileno(), *owner)
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def make_dir(path, mode):
+    os.makedirs(path, mode=mode, exist_ok=True)
+    os.chmod(path, mode)
+
+
+def read_manager_keys(path):
+    """The manager keys in a file, one public key per line; empty lines and comments are left
+    out. Raises EnrolError when there are none or a line is no key."""
+    text = read_text(path)
+    if text is None:
+        raise EnrolError(f"the folder holds no {MANAGER_KEYS}")
+    keys = [line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    if not keys:
+        raise EnrolError(f"{MANAGER_KEYS} holds no key")
+    for key in keys:
+        if not PUBLIC_KEY.match(key):
+            raise EnrolError(f"{MANAGER_KEYS} holds {key[:40]!r}, which is no Ed25519 public key")
+    return keys
+
+
+def ssh_certificate(path):
+    """What ssh-keygen -L says of an ssh certificate file: its kind, the fingerprints of its key
+    and of the CA that signed it, its Key ID, principals and end (a Unix timestamp, or None for
+    forever)."""
+    text = run([SSH_KEYGEN, "-L", "-f", path])
+    kind = re.search(r"^\s*Type: \S+ (user|host) certificate$", text, re.M)
+    key = re.search(r"^\s*Public key: \S+ (SHA256:\S+)$", text, re.M)
+    ca = re.search(r"^\s*Signing CA: \S+ (SHA256:\S+)", text, re.M)
+    key_id = re.search(r'^\s*Key ID: "(.*)"$', text, re.M)
+    valid = re.search(r"^\s*Valid: (.*)$", text, re.M)
+    if not (kind and key and ca and key_id and valid):
+        raise EnrolError(f"{path} is no ssh certificate that ssh-keygen can read")
+    principals = re.search(r"^\s*Principals:\s*\n((?:\s{16}\S+\n)*)", text, re.M)
+    end = None
+    until = re.search(r"to (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})$", valid.group(1))
+    if until:
+        # ssh-keygen -L shows the times in local time.
+        end = int(datetime.datetime.strptime(until.group(1), "%Y-%m-%dT%H:%M:%S").timestamp())
+    return {"kind": kind.group(1), "key": key.group(1), "ca": ca.group(1), "key_id": key_id.group(1),
+            "principals": principals.group(1).split() if principals else [], "not_after": end}
+
+
+class System:
+    """The system the script runs on: its root folder, host name, the user who ran sudo and the
+    commands it runs, which the tests change."""
+
+    def __init__(self, root="/", hostname=None, user=None, home=None, command=None, owner=None, now=None):
+        self.root = root
+        self._hostname = hostname
+        self.user = user if user is not None else os.environ.get("SUDO_USER") or None
+        self._home = home
+        self.command = command or run
+        self._owner = owner
+        self._now = now
+        self.said = []
+
+    def path(self, relative):
+        return os.path.join(self.root, relative)
+
+    def hostname(self):
+        return self._hostname if self._hostname is not None else socket.gethostname()
+
+    def now(self):
+        return int(self._now() if self._now else datetime.datetime.now().timestamp())
+
+    def home(self):
+        """The home folder of the user who ran sudo."""
+        if self._home is not None:
+            return self._home
+        if not self.user or self.user == "root":
+            raise EnrolError("the key handles go to the user who ran sudo, and there is none")
+        return pwd.getpwnam(self.user).pw_dir
+
+    def owner(self, user):
+        """The uid and gid of a user, for files of that user."""
+        if self._owner is not None:
+            return self._owner(user)
+        try:
+            entry = pwd.getpwnam(user)
+        except KeyError:
+            raise EnrolError(f"there is no user {user}") from None
+        return entry.pw_uid, entry.pw_gid
+
+    def say(self, line):
+        self.said.append(line)
+        print(line, flush=True)
+
+    # What the system has.
+
+    def installed_packages(self):
+        """The names of the packages that dpkg has installed."""
+        text = read_text(self.path(DPKG_STATUS)) or ""
+        installed = set()
+        for paragraph in text.split("\n\n"):
+            name = re.search(r"^Package: (\S+)$", paragraph, re.M)
+            status = re.search(r"^Status: (.*)$", paragraph, re.M)
+            if name and status and status.group(1).split()[-1] == "installed":
+                installed.add(name.group(1))
+        return installed
+
+    def roles(self, packages=None):
+        packages = self.installed_packages() if packages is None else packages
+        roles = []
+        for package, role in ROLE_PACKAGES.items():
+            if package in packages:
+                if role == "repo" and self.hostname().split(".")[0] == "repo-dev":
+                    role = "repo-dev"
+                roles.append(role)
+        return roles
+
+    def version(self):
+        try:
+            value = json.loads(read_text(self.path(VERSION_FILE)) or "")
+            return f"{int(value['major'])}.{int(value['minor'])}"
+        except (ValueError, KeyError, TypeError):
+            return None
+
+    def load_config(self):
+        text = read_text(self.path(CONFIG_FILE))
+        if text is None:
+            return {}
+        try:
+            config = json.loads(text)
+        except ValueError as error:
+            raise EnrolError(f"cannot read /{CONFIG_FILE}: {error}") from None
+        if not isinstance(config, dict):
+            raise EnrolError(f"/{CONFIG_FILE} does not hold a JSON object")
+        return config
+
+    def domain(self):
+        network = self.load_config().get("hd-network")
+        value = network.get("domain") if isinstance(network, dict) else None
+        return value if isinstance(value, str) and value else None
+
+    def update_config(self, change):
+        """Changes the configuration with the function change, which gets the whole object, as
+        hd-config-update does: under a lock of its folder, written whole through a rename."""
+        path = self.path(CONFIG_FILE)
+        directory = os.path.dirname(path)
+        os.makedirs(directory, mode=0o755, exist_ok=True)
+        lock = os.open(directory, os.O_RDONLY)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            config = self.load_config()
+            change(config)
+            write_file(path, json.dumps(config, indent=4, ensure_ascii=False) + "\n", 0o644)
+        finally:
+            os.close(lock)
+
+    def unit_exists(self, unit):
+        return any(os.path.exists(self.path(os.path.join(directory, unit))) for directory in UNIT_DIRS)
+
+    def machine_valid(self, root_pem):
+        """True when the system holds a machine certificate of the estate root that is valid now."""
+        certificate = read_text(self.path(os.path.join(MACHINE_DIR, CERTIFICATE)))
+        installed_root = read_text(self.path(os.path.join(ANCHORS_DIR, ROOT)))
+        if certificate is None or installed_root is None or installed_root.strip() != root_pem.strip():
+            return False
+        return self.x509_valid(certificate)
+
+    def x509_valid(self, certificate):
+        try:
+            openssl(["x509", "-noout", "-checkend", "0"], input=certificate)
+        except EnrolError:
+            return False
+        return True
+
+    def ssh_valid(self, path):
+        if not os.path.exists(path):
+            return False
+        try:
+            end = ssh_certificate(path)["not_after"]
+        except EnrolError:
+            return False
+        return end is None or end > self.now()
+
+
+# prepare
+
+def check_name(name, domain):
+    if not LABEL.match(name):
+        raise EnrolError(f"{name} is not a host name: lower-case letters, digits and -")
+    if not DOMAIN.match(domain):
+        raise EnrolError(f"{domain} is not a domain name in lower case")
+
+
+def new_x509_key(path, full_name):
+    """A new EC P-256 key in path, root 0600; returns a certificate signing request for it."""
+    key = openssl(["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256"])
+    write_file(path, key, 0o600)
+    return openssl(["req", "-new", "-key", "{key.pem}", "-subj", f"/CN={full_name}"], files={"key.pem": key})
+
+
+def new_ssh_key(path, comment):
+    """A new Ed25519 key without a passphrase in path; returns its public key."""
+    for name in (path, path + ".pub"):
+        if os.path.exists(name):
+            os.remove(name)
+    run([SSH_KEYGEN, "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", path])
+    with open(path + ".pub") as f:
+        return f.read().strip()
+
+
+def prepare(system, folder, name, domain, replace=False):
+    """Checks the system and makes the keys of the identities it lacks. Writes the request for
+    the manager into the folder, and returns it."""
+    check_name(name, domain)
+    hostname = system.hostname().split(".")[0]
+    if hostname != name:
+        raise EnrolError(f"this system is {hostname}, not {name}: nothing changed")
+    configured = system.domain()
+    if configured is not None and configured != domain:
+        raise EnrolError(f"the estate domain of this system is {configured}, not {domain}: nothing changed")
+    root_pem = read_text(os.path.join(folder, ROOT))
+    if root_pem is None:
+        raise EnrolError(f"the folder holds no {ROOT}")
+    full_name = f"{name}.{domain}"
+    packages = system.installed_packages()
+    roles = system.roles(packages)
+
+    full = replace or not system.machine_valid(root_pem)
+    types = []
+    if full:
+        types = ["machine", "host"]
+        if set(roles) & set(SERVER_ROLES):
+            types.append("server")
+        if "buildserver" in roles:
+            types.append("upload")
+    else:
+        server_roles = [role for role in roles if role in SERVER_ROLES]
+        if server_roles:
+            server = read_text(system.path(os.path.join(server_dir(server_roles), CERTIFICATE)))
+            if server is None or not system.x509_valid(server):
+                types.append("server")
+        if "buildserver" in roles and not system.ssh_valid(system.path(UPLOAD_KEY + "-cert.pub")):
+            types.append("upload")
+
+    pending = system.path(PENDING_DIR)
+    if os.path.isdir(pending):
+        shutil.rmtree(pending)
+    request = {"name": full_name, "roles": roles, "full": full, "machine": None, "server": None,
+               "host": None, "upload": None, "version": system.version(),
+               "desktop": "hd-desktop" in packages}
+    if types:
+        make_dir(system.path(ANCHORS_DIR), 0o755)
+        make_dir(pending, 0o700)
+        if "machine" in types:
+            request["machine"] = new_x509_key(os.path.join(pending, "machine.pem"), full_name)
+        if "server" in types:
+            request["server"] = new_x509_key(os.path.join(pending, "server.pem"), full_name)
+        if "host" in types:
+            request["host"] = new_ssh_key(os.path.join(pending, HOST_KEY), f"root@{name}")
+        if "upload" in types:
+            request["upload"] = new_ssh_key(os.path.join(pending, "upload"), f"{UPLOAD_USER}@{name}")
+        write_file(os.path.join(pending, PENDING_STATE),
+                   json.dumps({"name": full_name, "domain": domain, "roles": roles, "types": types}) + "\n", 0o600)
+    write_file(os.path.join(folder, REQUEST), json.dumps(request, indent=4) + "\n", 0o644)
+    if types:
+        system.say(f"Made the new keys of {full_name} ({', '.join(types)}); they wait in /{PENDING_DIR} "
+                   "for their certificates.")
+    else:
+        system.say(f"{full_name} holds every certificate of its roles already.")
+    return request
+
+
+def server_dir(roles):
+    for role in roles:
+        if role in SERVER_DIRS:
+            return SERVER_DIRS[role]
+    return SERVER_DIR
+
+
+# install
+
+def check_x509(certificate_chain, key_path, root_pem, full_name):
+    """Checks that a certificate in PEM, followed by its intermediate, is for the key and the name,
+    and that the root verifies it. Returns the certificates in PEM."""
+    if not isinstance(certificate_chain, str):
+        raise EnrolError("the answer holds no certificate")
+    blocks = [block.group(0).rstrip("\n") + "\n" for block in PEM_CERTIFICATE.finditer(certificate_chain)]
+    if not blocks:
+        raise EnrolError("the answer holds no certificate in PEM")
+    with open(key_path) as f:
+        key = f.read()
+    if openssl(["x509", "-noout", "-pubkey"], input=blocks[0]) != openssl(["pkey", "-pubout"], input=key):
+        raise EnrolError("a certificate of the answer is not for the new key")
+    openssl(["verify", "-CAfile", "{root.pem}", "-untrusted", "{chain.pem}", "{leaf.pem}"],
+            files={"root.pem": root_pem, "leaf.pem": blocks[0], "chain.pem": "".join(blocks[1:]) or blocks[0]})
+    subject = openssl(["x509", "-noout", "-subject", "-nameopt", "RFC2253"], input=blocks[0]).strip()
+    if subject != f"subject=CN={full_name}":
+        raise EnrolError(f"a certificate of the answer is for {subject[8:]}, not {full_name}")
+    return "".join(blocks)
+
+
+def check_ssh(line, public_path, ca_file, kind, key_id):
+    """Checks an ssh certificate of the answer: of the kind, for the key, signed by a CA key of
+    the anchors, with the Key ID. Returns it as a line."""
+    if not isinstance(line, str) or not line.strip():
+        raise EnrolError("the answer holds no ssh certificate")
+    with open(public_path) as f:
+        public = f.read().strip()
+    with open(ca_file) as f:
+        cas = {ssh_fingerprint(ca) for ca in f.read().splitlines() if ca.strip()}
+    with tempfile.TemporaryDirectory(prefix="hd-enrol-") as directory:
+        path = os.path.join(directory, "key-cert.pub")
+        with open(path, "w") as f:
+            f.write(line.strip() + "\n")
+        info = ssh_certificate(path)
+    if info["kind"] != kind:
+        raise EnrolError(f"the ssh certificate of the answer is a {info['kind']} certificate, not a {kind} one")
+    if info["key"] != ssh_fingerprint(public):
+        raise EnrolError("the ssh certificate of the answer is not for the new key")
+    if info["ca"] not in cas:
+        raise EnrolError(f"the ssh certificate of the answer is not signed by a CA key of {os.path.basename(ca_file)}")
+    if info["key_id"] != key_id:
+        raise EnrolError(f"the ssh certificate of the answer is for {info['key_id']}, not {key_id}")
+    return line.strip() + "\n"
+
+
+def read_pushed(folder):
+    """The files the manager pushed into the folder, checked."""
+    pushed = {}
+    for name in ANCHOR_FILES:
+        path = os.path.join(folder, name)
+        if not os.path.isfile(path):
+            raise EnrolError(f"the folder holds no {name}")
+        with open(path, "rb") as f:
+            pushed[name] = f.read()
+    try:
+        root = pushed[ROOT].decode("ascii")
+    except UnicodeDecodeError:
+        raise EnrolError(f"{ROOT} is not PEM") from None
+    openssl(["x509", "-noout"], input=root)
+    for name in SSH_CA.values():
+        lines = [line for line in pushed[name].decode(errors="replace").splitlines() if line.strip()]
+        if not lines or not all(PUBLIC_KEY.match(line) for line in lines):
+            raise EnrolError(f"{name} is not a list of ssh CA keys")
+    return pushed
+
+
+def suite(system):
+    """The suite of the HyprDebian packages: that of the apt source, else the first one of Debian,
+    as hd-issue finds it."""
+    for relative in (SOURCES, DEBIAN_SOURCES):
+        match = re.search(r"^Suites:\s*(\S+)", read_text(system.path(relative)) or "", re.M)
+        if match:
+            if match.group(1) not in SUITES:
+                raise EnrolError(f"the suite {match.group(1)} of /{relative} is not one of {', '.join(SUITES)}")
+            return match.group(1)
+    raise EnrolError(f"there is no apt source to take the suite from, /{SOURCES} or /{DEBIAN_SOURCES}")
+
+
+def render_sources(folder, repo, suite_name):
+    import jinja2
+    environment = jinja2.Environment(loader=jinja2.FileSystemLoader(folder), undefined=jinja2.StrictUndefined,
+                                     keep_trailing_newline=True, trim_blocks=True, lstrip_blocks=True)
+    return environment.get_template(TEMPLATE).render(repo=repo, suite=suite_name, keyring="/" + KEYRING)
+
+
+def write_manager_keys(system, keys):
+    """Writes manager_keys into the settings of each package of MANAGER_KEY_PACKAGES that is
+    installed, and restarts the units that read them only at their start. Returns the packages."""
+    packages = [package for package in MANAGER_KEY_PACKAGES if package in system.installed_packages()]
+    if not packages:
+        return []
+
+    def change(config):
+        for package in packages:
+            settings = config.get(package)
+            if not isinstance(settings, dict):
+                settings = {}
+            settings["manager_keys"] = keys
+            config[package] = settings
+    system.update_config(change)
+    units = [MANAGER_KEY_UNITS[package] for package in packages if package in MANAGER_KEY_UNITS]
+    if units:
+        system.command([SYSTEMCTL, "try-restart"] + units)
+    return packages
+
+
+def install_key_handles(system, folder):
+    """Copies the owner's FIDO2 key handles of the folder keys into the ~/.ssh of the user who
+    ran sudo. A file there with another content stays as it is. Returns the names copied."""
+    source = os.path.join(folder, KEY_HANDLES)
+    if not os.path.isdir(source):
+        return []
+    names = sorted(os.listdir(source))
+    if not names:
+        return []
+    owner = system.owner(system.user)
+    ssh_dir = os.path.join(system.home(), ".ssh")
+    if not os.path.isdir(ssh_dir):
+        os.makedirs(ssh_dir, mode=0o700)
+        os.chown(ssh_dir, *owner)
+    copied = []
+    for name in names:
+        if not KEY_HANDLE_NAME.match(name) or not os.path.isfile(os.path.join(source, name)):
+            raise EnrolError(f"the key handle {name!r} has no name of a key file")
+        with open(os.path.join(source, name), "rb") as f:
+            data = f.read()
+        target = os.path.join(ssh_dir, name)
+        if os.path.lexists(target):
+            if os.path.islink(target) or not os.path.isfile(target):
+                system.say(f"Left {target} alone: it is no plain file.")
+                continue
+            with open(target, "rb") as f:
+                if f.read() != data:
+                    system.say(f"Left {target} alone: it holds another key than the handle of the manager.")
+                continue
+        write_file(target, data, 0o644 if name.endswith(".pub") else 0o600, owner)
+        copied.append(name)
+    return copied
+
+
+def install(system, folder, dev=False):
+    """Checks the answer of the issuer and installs it with everything else of the enrolment."""
+    pending = system.path(PENDING_DIR)
+    state_text = read_text(os.path.join(pending, PENDING_STATE))
+    if state_text is None:
+        raise EnrolError(f"there are no pending keys in /{PENDING_DIR}: run prepare first")
+    state = json.loads(state_text)
+    full_name, domain, roles, types = state["name"], state["domain"], state["roles"], state["types"]
+    name = full_name.split(".")[0]
+    if system.hostname().split(".")[0] != name:
+        raise EnrolError(f"this system is {system.hostname().split('.')[0]}, not {name}: nothing changed")
+    pushed = read_pushed(folder)
+    keys = read_manager_keys(os.path.join(folder, MANAGER_KEYS))
+    keyring = os.path.join(folder, KEYRING_FILE)
+    if not os.path.isfile(keyring):
+        raise EnrolError(f"the folder holds no {KEYRING_FILE}")
+    if not os.path.isfile(os.path.join(folder, TEMPLATE)):
+        raise EnrolError(f"the folder holds no {TEMPLATE}")
+    suite_name = suite(system)
+    text = read_text(os.path.join(folder, CERTIFICATES))
+    if text is None:
+        raise EnrolError(f"the folder holds no {CERTIFICATES}")
+    try:
+        answer = json.loads(text)
+    except ValueError:
+        raise EnrolError(f"{CERTIFICATES} is not JSON") from None
+    if not isinstance(answer, dict) or answer.get("name") != full_name:
+        raise EnrolError(f"{CERTIFICATES} is not the answer for {full_name}")
+
+    # Every certificate is checked before anything is installed.
+    root_pem = pushed[ROOT].decode("ascii")
+    with tempfile.TemporaryDirectory(prefix="hd-enrol-") as directory:
+        ca_files = {}
+        for kind, file_name in SSH_CA.items():
+            ca_files[kind] = os.path.join(directory, file_name)
+            with open(ca_files[kind], "wb") as f:
+                f.write(pushed[file_name])
+        checked = {}
+        for type_ in ("machine", "server"):
+            if type_ in types:
+                checked[type_] = check_x509(answer.get(type_), os.path.join(pending, f"{type_}.pem"),
+                                            root_pem, full_name)
+        if "host" in types:
+            checked["host"] = check_ssh(answer.get("host"), os.path.join(pending, HOST_KEY + ".pub"),
+                                        ca_files["host"], "host", full_name)
+        if "upload" in types:
+            checked["upload"] = check_ssh(answer.get("upload"), os.path.join(pending, "upload.pub"),
+                                          ca_files["user"], "user", f"{UPLOAD_USER}@{name}")
+
+    # The anchors and the lists.
+    anchors = system.path(ANCHORS_DIR)
+    make_dir(anchors, 0o755)
+    for file_name in ANCHOR_FILES:
+        write_file(os.path.join(anchors, file_name), pushed[file_name], 0o644)
+    system.say(f"Installed the anchors and the lists in /{ANCHORS_DIR}.")
+
+    # The keys and their certificates.
+    if "machine" in checked:
+        machine = system.path(MACHINE_DIR)
+        make_dir(machine, 0o700)
+        with open(os.path.join(pending, "machine.pem"), "rb") as f:
+            write_file(os.path.join(machine, KEY), f.read(), 0o600)
+        write_file(os.path.join(machine, CERTIFICATE), checked["machine"], 0o600)
+        system.say(f"Installed the machine key and certificate in /{MACHINE_DIR}.")
+    if "server" in checked:
+        relative = server_dir([role for role in roles if role in SERVER_ROLES])
+        directory = system.path(relative)
+        make_dir(directory, 0o700)
+        with open(os.path.join(pending, "server.pem"), "rb") as f:
+            write_file(os.path.join(directory, KEY), f.read(), 0o600)
+        write_file(os.path.join(directory, CERTIFICATE), checked["server"], 0o600)
+        system.say(f"Installed the server key and certificate in /{relative}.")
+    if "host" in checked:
+        ssh_dir = system.path(SSH_DIR)
+        for file_name in sorted(os.listdir(ssh_dir)):
+            if OLD_HOST_KEYS.match(file_name):
+                os.remove(os.path.join(ssh_dir, file_name))
+        for suffix, mode in (("", 0o600), (".pub", 0o644)):
+            with open(os.path.join(pending, HOST_KEY + suffix), "rb") as f:
+                write_file(os.path.join(ssh_dir, HOST_KEY + suffix), f.read(), mode)
+        write_file(os.path.join(ssh_dir, HOST_KEY + "-cert.pub"), checked["host"], 0o644)
+        system.command([SYSTEMCTL, "try-reload-or-restart", SSH_UNIT])
+        system.say(f"Installed the new host key {ssh_fingerprint(read_text(os.path.join(ssh_dir, HOST_KEY + '.pub')))} "
+                   f"and its certificate in /{SSH_DIR}; the old host keys are deleted.")
+    if "upload" in checked:
+        owner = system.owner(UPLOAD_USER)
+        path = system.path(UPLOAD_KEY)
+        if not os.path.isdir(os.path.dirname(path)):
+            os.makedirs(os.path.dirname(path), mode=0o700)
+            os.chown(os.path.dirname(path), *owner)
+        for suffix, mode in (("", 0o600), (".pub", 0o644)):
+            with open(os.path.join(pending, "upload" + suffix), "rb") as f:
+                write_file(path + suffix, f.read(), mode, owner)
+        write_file(path + "-cert.pub", checked["upload"], 0o644, owner)
+        system.say(f"Installed the new upload key and its certificate in /{os.path.dirname(UPLOAD_KEY)}.")
+
+    # The settings, the store, apt and the owner's key handles.
+    for package in write_manager_keys(system, keys):
+        system.say(f"Wrote {len(keys)} manager keys into the key {package} of /{CONFIG_FILE}.")
+    if system.domain() is None:
+        def set_domain(config):
+            network = config.get("hd-network")
+            if not isinstance(network, dict):
+                network = {}
+            network["domain"] = domain
+            config["hd-network"] = network
+        system.update_config(set_domain)
+        system.say(f"Set the estate domain {domain} in the key hd-network of /{CONFIG_FILE}.")
+    store = system.path(STORE_FILE)
+    make_dir(os.path.dirname(store), 0o755)
+    write_file(store, pushed[ROOT], 0o644)
+    system.command([UPDATE_CA_CERTIFICATES])
+    system.say("Put the estate root in the store of the system.")
+    repo = f"https://{'repo-dev' if dev else 'repo'}.{domain}/"
+    with open(keyring, "rb") as f:
+        keyring_path = system.path(KEYRING)
+        make_dir(os.path.dirname(keyring_path), 0o755)
+        write_file(keyring_path, f.read(), 0o644)
+    write_file(system.path(SOURCES), render_sources(folder, repo, suite_name), 0o644)
+    system.say(f"Linked apt to {suite_name} of {repo}.")
+    copied = install_key_handles(system, folder)
+    if copied:
+        system.say(f"Copied the key handles {', '.join(copied)} into ~/.ssh of {system.user}.")
+
+    timers = [timer for timer in TIMERS if system.unit_exists(timer)]
+    if timers:
+        system.command([SYSTEMCTL, "enable", "--now"] + timers)
+        system.say(f"Enabled {' and '.join(timers)}.")
+    else:
+        system.say(f"This hd-base has no {' or '.join(TIMERS)}: they come with the upgrade to 2.x.")
+    if os.path.exists(system.path(HD_ISSUE.lstrip("/"))):
+        system.command([HD_ISSUE])
+    shutil.rmtree(pending)
+    system.say(f"{full_name} is enrolled.")
+
+
+def push_keys(system, folder):
+    keys = read_manager_keys(os.path.join(folder, MANAGER_KEYS))
+    packages = write_manager_keys(system, keys)
+    if not packages:
+        system.say(f"None of {', '.join(MANAGER_KEY_PACKAGES)} is installed: no manager keys written.")
+    for package in packages:
+        system.say(f"Wrote {len(keys)} manager keys into the key {package} of /{CONFIG_FILE}.")
+    return packages
+
+
+def main(arguments=None, system=None):
+    parser = argparse.ArgumentParser(description="The system's half of an enrolment in the estate, "
+                                     "run with sudo by hd-manager enrol and push-keys.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    prepare_parser = commands.add_parser("prepare", help="check the system, make its new keys and write the request")
+    prepare_parser.add_argument("folder")
+    prepare_parser.add_argument("--name", required=True, help="the host name the system must have")
+    prepare_parser.add_argument("--domain", required=True, help="the estate domain")
+    prepare_parser.add_argument("--replace", action="store_true", help="new keys for every identity")
+    install_parser = commands.add_parser("install", help="check the certificates and install the enrolment")
+    install_parser.add_argument("folder")
+    install_parser.add_argument("--dev", action="store_true", help="link apt to the dev repository")
+    push_parser = commands.add_parser("push-keys", help="write manager_keys into the settings")
+    push_parser.add_argument("folder")
+    args = parser.parse_args(arguments)
+
+    system = system or System()
+    if system.root == "/" and os.geteuid() != 0:
+        print("hd-enrol-system: run it as root, with sudo", file=sys.stderr)
+        return 1
+    folder = os.path.abspath(args.folder)
+    try:
+        if args.command == "prepare":
+            prepare(system, folder, args.name, args.domain, args.replace)
+        elif args.command == "install":
+            install(system, folder, args.dev)
+        else:
+            push_keys(system, folder)
+    except EnrolError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

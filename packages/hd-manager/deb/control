@@ -3,11 +3,11 @@ Version: @VERSION@
 Architecture: all
 Maintainer: Erik Van Hamme <erik.vanhamme@gmail.com>
 Installed-Size: @INSTALLED_SIZE@
-Depends: python3, openssh-client, hd-base (>= 1.139)
+Depends: python3, openssh-client, hd-base (>= 2.4)
 Suggests: hd-dashboard
 Section: admin
 Priority: optional
-Description: HyprDebian manager of the jobs of the estate
+Description: HyprDebian manager of the jobs and the enrolments of the estate
  Makes the jobs of the estate, signs them with the manager key, a
  passphrase-protected Ed25519 key in ~/.ssh, and sends them to the hyprdebian
  dashboard of hd-dashboard, which hands them out to the agents of hd-agent.
@@ -16,5 +16,9 @@ Description: HyprDebian manager of the jobs of the estate
  hd-manager key makes the key and prints its public key, hd-manager schedule
  upgrade schedules an upgrade, and hd-manager schedule reboot a reboot, of
  some systems or of all that run hd-agent,
- and hd-manager jobs lists the jobs and their states. It runs as the user,
+ and hd-manager jobs lists the jobs and their states. hd-manager enrol
+ enrols a system in the estate after a check of its host key on the console,
+ enrol-key enrols a FIDO2 key of the owner, and push-keys writes manager_keys
+ into the systems; the requests to the issuer of the Estate CA are signed
+ with the manager key. It runs as the user,
  with the settings in the key hd-manager of ~/.config/hyprdebian/config.json.

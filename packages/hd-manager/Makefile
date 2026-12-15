@@ -1,11 +1,12 @@
 # Builds the package hd-manager, which makes the jobs of the estate, signs them
 # with the manager key and sends them to the hyprdebian dashboard of
-# hd-dashboard.
+# hd-dashboard, and enrols the systems of the estate at the issuer of hd-ca.
 #
 #   make deb    build build/hd-manager_$(DEB_VERSION)_all.deb, with the
 #               version from version.json. It installs:
-#                 /usr/bin/hd-manager         makes the manager key, and
-#                                             schedules and lists the jobs
+#                 /usr/bin/hd-manager         makes the manager key,
+#                                             schedules and lists the jobs,
+#                                             and enrols the systems
 #                 /usr/share/hd-manager/defaults.json
 #                                             defaults.json, the default
 #                                             settings
@@ -18,9 +19,11 @@
 #   make deb-path
 #               print the path of the package that make deb builds,
 #               relative to this directory, for the Makefile in the root
-#   make test   run the unittest tests in tests/test_manager.py, which need
-#               Python and ssh-keygen only; they run ../hd-dashboard/hd-dashboard
-#               as a local test dashboard
+#   make test   run the unittest tests in tests/, which need Python,
+#               ssh-keygen and openssl; test_manager.py runs
+#               ../hd-dashboard/hd-dashboard as a local test dashboard, and
+#               test_enrol.py the issuer of ../hd-ca/lib on a free port of
+#               localhost and ../hd-base/hd-enrol-system on a fake root
 #   make clean  remove build/
 
 BUILD := build

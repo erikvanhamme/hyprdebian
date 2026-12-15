@@ -5,7 +5,7 @@ It has the questions, disk, partition, filesystem, base, packages, user and clea
 
 It depends on `python3` and `python3-jinja2`, to render the files it writes in the new system.
 
-It installs the hd-* packages and the HyprDebian kernel from the local repository of the HyprDebian live cd, in `/srv/hyprdebian/repo`, and the Debian packages from the Debian mirrors `https://deb.debian.org/debian/` and `https://security.debian.org/debian-security/`, over https checked against the public CAs of `ca-certificates`, so it needs internet access but no HyprDebian repository. The installed system keeps only the Debian repositories; to get updates of the hd-* packages, link it to a HyprDebian repository after the first boot with `sudo hd-link-repo <url> --suite <suite>`, see [hd-base](hd-base.md).
+It installs the hd-* packages and the HyprDebian kernel from the local repository of the HyprDebian live cd, in `/srv/hyprdebian/repo`, and the Debian packages from the Debian mirrors `https://deb.debian.org/debian/` and `https://security.debian.org/debian-security/`, over https checked against the public CAs of `ca-certificates`, so it needs internet access but no HyprDebian repository. The installed system keeps only the Debian repositories; to get updates of the hd-* packages, enrol it in the estate from a manager after the first boot with `hd-manager enrol <host>`, which compares the host key with the banner on its console and links it to the repository of the estate, see [hd-manager](hd-manager.md#enrolment). The installer gives no key or anchor of the estate to the new system (RULE-7).
 
 The package comes with a man page: `man hd-installer`.
 
@@ -263,7 +263,7 @@ The cleanup phase hands the installed system over:
 | `c_apt_clean` | Empties the cache of apt with `apt clean`: the packages that apt and `debootstrap` downloaded, and the caches of the package lists, which apt makes again when it needs them. |
 | `c_snapshots` | Takes the snapshot `rpool/hyprdebian@install`, the system as it was installed. |
 | `c_unmount` | Unmounts everything below `/mnt`, deepest first, and exports the pool, so the new system imports it when it boots. |
-| `c_repo_note` | Shows how to link the new system to a HyprDebian repository with `hd-link-repo`. |
+| `c_repo_note` | Shows how to enrol the new system from a manager with `hd-manager enrol <host>`, instead of linking it with `hd-link-repo`. |
 
 When the installation is done, reboot into the new system. With encryption, the initramfs asks the password before it imports the pool.
 

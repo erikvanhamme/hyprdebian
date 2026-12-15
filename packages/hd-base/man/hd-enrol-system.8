@@ -1,0 +1,187 @@
+.TH HD-ENROL-SYSTEM 8 "December 2026" "hd-base" "HyprDebian"
+.SH NAME
+hd-enrol-system \- the system's half of an enrolment in the estate
+.SH SYNOPSIS
+.B hd-enrol-system prepare
+.I folder
+.B \-\-name
+.I host
+.B \-\-domain
+.I domain
+.RB [ \-\-replace ]
+.br
+.B hd-enrol-system install
+.I folder
+.RB [ \-\-dev ]
+.br
+.B hd-enrol-system push-keys
+.I folder
+.SH DESCRIPTION
+.B hd-enrol-system
+is not run by hand.
+.B hd-manager enrol
+and
+.B hd-manager push-keys
+copy the one of the hd-base of the manager, in
+.IR /usr/lib/hd-base/hd-enrol-system ,
+with
+.B scp
+into a temporary folder in the home of the user they log in as, together
+with what they push, and run that copy with
+.BR sudo ,
+see
+.BR hd-manager (1).
+So a system of 1.x runs the same script as one of 2.x.
+It needs only
+.B python3
+with jinja2,
+.B openssl
+and
+.BR ssh-keygen .
+.SH COMMANDS
+.TP
+.B prepare
+Checks the system and makes its new keys; it changes nothing else.
+It refuses when the host name of the system is not
+.IR host ,
+or when the estate domain in the key
+.B hd-network
+of
+.I /etc/hyprdebian/config.json
+is set to another domain than
+.IR domain .
+It finds the roles of the system from its packages:
+.B hd-repo
+gives
+.B repo
+(\fBrepo-dev\fR on the host of that name),
+.B hd-dashboard
+gives
+.BR dash ,
+.B hd-ca
+gives
+.B ca
+and
+.B hd-buildserver
+gives
+.BR buildserver .
+On a system without a valid machine certificate of the estate root, or with
+.BR \-\-replace ,
+it makes every key: an EC P-256 machine key, a new Ed25519 host key, a server
+key with the role
+.BR ca ,
+.BR dash ,
+.B repo
+or
+.BR repo-dev ,
+and with the role
+.B buildserver
+a new upload key of the user
+.BR hd-buildserver .
+On an enrolled system it makes only the keys of the identities of a role
+added later.
+The keys wait in
+.IR /etc/hyprdebian/ca/pending ,
+root 0700, until
+.B install
+takes them, and a new
+.B prepare
+makes them again.
+It writes the request into
+.IR folder/request.json :
+the full name, the roles, a certificate signing request for each X.509 key,
+the public key of each ssh key, the version of HyprDebian and whether
+hd-desktop is installed.
+.TP
+.B install
+Checks the answer of the issuer in
+.I folder/certificates.json
+before it changes anything: each certificate for its pending key and the full
+name, an X.509 certificate verified by the pushed estate root, an ssh
+certificate of the right kind signed by a CA key of the pushed
+.I host-ca.pub
+or
+.IR user-ca.pub .
+Then it installs, root-owned:
+the anchors and the lists in
+.I /etc/hyprdebian/ca
+.RI ( estate-root.pem ,
+.IR host-ca.pub ,
+.IR user-ca.pub ,
+.IR crl.pem ,
+.IR host.krl ,
+.IR user.krl );
+the machine key and certificate in
+.IR /etc/hyprdebian/ca/machine ,
+0600;
+the server key and certificate in
+.I /var/lib/hd-ca/server
+on
+.BR ca ,
+otherwise in
+.IR /etc/hyprdebian/ca/server ,
+0600;
+the new host key and its certificate in
+.IR /etc/ssh ,
+with every other host key deleted, and reloads
+.BR ssh.service ;
+the upload key and its certificate in
+.IR /var/lib/hd-buildserver/.ssh ,
+of the user
+.BR hd-buildserver .
+It writes the pushed
+.B manager_keys
+into the settings of
+.BR hd-agent ,
+.B hd-dashboard
+and
+.BR hd-ca ,
+those that are installed, and restarts the services of the last two; sets the
+estate domain when it is not set; puts the estate root in the store of the
+system with
+.BR update-ca-certificates ;
+installs the pushed repository keyring and writes
+.I /etc/apt/sources.list.d/hyprdebian.sources
+for
+.BI https://repo. domain /\fR,
+or
+.BI https://repo-dev. domain /
+with
+.BR \-\-dev ,
+with the suite the system has; copies the owner's FIDO2 key handles of
+.I folder/keys
+into
+.I ~/.ssh
+of the user who ran
+.BR sudo ,
+leaving a file there with another content alone; enables
+.B hd-cert-renew.timer
+and
+.B hd-revocation-fetch.timer
+where hd-base has them (2.3 and later; on 1.x they come with the upgrade);
+writes the login banner again with
+.BR hd-issue .
+.TP
+.B push-keys
+Writes the
+.B manager_keys
+of
+.I folder/manager_keys
+into the settings as
+.B install
+does.
+.SH FILES
+.TP
+.I /etc/hyprdebian/ca/pending
+The new keys between
+.B prepare
+and
+.BR install .
+.SH EXIT STATUS
+0 on success, 1 on a refusal or an error.
+.SH SEE ALSO
+.BR hd-manager (1),
+.BR hd-cert-renew (8),
+.BR hd-revocation-fetch (8),
+.BR hd-issue (8),
+.BR hd-base (7)
