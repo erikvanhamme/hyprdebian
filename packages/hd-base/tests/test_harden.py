@@ -481,6 +481,80 @@ class TestOpenServices(unittest.TestCase):
         self.assertEqual(harden.open_services(added, self.FOUND), [])
 
 
+class TestClosedServices(unittest.TestCase):
+    def test_port_80_on_a_repository(self):
+        self.assertEqual(harden.closed_services([harden.SSH], True),
+                         [('http', 80, ('80', '80/tcp', 'http'))])
+
+    def test_nothing_without_a_repository(self):
+        self.assertEqual(harden.closed_services([harden.SSH], False), [])
+
+    def test_not_when_the_dashboard_serves_on_80(self):
+        found = [harden.SSH, ('dashboard', 80, ('80', '80/tcp', 'http'))]
+        self.assertEqual(harden.closed_services(found, True), [])
+
+
+class FakeUfw:
+    """ufw with its added rules as `ufw show added` prints them."""
+
+    def __init__(self, rules):
+        self.rules = list(rules)
+
+    def __call__(self, command, capture_output=False, text=False, check=False):
+        args = command[1:]
+        if args == ['show', 'added']:
+            output = 'Added user rules (see \'ufw status\' for running firewall):\n'
+            return subprocess.CompletedProcess(command, 0, output + ''.join(f'ufw {rule}\n' for rule in self.rules), '')
+        if args[0] == 'delete':
+            self.rules.remove(' '.join(args[1:]))
+        else:
+            rule = ' '.join(args)
+            if rule not in self.rules:
+                self.rules.append(rule)
+        return subprocess.CompletedProcess(command, 0, '', '')
+
+
+class TestUfwOnARepository(unittest.TestCase):
+    """--ufw on a repository host of 1.x, which let 80 in from anywhere (TLS-1)."""
+
+    def run_ufw(self, rules, repository=True):
+        fake = FakeUfw(rules)
+        exists = lambda path: repository and path == harden.REPOSITORY_COMMAND
+        with mock.patch.object(harden, 'read_json', return_value=None), \
+                mock.patch.object(harden.os.path, 'exists', side_effect=exists), \
+                mock.patch.object(harden.subprocess, 'run', side_effect=fake), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            harden.harden_ufw(['10.29.0.0/24'])
+        return fake.rules, out.getvalue()
+
+    def test_port_80_from_anywhere_goes(self):
+        rules, out = self.run_ufw(['allow 80/tcp', 'allow http', 'allow SSH'])
+        self.assertEqual(rules, ['allow from 10.29.0.0/24 to any port 22 proto tcp',
+                                 'allow from 10.29.0.0/24 to any port 443 proto tcp'])
+        self.assertIn('http (port 80) no longer comes in from anywhere', out)
+
+    def test_nothing_to_close(self):
+        rules, out = self.run_ufw(['allow SSH'])
+        self.assertNotIn('port 80', out)
+        self.assertNotIn('port 80', ' '.join(rules))
+
+    def test_port_80_stays_without_a_repository(self):
+        rules, _ = self.run_ufw(['allow 80/tcp'], repository=False)
+        self.assertIn('allow 80/tcp', rules)
+
+    def test_state_is_off_while_80_is_open(self):
+        fake = FakeUfw(['allow from 10.29.0.0/24 to any port 22 proto tcp',
+                        'allow from 10.29.0.0/24 to any port 443 proto tcp', 'allow 80/tcp'])
+        with mock.patch.object(harden, 'read_json', return_value=None), \
+                mock.patch.object(harden.os.path, 'exists',
+                                  side_effect=lambda path: path == harden.REPOSITORY_COMMAND), \
+                mock.patch.object(harden.os, 'geteuid', return_value=0), \
+                mock.patch.object(harden.subprocess, 'run', side_effect=fake):
+            self.assertEqual(harden.ufw_state(), ('off', 'http from anywhere'))
+            fake.rules.remove('allow 80/tcp')
+            self.assertEqual(harden.ufw_state(), ('on', 'ssh, repository'))
+
+
 class TestNetwork(unittest.TestCase):
     def test_network(self):
         self.assertEqual(harden.network('192.168.1.0/24'), '192.168.1.0/24')

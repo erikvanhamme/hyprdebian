@@ -38,7 +38,7 @@ that lets ssh in from each IPv4 network of the interfaces that systemd-networkd 
 from the networks given with --network, and then deletes the rules that let ssh in from
 anywhere; the same for the port of hd-dashboard, when that is installed, for that of the
 issuer of hd-ca, 443, when that is, and for 443 of the repository of hd-repo, when that is; port
-80 is never opened. --recpwd asks for a
+80 is never opened, and on a repository host the rules that let it in from anywhere are deleted. --recpwd asks for a
 password of at least 16 characters twice, writes its yescrypt hash, with cost 11 in place of
 the 5 of libxcrypt, to /etc/hyprdebian/hd-base/recovery-password with mode
 0600 and rebuilds the initrds of all kernels, into which the initramfs-tools hook of hd-base copies
@@ -103,6 +103,9 @@ ISSUER_DEFAULTS = "/usr/share/hd-ca/defaults.json"
 # hd-repo, whose nginx serves the repository on 443 alone (TLS-1, TLS-2); it has no settings.
 REPOSITORY_COMMAND = "/usr/bin/hd-repo-update"
 REPOSITORY_PORT = 443
+# The port that --ufw closes on a repository host, which served on it before 2.0: a rule that lets it
+# in from anywhere goes, and no rule for the local networks takes its place (TLS-1).
+REPOSITORY_CLOSED = ("http", 80)
 # An added rule that lets a service in from anywhere, as `ufw show added` prints it, such as
 # "ufw allow SSH": allow or limit, maybe with in, and nothing but the name.
 OPEN_RULE = re.compile(r"ufw ((?:allow|limit)(?: in)? (\S+))")
@@ -512,6 +515,20 @@ def installed_services():
                     read_json(ISSUER_DEFAULTS), os.path.exists(REPOSITORY_COMMAND))
 
 
+def closed_services(found, repository):
+    """The ports whose rules from anywhere --ufw deletes without letting them in from the local
+    networks: 80 on a repository host, unless a service of found uses it."""
+    name, port = REPOSITORY_CLOSED
+    if not repository or port in [service[1] for service in found]:
+        return []
+    return [(name, port, service_names(port))]
+
+
+def installed_closed_services(found):
+    """The ports of this system that --ufw closes."""
+    return closed_services(found, os.path.exists(REPOSITORY_COMMAND))
+
+
 def open_rules(added, names):
     """The rules of `ufw show added` that let one of the names in from anywhere, as the
     arguments that follow `ufw delete`, such as ["allow", "SSH"]."""
@@ -545,12 +562,19 @@ def harden_ufw(networks):
             fail("No interface of systemd-networkd has an IPv4 network; give it with --network.")
     # The rules for the local networks come first, so a connection from there is never
     # refused. Connections that are open stay open: ufw lets established connections through.
-    for name, port, names in installed_services():
+    found = installed_services()
+    for name, port, names in found:
         for network in networks:
             ufw("allow", "from", network, "to", "any", "port", str(port), "proto", "tcp")
         for rule in open_rules(ufw("show", "added"), names):
             ufw("delete", *rule)
         print(f"ufw: {name} (port {port}) comes in from {', '.join(networks)} alone.")
+    for name, port, names in installed_closed_services(found):
+        rules = open_rules(ufw("show", "added"), names)
+        for rule in rules:
+            ufw("delete", *rule)
+        if rules:
+            print(f"ufw: {name} (port {port}) no longer comes in from anywhere: nothing serves on it.")
 
 
 def yescrypt(password, cost=RECOVERY_COST):
@@ -646,8 +670,9 @@ def open_services(added, found):
 
 
 def ufw_state():
-    """The state of --ufw: on when no rule lets ssh, the dashboard or the issuer in from anywhere, off with
-    the services that one does. Only root can read it."""
+    """The state of --ufw: on when no rule lets ssh, the dashboard, the issuer or the repository in
+    from anywhere, nor port 80 on a repository host, off with the services that one does. Only root
+    can read it."""
     if os.geteuid() != 0:
         return "unknown", "only root can read the rules"
     result = subprocess.run(["ufw", "show", "added"], capture_output=True, text=True,
@@ -655,7 +680,7 @@ def ufw_state():
     if result.returncode != 0:
         return "unknown", "ufw show added failed"
     found = installed_services()
-    opened = open_services(result.stdout, found)
+    opened = open_services(result.stdout, found + installed_closed_services(found))
     if opened:
         return "off", f"{', '.join(opened)} from anywhere"
     return "on", ", ".join(name for name, _, _ in found)

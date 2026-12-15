@@ -311,7 +311,8 @@ runs it through
 .B hd-repo-site.service
 as soon as the certificate appears.
 .BR "hd-harden \-\-ufw" (8)
-opens port 443 from the local networks.
+opens port 443 from the local networks and deletes the rules that let port
+80 in from anywhere.
 .SH THE LIVE ISO
 .B update-repo.py \-\-iso
 uploads the live ISO to
