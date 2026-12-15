@@ -1,0 +1,17 @@
+Package: hd-ca
+Version: @VERSION@
+Architecture: all
+Maintainer: Erik Van Hamme <erik.vanhamme@gmail.com>
+Installed-Size: @INSTALLED_SIZE@
+Depends: python3, openssl (>= 3.4), openssh-client, hd-base (>= 2.1)
+Section: admin
+Priority: optional
+Description: HyprDebian issuer of the Estate CA
+ The library of the issuer of the Estate CA, for the system ca of the
+ estate: it issues machine and server certificates from the X.509
+ intermediate, and ssh host, login and upload certificates with the online
+ ssh CA keys; it revokes them in one combined CRL file and a host and a user
+ KRL, and keeps an append-only issuance log whose entries are chained by
+ hash. Its state is in /var/lib/hd-ca, which only root can read.
+ .
+ This version has no network service and no command yet.

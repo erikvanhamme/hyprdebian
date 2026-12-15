@@ -40,7 +40,7 @@ Each package Makefile that compiles builds the image of its suite first, so `mak
 
 | Package | Built in | What happens in the container |
 | --- | --- | --- |
-| `hd-agent`, `hd-buildserver`, `hd-cups`, `hd-dashboard`, `hd-docker`, `hd-installer`, `hd-laptop`, `hd-manager`, `hd-qemu-kvm`, `hd-repo` | No container | They only stage scripts, configs and man pages. |
+| `hd-agent`, `hd-buildserver`, `hd-ca`, `hd-cups`, `hd-dashboard`, `hd-docker`, `hd-installer`, `hd-laptop`, `hd-manager`, `hd-qemu-kvm`, `hd-repo` | No container | They only stage scripts, configs and man pages. |
 | `orcaslicer` | No container | Unpacks the AppImage by running it with `--appimage-extract`, which needs no FUSE, on an amd64 computer. |
 | `hd-base` | `hd-build:trixie` and `hd-build:unstable` | Compiles `hd-mdview` against md4c with the hardening flags of Debian, once per suite, and strips it; the rest are scripts, configs and man pages. |
 | `hd-backup` | `hd-build:trixie` | Compiles `blockwrite` from `blockwrite.c` with the hardening flags of Debian and strips it; its `libc6` in the Depends comes from `dpkg-shlibdeps`. |
@@ -54,13 +54,14 @@ Each package Makefile that compiles builds the image of its suite first, so `mak
 The packages compiled in a build image get their Depends from `dpkg-shlibdeps` in the container, from the libraries of the suite they are for.
 
 ## The tests and the tryouts: make test
-`make test` runs the unittest tests of `hd-dashboard`, `hd-agent`, `hd-manager`, `hd-backup` and `hd-base`, and the C++ tests of `hd-base`, `hd-screensavers` and `hd-bootloader`. The tryouts are `make all` in `menu/` and `message/` of `hd-desktop` and in `pipes/` and `logo/` of `hd-screensavers`: they build hd-menu, hd-message, hd-pipes or hd-logo without a package, to try it.
+`make test` runs the unittest tests of `hd-dashboard`, `hd-agent`, `hd-manager`, `hd-ca`, `hd-backup` and `hd-base`, and the C++ tests of `hd-base`, `hd-screensavers` and `hd-bootloader`. The tryouts are `make all` in `menu/` and `message/` of `hd-desktop` and in `pipes/` and `logo/` of `hd-screensavers`: they build hd-menu, hd-message, hd-pipes or hd-logo without a package, to try it.
 
 The test binaries and the tryouts are compiled in the build image of the suite of their package, as `make deb` does, and run on the computer itself. That computer needs their runtime libraries:
 
 | Run | Needs on the computer |
 | --- | --- |
 | `make test` of `hd-base`, `hd-dashboard`, `hd-agent`, `hd-manager` | `python3`, only the standard library. The tests of `hd-agent` also load `packages/hd-dashboard/hd-dashboard`. The tests of the recovery password of `hd-base` need `busybox` and `libcrypt1`, and are skipped without `busybox`. |
+| `make test` of `hd-ca` | `python3`, `ssh-keygen` (openssh-client), `openssl` 3.4 or later and `curl`. The tests take `hyprdebian.issuance` from `packages/hd-base/lib`. |
 | `make test` of `hd-base`, its C++ tests | Unstable, for the libstdc++ of unstable (`libstdc++6`), and `libmd4c0`, which `hd-base` brings along on a HyprDebian system. |
 | `make test` of `hd-backup` | `python3`, and `blockwrite`, compiled on trixie, runs with the libc6 of trixie or unstable. Some tests are skipped without `tar`, without `age`, without `unshare` (util-linux) and working unprivileged user namespaces, or when they run as root. |
 | `make test` of `hd-bootloader` | `python3`, only the standard library, and `test_table` and `test_inflate`, compiled on trixie, run with the libc6 of trixie or unstable. |

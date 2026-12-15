@@ -100,8 +100,11 @@
 #                                             package hyprdebian that other
 #                                             hd-* packages import: job.py,
 #                                             the format of the jobs and
-#                                             their signatures, and
-#                                             work.py, the work lock
+#                                             their signatures, work.py,
+#                                             the work lock, and
+#                                             issuance.py, the format of
+#                                             the issuance log of hd-ca
+#                                             and the check of its chain
 #                 /etc/...                    the files in etc/, at the
 #                                             same path, 0755 when they are
 #                                             executable, 0440 for the

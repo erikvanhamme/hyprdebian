@@ -1,0 +1,139 @@
+.TH HD-CA 7 "December 2026" "hd-ca" "HyprDebian"
+.SH NAME
+hd-ca \- the issuer of the Estate CA: its files and formats
+.SH DESCRIPTION
+.B hd-ca
+is the issuer of the Estate CA, on the system
+.B ca
+of the estate.
+It issues the certificates of the estate from the X.509 intermediate and the
+online ssh CA keys, revokes them, writes the combined CRL file and the host
+and user KRL, and keeps the issuance log.
+This version holds the library only,
+.IR /usr/lib/hd-ca/hd_ca.py ,
+without a network service or a command.
+.PP
+X.509 is done with
+.BR openssl (1);
+the ssh certificates and the KRLs with
+.BR ssh-keygen (1).
+.SH CERTIFICATES
+Every certificate lasts 12 weeks and starts 5 minutes before it is signed.
+.TP
+.B machine
+From the newest valid intermediate: subject and SAN the full host name,
+.BR clientAuth .
+The key, EC P-256 or P-384 or Ed25519, comes from a certificate signing
+request; the rest of the request is ignored.
+.TP
+.B server
+The same, for the full name of a service, with
+.BR serverAuth .
+.TP
+.B host
+From the host CA, for an Ed25519 host key: principals the short and the full
+name, Key ID the full name.
+.TP
+.B login
+From the user CA: Key ID
+.IB user @ key-name\fR,
+the login name as only principal, never
+.B root
+or
+.BR repo ;
+the standard permits without
+.BR permit-agent-forwarding ,
+never
+.BR no-touch-required .
+.TP
+.B upload
+From the user CA: principal
+.B hd-repo-upload
+only, no permits.
+.PP
+What authorises a request goes into the log:
+.BR console ,
+.BI machine: serial
+(an unexpired, unrevoked machine certificate the issuer issued) or
+.BI manager: fingerprint\fR.
+A revocation is never authorised by a machine certificate.
+.SH RULES
+The issuer never certifies a public key that it certified before for another
+identity (type and name; the login and upload certificate of one key are one
+identity), never certifies an ssh key in a KRL or the key of a revoked X.509
+certificate, and refuses a request authorised by a machine certificate in the
+CRL.
+.SH LISTS
+Lists never expire and nothing is ever taken off them.
+Every revocation writes them again, through a rename, with a higher CRL Number
+and
+.BR krl_version .
+.TP
+.I crl.pem
+The CRL of the root, from the vault, followed by one CRL per intermediate,
+signed by it, with
+.B nextUpdate
+9999-12-31 and the CRL Number of the issuer.
+.TP
+.IR host.krl ", " user.krl
+The revoked ssh public keys, by
+.BR "ssh-keygen \-k" :
+every certificate of a revoked key is revoked, one of the standby CA too.
+.SH ISSUANCE LOG
+One line per issue and per revocation, the canonical JSON of the entry, with
+.BR number ,
+.BR time ,
+.B event
+.RB ( issue
+or
+.BR revoke ),
+.BR prev ,
+the SHA-256 of the line before, and
+.BR type ,
+.BR name ,
+.BR serial ,
+.B fingerprint
+(the X.509 serial, or the SHA-256 of the ssh certificate blob),
+.B key
+(the fingerprint of the public key),
+.BR issuer ,
+.BR not_before ,
+.BR not_after ,
+.B authorised_by
+and, for ssh,
+.B principals
+and
+.BR public_key .
+The module
+.B hyprdebian.issuance
+of hd-base checks the chain.
+.SH FILES
+.TP
+.I /var/lib/hd-ca
+The state folder, root only (0700).
+.TP
+.IR /var/lib/hd-ca/root.pem ", " root-crl.pem
+The X.509 root and its CRL.
+.TP
+.IR /var/lib/hd-ca/intermediates/ serial .pem ", " serial .key
+The intermediates and their keys (0600).
+.TP
+.IR /var/lib/hd-ca/host-ca ", " user-ca
+The online ssh CA keys (0600), with their
+.I .pub
+files.
+.TP
+.I /var/lib/hd-ca/log
+The issuance log.
+.TP
+.IR /var/lib/hd-ca/crl.pem ", " host.krl ", " user.krl
+The published lists.
+.TP
+.I /var/lib/hd-ca/counters
+The CRL Number and the
+.B krl_version
+last written.
+.SH SEE ALSO
+.BR ssh-keygen (1),
+.BR openssl-crl (1ssl),
+.BR hd-base (7)

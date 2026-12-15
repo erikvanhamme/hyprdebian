@@ -50,6 +50,7 @@ packages/hd-base/templates/hd-harden-modprobe.conf.j2
 packages/hd-base/lib/hyprdebian/__init__.py
 packages/hd-base/lib/hyprdebian/job.py
 packages/hd-base/lib/hyprdebian/work.py
+packages/hd-base/lib/hyprdebian/issuance.py
 packages/hd-base/etc/skel/.bash_aliases
 packages/hd-base/etc/skel/.config/nano/nanorc
 packages/hd-base/etc/profile.d/local-bin-path.sh
@@ -95,6 +96,7 @@ packages/hd-base/tests/test_up.py
 packages/hd-base/tests/test_rollback.py
 packages/hd-base/tests/test_job.py
 packages/hd-base/tests/test_work.py
+packages/hd-base/tests/test_issuance.py
 packages/hd-base/tests/test_zfs_passphrase.py
 ```
 
@@ -468,3 +470,13 @@ The module `hyprdebian.work` holds the work lock, `/run/hd-work.lock`, which kee
 Only a reboot job waits for the work lock; a reboot by hand ignores it. The kernel frees the lock when the process that holds it ends, however it ends, and the commands that the process runs do not inherit it. It is an open file description lock on a file that only root can write: every user can hold it shared, as `hd-backup` does not run as root, but only root can take it exclusively.
 
 `/usr/lib/tmpfiles.d/hd-base.conf` makes the file at boot, and the postinst on an installation or upgrade. The tests in `packages/hd-base/tests/test_work.py` use a lock file in a temporary directory.
+
+## Issuance log
+The module `hyprdebian.issuance`, since 2.1, holds the format of the issuance log of the Estate CA and the check of its chain, see [ADR 0011](../adr/0011-issuance-log-is-the-source-of-truth.md). The issuer of [hd-ca](hd-ca.md#issuance-log) writes the log; `hd-dashboard` and `hd-manager` check the copy they fetch with it, so they share the check.
+
+The log is a text file with one entry per line, each the canonical JSON of an object: sorted keys, no spaces, ASCII only. Every entry has `number`, its place in the log from 1, `time`, a Unix timestamp, `event`, such as `issue` or `revoke`, and `prev`, the hash of the entry before it, or 64 zeros for the first; the other fields are those of the issuer. The hash of an entry is the SHA-256 of its line, without the newline, in lower-case hex.
+
+- `verify` checks a log and returns its `Chain`: the entries, their hashes and `last_hash`. It raises `LogError`, naming the first entry that is wrong, when a line is not the canonical JSON of an entry, a number is not one more than the one before, or a `prev` is not the hash of the entry before, so an edited or removed entry is found at the entry after it. An entry edited or removed at the end breaks no chain: given `known`, the number and hash of an entry seen before, `verify` also raises when the log is shorter than that number or has another hash there.
+- `append_entry` makes the next entry after a chain, for the issuer.
+
+The tests in `packages/hd-base/tests/test_issuance.py` make a log and check it whole, edited, with an entry removed, reformatted, and against an entry seen before.
