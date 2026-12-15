@@ -105,6 +105,13 @@ host, whose last step runs
 .B apt\-get update
 against the repository, see
 .BR "THE SIGNING SUBKEYS" .
+.PP
+After the enrolment, open port 443 in the firewall with
+.BR "sudo hd-harden \-\-ufw" (8).
+A repository upgraded from 1.x lets only ports 22 and 80 in through ufw, so
+until then no system reaches the repository on 443, and the enrolment of every
+other system stops at
+.BR "apt\-get update" .
 .SH ADDING PACKAGES
 Copy the packages to the inbox of their suite, then ask for an update with
 .BR hd-repo-update (1)

@@ -57,6 +57,13 @@ packages/hd-repo/tests/test_repo.py
 ## Setting up
 Take the signing subkey from the offline vault first, see [The signing subkeys](#the-signing-subkeys), before the enrolment of the host, whose last step runs `apt-get update` against the repository.
 
+After the enrolment, open port 443 in the firewall:
+```
+sudo hd-harden --ufw
+```
+
+A repository upgraded from 1.x lets only ports 22 and 80 in through ufw, so until then no system reaches the repository on 443, and the enrolment of every other system stops at `apt-get update`. `hd-harden --ufw` also deletes the rule of 1.x for port 80, see [HTTPS](#https).
+
 `repo` logs in with ssh using a key; it has no password. Add the public keys of the people who may upload packages to `/var/lib/hd-repo/.ssh/authorized_keys`, owned by `repo` with mode 0600:
 ```
 sudo install -o repo -g repo -m 0600 id_ed25519.pub \
