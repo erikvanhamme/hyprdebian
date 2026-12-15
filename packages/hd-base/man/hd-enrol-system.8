@@ -120,7 +120,13 @@ on
 .BR ca ,
 otherwise in
 .IR /etc/hyprdebian/ca/server ,
-0600;
+0600, and on
+.B repo
+and
+.B repo-dev
+reloads
+.B nginx.service
+when it runs;
 the new host key and its certificate in
 .IR /etc/ssh ,
 with every other host key deleted, and reloads
@@ -140,7 +146,15 @@ those that are installed, and restarts the services of the last two; sets the
 estate domain when it is not set; puts the estate root in the store of the
 system with
 .BR update-ca-certificates ;
-installs the pushed repository keyring and writes
+installs the pushed repository keyring; writes
+.IR /etc/apt/apt.conf.d/60hyprdebian\-estate ,
+with which apt trusts only the estate root for
+.BI repo. domain
+and
+.BI repo\-dev. domain
+and checks the CRL file, from the pushed
+.IR hyprdebian\-estate.apt.conf.j2 ;
+writes
 .I /etc/apt/sources.list.d/hyprdebian.sources
 for
 .BI https://repo. domain /\fR,

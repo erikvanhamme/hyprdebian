@@ -80,6 +80,21 @@ and
 They are made in a temporary directory and moved into place together, so
 clients never see indices without the signed Release that matches them.
 .IP 5. 4
+When
+.I /srv/hd-repo/iso/SHA256SUMS
+is there, the checksums of the live ISO that
+.B update-repo.py \-\-iso
+writes, it is signed with the same key into a detached signature,
+.IR SHA256SUMS.gpg ,
+mode 0644, made in the temporary directory and moved into place; a download
+checks it with
+.BR sqv (1).
+Without
+.I SHA256SUMS
+an old
+.I SHA256SUMS.gpg
+is removed.
+.IP 6. 4
 The public key is exported to
 .IR /var/lib/hd-repo/hyprdebian\-archive\-keyring.pgp ,
 mode 0644, outside the web root, where systems copy it with scp, see
@@ -128,6 +143,9 @@ The signing key.
 .TP
 .I /var/lib/hd-repo/hyprdebian\-archive\-keyring.pgp
 The public key, exported by every run.
+.TP
+.I /srv/hd-repo/iso/SHA256SUMS.gpg
+The signature of the checksums of the live ISO, made by every run.
 .TP
 .I /var/lib/hd-repo/update.lock
 Keeps two updates from running at the same time.

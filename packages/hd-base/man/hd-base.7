@@ -64,7 +64,8 @@ of hd-desktop in a Hyprland session and with
 .B systemctl
 otherwise,
 .BR hd-link-repo (8),
-which switches the HyprDebian repository and suite of apt and copies the
+which switches the HyprDebian repository and suite of apt, in an estate
+between repo and repo-dev of the domain, and without one copies the
 repository key with scp as the user who ran sudo,
 .BR hd-firmware (8),
 which finds and installs the firmware packages that the hardware needs,
@@ -431,7 +432,10 @@ copies the repository key;
 .BR kitty-terminfo ,
 so that the kitty terminal works over ssh;
 .BR ufw ,
-the firewall.
+the firewall;
+.BR curl ,
+the one download tool of HyprDebian, as for the live ISO from the
+repository.
 .TP
 .B Network
 .B iproute2
@@ -606,6 +610,14 @@ The Secure Boot keys.
 .I /usr/share/hd-base/templates/hyprdebian.sources.j2
 The template of the apt source of
 .BR hd-link-repo .
+.TP
+.I /usr/share/hd-base/templates/hyprdebian\-estate.apt.conf.j2
+The template of
+.IR /etc/apt/apt.conf.d/60hyprdebian\-estate ,
+the apt settings of the repositories of an estate, of
+.B hd-link-repo
+and
+.BR hd-enrol-system .
 .TP
 .I /usr/share/hd-base/templates/hd\-harden\-sshd.conf.j2
 .TQ

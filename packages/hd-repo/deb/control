@@ -9,7 +9,9 @@ Section: admin
 Priority: optional
 Description: HyprDebian package repository
  Hosts the signed hyprdebian package repository for the suites trixie and
- unstable, and serves it over HTTP with nginx from /srv/hd-repo.
+ unstable, and serves it over HTTPS on 443 with nginx from /srv/hd-repo, with
+ the server certificate that enrolment in the estate installs; without it the
+ repository serves nothing. Nothing is served on port 80.
  .
  The user repo uploads packages with scp to /var/lib/hd-repo/inbox/<suite>
  and runs hd-repo-update, which moves them into the pool, makes the indices

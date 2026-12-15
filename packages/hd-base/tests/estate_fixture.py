@@ -213,6 +213,7 @@ class FakeIssuer:
 
 ENROL_SCRIPT = os.path.join(PACKAGES_DIR, 'hd-base', 'hd-enrol-system')
 SOURCES_TEMPLATE = os.path.join(PACKAGES_DIR, 'hd-base', 'templates', 'hyprdebian.sources.j2')
+APT_TEMPLATE = os.path.join(PACKAGES_DIR, 'hd-base', 'templates', 'hyprdebian-estate.apt.conf.j2')
 
 
 def dpkg_status(packages):
@@ -303,5 +304,6 @@ def push_folder(test, directory, manager_keys, keyring=b"keyring\n"):
     with open(os.path.join(directory, "hyprdebian-archive-keyring.pgp"), "wb") as f:
         f.write(keyring)
     shutil.copy(SOURCES_TEMPLATE, os.path.join(directory, "hyprdebian.sources.j2"))
+    shutil.copy(APT_TEMPLATE, os.path.join(directory, "hyprdebian-estate.apt.conf.j2"))
     shutil.copy(ENROL_SCRIPT, os.path.join(directory, "hd-enrol-system"))
     return directory

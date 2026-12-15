@@ -66,13 +66,14 @@ journal says so; the same list is left alone.
 A list that is kept replaces the old one by an atomic rename, with mode 0644;
 .IP 4. 4
 after a new CRL file, reloads
-.BR nginx.service ,
 .B hd-dashboard.service
 and
 .BR hd-ca.service ,
 each where it runs and can reload, so they check client certificates against
 the new CRLs.
-sshd reads the KRLs at every login.
+sshd reads the KRLs at every login, apt the CRL file at every fetch.
+The nginx of the repository is not reloaded: it asks for no client
+certificate, so it reads no CRL file.
 .PP
 When the issuer cannot be reached, or does not answer with a list, it keeps
 the lists it holds, says so, and ends without an error: a missing or stale

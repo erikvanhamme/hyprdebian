@@ -176,6 +176,13 @@ class TestInstall(Enrolment):
         self.assertIn("Suites: unstable\n", sources)
         self.assertIn("Signed-By: /usr/share/keyrings/hyprdebian-archive-keyring.pgp\n", sources)
         self.assertEqual(root.read("usr/share/keyrings/hyprdebian-archive-keyring.pgp"), "keyring\n")
+        # apt trusts only the estate root for both repositories, and checks the CRL file (TLS-4).
+        apt_conf = root.read("etc/apt/apt.conf.d/60hyprdebian-estate")
+        for host in ("repo", "repo-dev"):
+            self.assertIn(f'Acquire::https::{host}.{DOMAIN}::CAInfo "/etc/hyprdebian/ca/estate-root.pem";\n',
+                          apt_conf)
+            self.assertIn(f'Acquire::https::{host}.{DOMAIN}::CRLFile "/etc/hyprdebian/ca/crl.pem";\n', apt_conf)
+        self.assertEqual(stat.S_IMODE(os.stat(root.path("etc/apt/apt.conf.d/60hyprdebian-estate")).st_mode), 0o644)
         self.assertIn(["/usr/bin/systemctl", "enable", "--now", "hd-cert-renew.timer", "hd-revocation-fetch.timer"],
                       root.commands)
         self.assertFalse(root.exists("etc/hyprdebian/ca/pending"))
@@ -186,6 +193,25 @@ class TestInstall(Enrolment):
         sources = root.read("etc/apt/sources.list.d/hyprdebian.sources")
         self.assertIn(f"URIs: https://repo-dev.{DOMAIN}/\n", sources)
         self.assertIn("Suites: trixie\n", sources)
+
+    def test_the_server_certificate_of_the_repository(self):
+        # nginx serves the new certificate at once; the site comes with hd-repo-site.path.
+        root, folder = self.new_root(name="repo", packages=["hd-base", "hd-repo"])
+        self.enrol_root(root, folder)
+        for file_name in ("key.pem", "certificate.pem"):
+            self.assertEqual(stat.S_IMODE(os.stat(root.path(f"etc/hyprdebian/ca/server/{file_name}")).st_mode), 0o600)
+        self.assertIn(["/usr/bin/systemctl", "try-reload-or-restart", "nginx.service"], root.commands)
+
+    def test_without_the_template_of_the_apt_settings(self):
+        # A manager that pushes no apt template changes nothing on the system.
+        root, folder = self.new_root()
+        request = self.prepare(root, folder)
+        os.remove(os.path.join(folder, "hyprdebian-estate.apt.conf.j2"))
+        code, output = self.install(root, folder, self.sign(request))
+        self.assertEqual(code, 1)
+        self.assertIn("hyprdebian-estate.apt.conf.j2", output)
+        self.assertFalse(root.exists("etc/hyprdebian/ca/estate-root.pem"))
+        self.assertFalse(root.exists("etc/apt/apt.conf.d/60hyprdebian-estate"))
 
     def test_without_timers_and_domain(self):
         # hd-base of 1.x has no timers yet, and may have no domain.

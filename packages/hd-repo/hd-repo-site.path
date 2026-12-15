@@ -1,0 +1,11 @@
+[Unit]
+Description=Serve the HyprDebian Package Repository Once It Has a Certificate
+Documentation=man:hd-repo(7)
+
+# Enrolment installs the server certificate of the role; hd-repo-site.service then enables the
+# nginx site. A renewal replaces the certificate by a rename and reloads nginx itself.
+[Path]
+PathExists=/etc/hyprdebian/ca/server/certificate.pem
+
+[Install]
+WantedBy=paths.target

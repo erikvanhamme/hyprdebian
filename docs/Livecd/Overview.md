@@ -33,11 +33,19 @@ livecd/out/hyprdebian-live-amd64.iso
 `make -C livecd clean` removes `livecd/out`.
 
 ### Downloading
-The build server builds the ISO of `main` every night it has moved and puts it on the package repository, see [hd-buildserver](../packages/hd-buildserver.md). Download it from there with its checksum, and check it:
+The build server builds the ISO of `main` every night it has moved and puts it on the package repository, see [hd-buildserver](../packages/hd-buildserver.md). `hd-repo-update` signs its checksums with the repository key, see [hd-repo](../packages/hd-repo.md#the-live-iso). Download the ISO from there over https with `curl`, which hd-base brings along, with its checksums and their signature:
 ```
-wget http://repo/iso/hyprdebian-live-amd64.iso http://repo/iso/SHA256SUMS
+curl --tlsv1.3 --cacert /etc/hyprdebian/ca/estate-root.pem --crlfile /etc/hyprdebian/ca/crl.pem \
+    --fail --remote-name-all https://repo.<domain>/iso/{hyprdebian-live-amd64.iso,SHA256SUMS,SHA256SUMS.gpg}
+```
+
+`--cacert` and `--crlfile` check the server as apt does, against the estate root alone and the CRL file of the Estate CA, on a system in the estate. Check the signature with `sqv` against the keyring of the repository that enrolment pushed, then the ISO against the checksums:
+```
+sqv --keyring /usr/share/keyrings/hyprdebian-archive-keyring.pgp --signature-file SHA256SUMS.gpg SHA256SUMS
 sha256sum -c SHA256SUMS
 ```
+
+`sqv` prints the fingerprint of the repository key and ends with exit code 0; any other answer means the checksums were not signed by the repository, and the ISO is not used. `sqv` is the tool apt checks its sources with, so every HyprDebian and Debian trixie or later system has it.
 
 The files involved are:
 ```
@@ -93,10 +101,7 @@ sudo hd-installer
 
 See `man hd-installer` and [hd-installer](../packages/hd-installer.md).
 
-The installer asks for no HyprDebian repository: it installs the hd-* packages from the local repository of the live cd. The installed system has no HyprDebian repository; to get updates of the hd-* packages, link it to one after the first boot, with sudo, as a user with an ssh login on the repository host, see `man hd-link-repo`:
-```
-sudo hd-link-repo <url> --suite <suite>
-```
+The installer asks for no HyprDebian repository: it installs the hd-* packages from the local repository of the live cd. The installed system has no HyprDebian repository; it gets one, `https://repo.<domain>/`, with the keyring and the anchors of the estate, when it is enrolled from a manager after the first boot with `hd-manager enrol <host>`, see [hd-manager](../packages/hd-manager.md#enrolment).
 
 ### Copy and paste on the console
 gpm runs on the console, so the mouse works there:

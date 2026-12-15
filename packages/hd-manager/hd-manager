@@ -23,8 +23,8 @@ run a job when it is signed by one of their manager_keys.
 Enrolment (ENR-6) is the one way a system gets its anchors and its first certificates. enrol checks
 the Ed25519 host key that ssh-keyscan finds against the fingerprint the owner reads on the console
 of the system, and from then on trusts that key alone, over one ControlMaster. It copies the
-anchors, the lists of the issuer, manager_keys, the repository keyring and the script
-hd-enrol-system of the hd-base of this system into a temporary folder in the home of the user it
+anchors, the lists of the issuer, manager_keys, the repository keyring, the templates of apt and
+the script hd-enrol-system of the hd-base of this system into a temporary folder in the home of the user it
 logs in as, and runs the script with sudo: it checks the host name and makes the new keys on the
 system. The manager shows one summary of the request, and on a yes signs it with the manager key
 and sends it to the issuer at https://ca.<domain>/; the system never talks to the issuer during
@@ -89,6 +89,7 @@ SECURITY_KEY_TYPE = b"sk-"
 # source, and the repository keyring, which the folder of the anchors may hold instead.
 ENROL_SCRIPT = "/usr/lib/hd-base/hd-enrol-system"
 SOURCES_TEMPLATE = "/usr/share/hd-base/templates/hyprdebian.sources.j2"
+APT_TEMPLATE = "/usr/share/hd-base/templates/hyprdebian-estate.apt.conf.j2"
 KEYRING = "/usr/share/keyrings/hyprdebian-archive-keyring.pgp"
 KEYRING_FILE = "hyprdebian-archive-keyring.pgp"
 ANCHOR_FILES = [estate.ROOT, estate.SSH_CA["host"], estate.SSH_CA["user"]]
@@ -610,6 +611,7 @@ def stage_pushed(settings, issuer, directory, manager_keys):
     paths.append(os.path.join(directory, KEYRING_FILE))
     shutil.copyfile(keyring, paths[-1])
     for installed, repository in ((SOURCES_TEMPLATE, "templates/hyprdebian.sources.j2"),
+                                  (APT_TEMPLATE, "templates/hyprdebian-estate.apt.conf.j2"),
                                   (ENROL_SCRIPT, "hd-enrol-system")):
         paths.append(os.path.join(directory, os.path.basename(installed)))
         shutil.copyfile(package_file(installed, repository), paths[-1])

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Enables the nginx site of the repository while the server certificate of the role is there, and
+# disables it while it is not, so that hd-repo serves nothing before enrolment (ENR-3). It also
+# disables the default site of nginx, which listens on port 80 (TLS-1). Then it checks the
+# configuration of nginx and reloads it, or starts it.
+#
+# The package hd-repo installs this as /usr/lib/hd-repo/hd-repo-site. The postinst runs it, and
+# hd-repo-site.path runs it through hd-repo-site.service as soon as enrolment has installed the
+# certificate. Run it as root.
+set -euo pipefail
+
+SERVER_DIR="/etc/hyprdebian/ca/server"
+SITE="hd-repo"
+SITES_ENABLED="/etc/nginx/sites-enabled"
+
+if [[ -f "${SERVER_DIR}/certificate.pem" && -f "${SERVER_DIR}/key.pem" ]]; then
+    if [[ ! -L "${SITES_ENABLED}/${SITE}" ]]; then
+        echo "Enabling the nginx site ${SITE}: the repository is served on 443."
+    fi
+    ln -sfn "../sites-available/${SITE}" "${SITES_ENABLED}/${SITE}"
+else
+    if [[ -e "${SITES_ENABLED}/${SITE}" || -L "${SITES_ENABLED}/${SITE}" ]]; then
+        echo "Disabling the nginx site ${SITE}: there is no server certificate in ${SERVER_DIR}."
+    else
+        echo "The repository is not served: there is no server certificate in ${SERVER_DIR} until the system is enrolled."
+    fi
+    rm -f "${SITES_ENABLED}/${SITE}"
+fi
+
+if [[ -L "${SITES_ENABLED}/default" ]]; then
+    echo "Disabling the default nginx site, which listens on port 80..."
+    rm -f "${SITES_ENABLED}/default"
+fi
+
+nginx -t -q
+if [[ -z "${DPKG_ROOT:-}" && -d /run/systemd/system ]]; then
+    systemctl reload-or-restart nginx.service
+fi

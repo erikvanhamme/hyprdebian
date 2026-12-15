@@ -27,8 +27,10 @@ user.krl), root-owned; the machine key and certificate, the server key and certi
 folder of its role, the new host key and its certificate with every old host key deleted and sshd
 reloaded, the upload key and certificate of hd-buildserver; manager_keys into the settings of
 hd-agent, hd-dashboard and hd-ca, those that are installed; the estate domain when it is not set;
-the estate root in the store of the system; the repository keyring and the apt source
-hyprdebian.sources for https://repo.<domain>/, or https://repo-dev.<domain>/ with --dev; the
+the estate root in the store of the system; the repository keyring, the apt settings APT_CONF,
+with which apt trusts only the estate root for repo.<domain> and repo-dev.<domain> and checks the
+CRL file (TLS-4), and the apt source hyprdebian.sources for https://repo.<domain>/, or
+https://repo-dev.<domain>/ with --dev; the
 owner's FIDO2 key handles in <folder>/keys into the ~/.ssh of the user who ran sudo; and it enables
 hd-cert-renew.timer and hd-revocation-fetch.timer where hd-base has them (2.3 and later).
 
@@ -41,6 +43,7 @@ The pushed folder holds what the manager sends:
     hyprdebian-archive-keyring.pgp                 the keyring of the repositories
     manager_keys                                   one public manager key per line
     hyprdebian.sources.j2                          the template of the apt source
+    hyprdebian-estate.apt.conf.j2                  the template of the apt settings
     keys/                                          the owner's FIDO2 key handles, with hd-desktop
 """
 
@@ -81,6 +84,7 @@ UPLOAD_USER = "hd-buildserver"
 UPLOAD_KEY = "var/lib/hd-buildserver/.ssh/id_ed25519"
 SOURCES = "etc/apt/sources.list.d/hyprdebian.sources"
 DEBIAN_SOURCES = "etc/apt/sources.list.d/debian.sources"
+APT_CONF = "etc/apt/apt.conf.d/60hyprdebian-estate"
 KEYRING = "usr/share/keyrings/hyprdebian-archive-keyring.pgp"
 STORE_FILE = "usr/local/share/ca-certificates/hyprdebian-estate-root.crt"
 DPKG_STATUS = "var/lib/dpkg/status"
@@ -96,6 +100,9 @@ ANCHOR_FILES = [ROOT, SSH_CA["host"], SSH_CA["user"]] + LISTS
 KEYRING_FILE = "hyprdebian-archive-keyring.pgp"
 MANAGER_KEYS = "manager_keys"
 TEMPLATE = "hyprdebian.sources.j2"
+APT_TEMPLATE = "hyprdebian-estate.apt.conf.j2"
+# The repositories of an estate, whose names apt checks against the estate root alone.
+REPO_HOSTS = ["repo", "repo-dev"]
 KEY_HANDLES = "keys"
 REQUEST = "request.json"
 CERTIFICATES = "certificates.json"
@@ -109,6 +116,9 @@ SERVER_ROLES = ["ca", "dash", "repo", "repo-dev"]
 # root 0700. The issuer gives a system one server certificate, for its full name.
 SERVER_DIRS = {"ca": "var/lib/hd-ca/server"}
 SERVER_DIR = "etc/hyprdebian/ca/server"
+# The unit that serves with the server certificate of a role, reloaded after a new one, so it
+# stops serving one that --replace cut off; it starts nothing that does not run.
+SERVER_UNITS = {"repo": "nginx.service", "repo-dev": "nginx.service"}
 # The packages whose settings hold manager_keys, and the units that read them only at their start.
 MANAGER_KEY_PACKAGES = ["hd-agent", "hd-dashboard", "hd-ca"]
 MANAGER_KEY_UNITS = {"hd-dashboard": "hd-dashboard.service", "hd-ca": "hd-ca.service"}
@@ -552,11 +562,22 @@ def suite(system):
     raise EnrolError(f"there is no apt source to take the suite from, /{SOURCES} or /{DEBIAN_SOURCES}")
 
 
-def render_sources(folder, repo, suite_name):
+def templates(folder):
     import jinja2
-    environment = jinja2.Environment(loader=jinja2.FileSystemLoader(folder), undefined=jinja2.StrictUndefined,
-                                     keep_trailing_newline=True, trim_blocks=True, lstrip_blocks=True)
-    return environment.get_template(TEMPLATE).render(repo=repo, suite=suite_name, keyring="/" + KEYRING)
+    return jinja2.Environment(loader=jinja2.FileSystemLoader(folder), undefined=jinja2.StrictUndefined,
+                              keep_trailing_newline=True, trim_blocks=True, lstrip_blocks=True)
+
+
+def render_sources(folder, repo, suite_name):
+    return templates(folder).get_template(TEMPLATE).render(repo=repo, suite=suite_name, keyring="/" + KEYRING)
+
+
+def render_apt_conf(folder, domain):
+    """The apt settings with which apt trusts only the estate root for the repositories of the
+    estate, and checks the CRL file (TLS-4)."""
+    return templates(folder).get_template(APT_TEMPLATE).render(
+        hosts=[f"{host}.{domain}" for host in REPO_HOSTS],
+        root=f"/{ANCHORS_DIR}/{ROOT}", crl=f"/{ANCHORS_DIR}/{LISTS[0]}")
 
 
 def write_manager_keys(system, keys):
@@ -630,8 +651,9 @@ def install(system, folder, dev=False):
     keyring = os.path.join(folder, KEYRING_FILE)
     if not os.path.isfile(keyring):
         raise EnrolError(f"the folder holds no {KEYRING_FILE}")
-    if not os.path.isfile(os.path.join(folder, TEMPLATE)):
-        raise EnrolError(f"the folder holds no {TEMPLATE}")
+    for template in (TEMPLATE, APT_TEMPLATE):
+        if not os.path.isfile(os.path.join(folder, template)):
+            raise EnrolError(f"the folder holds no {template}")
     suite_name = suite(system)
     text = read_text(os.path.join(folder, CERTIFICATES))
     if text is None:
@@ -686,6 +708,9 @@ def install(system, folder, dev=False):
             write_file(os.path.join(directory, KEY), f.read(), 0o600)
         write_file(os.path.join(directory, CERTIFICATE), checked["server"], 0o600)
         system.say(f"Installed the server key and certificate in /{relative}.")
+        units = sorted({SERVER_UNITS[role] for role in roles if role in SERVER_UNITS})
+        if units:
+            system.command([SYSTEMCTL, "try-reload-or-restart"] + units)
     if "host" in checked:
         ssh_dir = system.path(SSH_DIR)
         for file_name in sorted(os.listdir(ssh_dir)):
@@ -732,6 +757,10 @@ def install(system, folder, dev=False):
         keyring_path = system.path(KEYRING)
         make_dir(os.path.dirname(keyring_path), 0o755)
         write_file(keyring_path, f.read(), 0o644)
+    apt_conf = system.path(APT_CONF)
+    make_dir(os.path.dirname(apt_conf), 0o755)
+    write_file(apt_conf, render_apt_conf(folder, domain).encode("utf-8"), 0o644)
+    system.say(f"apt trusts only the estate root for {' and '.join(f'{host}.{domain}' for host in REPO_HOSTS)}.")
     write_file(system.path(SOURCES), render_sources(folder, repo, suite_name), 0o644)
     system.say(f"Linked apt to {suite_name} of {repo}.")
     copied = install_key_handles(system, folder)

@@ -1,0 +1,7 @@
+// The repositories of the estate: apt trusts only the estate root for them and checks their
+// certificates against the CRL file of the Estate CA (TLS-4). A public certificate for one of
+// these names is worthless to apt. Written by hd-enrol-system and hd-link-repo.
+{% for host in hosts %}
+Acquire::https::{{ host }}::CAInfo "{{ root }}";
+Acquire::https::{{ host }}::CRLFile "{{ crl }}";
+{% endfor %}

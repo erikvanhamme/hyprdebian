@@ -17,6 +17,10 @@ set -euo pipefail
 # Each Release file is valid for VALID_DAYS days after it is signed: apt refuses it after that, so
 # nobody can keep serving an old index. hd-repo-update.timer runs --sign-only every day, which
 # signs the indices again without touching the inboxes or the pool.
+#
+# Every run also signs iso/SHA256SUMS, the checksum of the live ISO that update-repo.py --iso
+# writes, into iso/SHA256SUMS.gpg, a detached signature with the same key (TLS-8), which a download
+# checks with sqv against the keyring of the repository.
 
 REPO_USER="repo"
 REPO_DIR="/srv/hd-repo"
@@ -25,6 +29,8 @@ LOCK_FILE="/var/lib/hd-repo/update.lock"
 GNUPGHOME="/etc/hyprdebian/hd-repo/gnupg"
 # The public key, outside the web root: systems copy it over ssh with hd-link-repo.
 KEY_FILE="/var/lib/hd-repo/hyprdebian-archive-keyring.pgp"
+# The live ISO, its checksums and their signature.
+ISO_DIR="${REPO_DIR}/iso"
 VALID_DAYS=7
 ZFS="/usr/sbin/zfs"
 GPG=(gpg --homedir "${GNUPGHOME}" --batch --yes)
@@ -172,6 +178,17 @@ for suite in "${SUITES[@]}"; do
 
     ln -sfn "${codename}" "dists/${SUITE_NAME[${suite}]}"
 done
+
+# The checksums of the ISO are signed the same way: made in the temporary directory, then moved
+# into place. Without checksums an old signature goes, as it signs nothing.
+if [[ -f "${ISO_DIR}/SHA256SUMS" ]]; then
+    echo "==> Signing ${ISO_DIR}/SHA256SUMS..."
+    "${GPG[@]}" --detach-sign -o "${TMP_DIR}/SHA256SUMS.gpg" "${ISO_DIR}/SHA256SUMS"
+    install -m 0644 "${TMP_DIR}/SHA256SUMS.gpg" "${ISO_DIR}/.SHA256SUMS.gpg.tmp"
+    mv -f "${ISO_DIR}/.SHA256SUMS.gpg.tmp" "${ISO_DIR}/SHA256SUMS.gpg"
+elif [[ -e "${ISO_DIR}/SHA256SUMS.gpg" ]]; then
+    rm -f "${ISO_DIR}/SHA256SUMS.gpg"
+fi
 
 # Systems copy the public key from here with scp; nginx does not serve it.
 echo "==> Exporting the public key to ${KEY_FILE}..."

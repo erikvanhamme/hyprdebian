@@ -21,6 +21,8 @@ import subprocess
 import tempfile
 import unittest
 
+from unittest import mock
+
 HD_HARDEN = os.path.join(os.path.dirname(__file__), '..', 'hd-harden')
 
 
@@ -426,6 +428,24 @@ class TestServices(unittest.TestCase):
         self.assertEqual(harden.services(None, DEFAULTS, ISSUER_DEFAULTS),
                          [harden.SSH, ('dashboard', 80, ('80', '80/tcp', 'http')),
                           ('issuer', 443, ('443', '443/tcp', 'https'))])
+
+    def test_repository(self):
+        # hd-repo installed: 443, and never 80.
+        self.assertEqual(harden.services(None, None, None, repository=True),
+                         [harden.SSH, ('repository', 443, ('443', '443/tcp', 'https'))])
+        self.assertEqual(harden.services(None, None, None), [harden.SSH])
+
+    def test_repository_and_dashboard_on_80(self):
+        self.assertEqual(harden.services(None, DEFAULTS, None, repository=True),
+                         [harden.SSH, ('dashboard', 80, ('80', '80/tcp', 'http')),
+                          ('repository', 443, ('443', '443/tcp', 'https'))])
+
+    def test_installed_repository(self):
+        with mock.patch.object(harden, 'read_json', return_value=None), \
+                mock.patch.object(harden.os.path, 'exists',
+                                  side_effect=lambda path: path == harden.REPOSITORY_COMMAND):
+            self.assertEqual([service[:2] for service in harden.installed_services()],
+                             [('ssh', 22), ('repository', 443)])
 
     def test_issuer_on_the_port_of_the_dashboard(self):
         config = {'hd-dashboard': {'port': 443}}

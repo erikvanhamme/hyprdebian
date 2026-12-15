@@ -9,8 +9,10 @@ It holds packages that are not in Debian, for the suites
 .B trixie
 and
 .BR unstable ,
-signs them, and serves them over HTTP with
-.BR nginx (8).
+signs them, and serves them over HTTPS on port 443 with
+.BR nginx (8),
+with the live ISO under
+.IR /iso/ .
 It only hosts packages; they are built elsewhere.
 .PP
 Installing the package sets everything up:
@@ -33,11 +35,18 @@ the nginx site
 .IR /etc/nginx/sites-available/hd-repo ,
 which serves
 .I /srv/hd-repo
-on port 80 in place of the default site of nginx;
+on port 443 alone, with TLS 1.3 alone, once the server certificate of the
+role is there, see
+.BR HTTPS ;
+the default site of nginx, on port 80, is disabled;
 .IP \(bu 2
 .BR hd-repo-update.timer ,
 which signs the repository again every day at 23:00, see
-.BR "SIGNING AGAIN EVERY DAY" .
+.BR "SIGNING AGAIN EVERY DAY" ;
+.IP \(bu 2
+.BR hd-repo-site.path ,
+which enables the nginx site as soon as enrolment installs the server
+certificate.
 .PP
 The first, empty indices of both suites are made and signed during the
 installation, so the repository works as soon as the installation is done.
@@ -143,7 +152,17 @@ sudo systemctl start hd\-repo\-update.service
 .fi
 .RE
 .SH USING THE REPOSITORY
-A client needs the public key and an apt source.
+A system in an estate is linked to
+.BI https://repo. domain /
+or
+.BI https://repo-dev. domain /
+by its enrolment from a manager, which pushes the keyring and writes the apt
+source; apt trusts only the estate root for those names and checks the CRL
+file of the Estate CA.
+.BR hd-link-repo (8)
+then switches between the two, and the suite, without copying anything.
+.PP
+Without the anchors of an estate, as on 1.x, a client needs the public key and an apt source.
 Copy the key from the repository host with scp, from
 .IR /var/lib/hd-repo ,
 where
@@ -164,7 +183,7 @@ and add
 .RS
 .nf
 Types: deb
-URIs: http://repo.example/
+URIs: https://repo.example/
 Suites: unstable
 Components: main
 Signed\-By: /usr/share/keyrings/hyprdebian\-archive\-keyring.pgp
@@ -185,9 +204,8 @@ there.
 The trust in the key rests on that ssh login and on the host key of the
 repository in the
 .I known_hosts
-of the user, not on the network: the packages and the indices come over HTTP,
-but someone who can change that traffic cannot hand a client a key of their
-own.
+of the user, not on the network: someone who can change the traffic cannot
+hand a client a key of their own.
 Systems linked before hd-base 1.136 downloaded the key over HTTP and keep
 that key until
 .B sudo hd-link-repo
@@ -203,6 +221,7 @@ is run on them once; nothing migrates them.
   dists/sid/                        the indices of unstable
   dists/stable \-> trixie
   dists/unstable \-> sid
+  iso/                              the live ISO, SHA256SUMS and SHA256SUMS.gpg
 .fi
 .RE
 .PP
@@ -256,7 +275,8 @@ fails on every client until it is linked again with
 which copies the new public key, as in
 .BR "USING THE REPOSITORY" .
 .PP
-Removing the package keeps everything, but masks the timer.
+Removing the package keeps everything, but masks the timer and
+.BR hd-repo-site.path .
 Purging it removes the user
 .BR repo ,
 its home directory with the inboxes and the exported public key, and the
@@ -265,18 +285,57 @@ nginx site, but keeps
 and the key, so a new installation takes them over and exports the public key
 again.
 .SH HTTPS
-The repository is served over HTTP.
-To serve it over HTTPS as well, add a
-.B server
-block that listens on port 443 with the certificate and
-.B root /srv/hd-repo
-to
-.IR /etc/nginx/sites-available/hd-repo ,
-and change
-.B http://
-to
-.B https://
-in the sources of the clients.
+nginx serves the repository on port 443 alone, with TLS 1.3 alone, with the
+server certificate of the role
+.B repo
+or
+.BR repo-dev ,
+.I /etc/hyprdebian/ca/server/certificate.pem
+and
+.IR key.pem ,
+root 0600.
+Enrolment from a manager installs it,
+.BR hd-cert-renew (8)
+renews it and reloads nginx.
+Nothing listens on port 80: HTTP is refused, not redirected.
+The repository asks for no client certificate, so the installer and the
+download of the ISO work before enrolment.
+.PP
+.I /usr/lib/hd-repo/hd-repo-site
+enables the site while the certificate is there, and disables it while it is
+not, so a repository that is not enrolled yet serves nothing; it also
+disables the default site of nginx.
+The postinst runs it, and
+.B hd-repo-site.path
+runs it through
+.B hd-repo-site.service
+as soon as the certificate appears.
+.BR "hd-harden \-\-ufw" (8)
+opens port 443 from the local networks.
+.SH THE LIVE ISO
+.B update-repo.py \-\-iso
+uploads the live ISO to
+.I /srv/hd-repo/iso
+with its
+.IR SHA256SUMS ,
+and
+.BR hd-repo-update (1)
+signs
+.I SHA256SUMS
+into
+.IR SHA256SUMS.gpg
+with the repository key at every run.
+Check a download against the keyring of the repository with
+.BR sqv (1),
+which apt checks its sources with:
+.PP
+.RS
+.nf
+sqv \-\-keyring /usr/share/keyrings/hyprdebian\-archive\-keyring.pgp \e
+    \-\-signature\-file SHA256SUMS.gpg SHA256SUMS
+sha256sum \-c SHA256SUMS
+.fi
+.RE
 .SH FILES
 .TP
 .I /srv/hd-repo
@@ -300,6 +359,25 @@ The signing key.
 .I /etc/nginx/sites-available/hd-repo
 The nginx site, a conffile.
 .TP
+.I /etc/hyprdebian/ca/server
+The server key and certificate that nginx serves with.
+.TP
+.I /usr/lib/hd-repo/hd-repo-site
+Enables the nginx site while the certificate is there.
+.TP
+.I /usr/lib/systemd/system/hd-repo-site.path
+.TQ
+.I /usr/lib/systemd/system/hd-repo-site.service
+Run
+.B hd-repo-site
+once the certificate is there.
+.TP
+.I /srv/hd-repo/iso
+The live ISO,
+.I SHA256SUMS
+and
+.IR SHA256SUMS.gpg .
+.TP
 .I /usr/lib/systemd/system/hd-repo-update.timer
 .TQ
 .I /usr/lib/systemd/system/hd-repo-update.service
@@ -309,7 +387,10 @@ Sign the repository again every day at 23:00, as
 .BR hd-repo-update (1),
 .BR apt-ftparchive (1),
 .BR hd-link-repo (8),
+.BR hd-cert-renew (8),
+.BR hd-harden (8),
 .BR hd-buildserver (8),
+.BR sqv (1),
 .BR sources.list (5),
 .BR nginx (8),
 .BR zfs-allow (8)

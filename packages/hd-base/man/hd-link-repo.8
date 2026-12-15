@@ -3,6 +3,11 @@
 hd-link-repo \- switch the HyprDebian repository of apt
 .SH SYNOPSIS
 .B hd-link-repo
+.RB [ \-\-dev " | " \-\-no\-dev ]
+.RB [ \-\-suite
+.IR suite ]
+.br
+.B hd-link-repo
 .RI [ url ]
 .RB [ \-\-suite
 .IR suite ]
@@ -12,7 +17,44 @@ links the system to a HyprDebian repository, the one apt gets the hd-*
 packages from, and to a suite of it.
 Without arguments it shows the current repository and suite, from
 .IR /etc/apt/sources.list.d/hyprdebian.sources .
-.PP
+.SS In an estate
+On a system with the estate root
+.IR /etc/hyprdebian/ca/estate\-root.pem ,
+it copies nothing and takes no
+.IR url :
+it switches between
+.BI https://repo. domain /
+and
+.BI https://repo\-dev. domain /
+of the estate domain, the key
+.B hd-network
+of
+.IR /etc/hyprdebian/config.json ,
+and the suite.
+.B \-\-dev
+switches to
+.BR repo\-dev ,
+.B \-\-no\-dev
+to
+.BR repo ;
+without either it keeps the one of the source, and a source of another URL
+becomes
+.BR repo .
+The keyring is the one that the enrolment pushed; without it, it stops.
+A switch writes the apt source and
+.IR /etc/apt/apt.conf.d/60hyprdebian\-estate ,
+with which apt trusts only the estate root for both names
+.RB ( CAInfo )
+and checks the CRL file of the Estate CA
+.RB ( CRLFile ),
+then checks the source and puts the old files back when that fails, and
+updates the package lists and the login banner, as below.
+.SS Without the anchors
+On a system without the estate root it works as in 1.x, and
+.B \-\-dev
+and
+.B \-\-no\-dev
+are refused.
 With a
 .I url
 it switches to the repository there, and with
@@ -85,8 +127,15 @@ until
 is run on them once.
 .SH OPTIONS
 .TP
+.BR \-\-dev ", " \-\-no\-dev
+In an estate: switch to
+.B repo\-dev
+or to
+.B repo
+of the estate domain.
+.TP
 .I url
-The URL of the repository, starting with
+Without the anchors of an estate: the URL of the repository, starting with
 .B http://
 or
 .BR https:// .
@@ -105,6 +154,16 @@ Show a short help and exit.
 0 when the repository and suite were shown or switched, 1 when the switch
 failed, with the old source and key in place, and 2 for wrong arguments.
 .SH EXAMPLES
+In an estate, switch to the dev repository, and back to the repository and to
+trixie:
+.PP
+.RS
+.nf
+sudo hd-link-repo \-\-dev
+sudo hd-link-repo \-\-no\-dev \-\-suite trixie
+.fi
+.RE
+.PP
 Show the current repository and suite:
 .PP
 .RS
@@ -140,6 +199,13 @@ The signing key of the repository, which the source names in
 .TP
 .I /usr/share/hd-base/templates/hyprdebian.sources.j2
 The template of the apt source.
+.TP
+.I /etc/apt/apt.conf.d/60hyprdebian\-estate
+In an estate, the apt settings of the repositories of the estate, from
+.IR /usr/share/hd-base/templates/hyprdebian\-estate.apt.conf.j2 .
+.TP
+.I /etc/hyprdebian/ca/estate\-root.pem
+The estate root, which switches estate mode on.
 .SH ENVIRONMENT
 .TP
 .B SUDO_USER

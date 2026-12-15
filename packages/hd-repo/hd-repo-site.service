@@ -1,0 +1,11 @@
+[Unit]
+Description=Enable the nginx Site of the HyprDebian Package Repository
+Documentation=man:hd-repo(7)
+After=nginx.service
+
+# Stays active after it ran, so hd-repo-site.path does not start it again while the certificate is
+# there.
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/hd-repo/hd-repo-site

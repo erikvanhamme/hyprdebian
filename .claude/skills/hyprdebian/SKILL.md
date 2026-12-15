@@ -60,7 +60,7 @@ R is read-only, U user-level, O owner-only. The man page of each command has its
 | `hd-network-iface`, `hd-network-bridge` | The interfaces and bridges of the key `hd-network`. | `list`, `show` R; the rest O |
 | `hd-network-domain` | The estate domain in the key `hd-network`. | `show` R; the rest O |
 | `hd-network-render` | Writes the systemd-networkd files. | `-n` R; the rest O |
-| `hd-link-repo` | Shows or switches the repository and suite of apt. | no arguments R; the rest O |
+| `hd-link-repo` | Shows or switches the repository and suite of apt; in an estate `--dev`/`--no-dev` switch between repo and repo-dev, without the anchors a URL copies the key with scp. | no arguments R; the rest O |
 | `hd-firmware` | Lists the firmware packages the hardware needs. | R; `--install` O |
 | `hd-harden` | Shows and hardens ssh, sysctl, modules, zfs and ufw; `--recpwd` sets the recovery password of the recovery rows, asked for on a terminal. | no options, `--json` R; the rest O |
 | `hd-zfs-passphrase` | Changes the passphrase of an encrypted ZFS pool; asks for it on a terminal. | O |
@@ -120,7 +120,7 @@ keyboard, and `hd-askpass`, which ssh runs (`man hd-askpass`). The screensaver i
 
 | Command | What it does | Tier |
 | --- | --- | --- |
-| `hd-repo-update` | Adds uploaded packages to the repository; `--sign-only` only signs it again. | O |
+| `hd-repo-update` | Adds uploaded packages to the repository; `--sign-only` only signs it again; every run also signs `iso/SHA256SUMS`. | O |
 | `hd-buildserver` | Builds HyprDebian and updates a repository. | O |
 | `hd-installer` | Installs HyprDebian from a live system. | O |
 | `hd-bootloader-update` | Writes the bootloader to an ESP. | O |

@@ -14,9 +14,10 @@ The package hd-base installs this as /usr/sbin/hd-harden.
     hd-harden --modules                  no loading of the modules of rare network protocols
                                          and old file systems
     hd-harden --zfs                      no setuid programs and device files below /home
-    hd-harden --ufw [--network <cidr>]   ssh, the dashboard when hd-dashboard is installed
-                                         and the issuer when hd-ca is, from the local IPv4
-                                         networks alone, in place of from anywhere
+    hd-harden --ufw [--network <cidr>]   ssh, the dashboard when hd-dashboard is installed,
+                                         the issuer when hd-ca is and the repository when
+                                         hd-repo is, from the local IPv4 networks alone, in
+                                         place of from anywhere
     hd-harden --recpwd                   asks for a recovery password, which the recovery
                                          rows of the boot menu ask for before their shell
     hd-harden --all [--network <cidr>]   all of the above but --recpwd
@@ -35,8 +36,9 @@ nodev those of them that are mounted without, as ZFS only does that for the data
 on. --ufw adds a rule of ufw
 that lets ssh in from each IPv4 network of the interfaces that systemd-networkd configures, or
 from the networks given with --network, and then deletes the rules that let ssh in from
-anywhere; the same for the port of hd-dashboard, when that is installed, and for that of the
-issuer of hd-ca, 443, when that is; port 80 is never opened. --recpwd asks for a
+anywhere; the same for the port of hd-dashboard, when that is installed, for that of the
+issuer of hd-ca, 443, when that is, and for 443 of the repository of hd-repo, when that is; port
+80 is never opened. --recpwd asks for a
 password of at least 16 characters twice, writes its yescrypt hash, with cost 11 in place of
 the 5 of libxcrypt, to /etc/hyprdebian/hd-base/recovery-password with mode
 0600 and rebuilds the initrds of all kernels, into which the initramfs-tools hook of hd-base copies
@@ -98,6 +100,9 @@ DASHBOARD_KEY = "hd-dashboard"
 DASHBOARD_DEFAULTS = "/usr/share/hd-dashboard/defaults.json"
 ISSUER_KEY = "hd-ca"
 ISSUER_DEFAULTS = "/usr/share/hd-ca/defaults.json"
+# hd-repo, whose nginx serves the repository on 443 alone (TLS-1, TLS-2); it has no settings.
+REPOSITORY_COMMAND = "/usr/bin/hd-repo-update"
+REPOSITORY_PORT = 443
 # An added rule that lets a service in from anywhere, as `ufw show added` prints it, such as
 # "ufw allow SSH": allow or limit, maybe with in, and nothing but the name.
 OPEN_RULE = re.compile(r"ufw ((?:allow|limit)(?: in)? (\S+))")
@@ -484,14 +489,18 @@ def service_names(port):
     return tuple(names)
 
 
-def services(config, defaults, issuer_defaults=None):
+def services(config, defaults, issuer_defaults=None, repository=False):
     """The services that --ufw lets in from the local networks alone: ssh, the dashboard when
-    hd-dashboard is installed and the issuer when hd-ca is, from the configuration and the
-    defaults of hd-dashboard and of hd-ca. A port is let in once."""
+    hd-dashboard is installed, the issuer when hd-ca is, from the configuration and the defaults
+    of hd-dashboard and of hd-ca, and the repository on 443 when hd-repo is. A port is let in
+    once."""
     found = [SSH]
-    for name, key, package_defaults in (("dashboard", DASHBOARD_KEY, defaults),
-                                        ("issuer", ISSUER_KEY, issuer_defaults)):
-        port = service_port(config, package_defaults, key)
+    ports = [(name, service_port(config, package_defaults, key))
+             for name, key, package_defaults in (("dashboard", DASHBOARD_KEY, defaults),
+                                                 ("issuer", ISSUER_KEY, issuer_defaults))]
+    if repository:
+        ports.append(("repository", REPOSITORY_PORT))
+    for name, port in ports:
         if port is not None and port not in [service[1] for service in found]:
             found.append((name, port, service_names(port)))
     return found
@@ -500,7 +509,7 @@ def services(config, defaults, issuer_defaults=None):
 def installed_services():
     """The services of this system that --ufw lets in from the local networks alone."""
     return services(read_json(CONFIG_FILE), read_json(DASHBOARD_DEFAULTS),
-                    read_json(ISSUER_DEFAULTS))
+                    read_json(ISSUER_DEFAULTS), os.path.exists(REPOSITORY_COMMAND))
 
 
 def open_rules(added, names):

@@ -4,18 +4,33 @@
 The package hd-base installs this as /usr/sbin/hd-link-repo.
 
     hd-link-repo                         show the repository and the suite
+
+On a system in an estate, with the estate root in /etc/hyprdebian/ca (BLD-4, DOM-3):
+
+    hd-link-repo --dev                   switch to https://repo-dev.<domain>/, same suite
+    hd-link-repo --no-dev                switch to https://repo.<domain>/, same suite
+    hd-link-repo --suite <suite>         switch to another suite, same repository
+
+On a system without the anchors, as in 1.x (ENR-11):
+
     hd-link-repo <url>                   switch to the repository at <url>, same suite
     hd-link-repo --suite <suite>         switch to another suite, same repository
     hd-link-repo <url> --suite <suite>   switch both
 
-With a URL, also the URL of the current repository, it copies the repository key from the host of
-the URL with scp, run as the user who ran sudo and logging in under that same name, so their ssh
-keys, ssh config and known_hosts apply. The key replaces the keyring that Signed-By names. A switch
-of suite alone keeps the key on the system. Then it writes the apt source
-/etc/apt/sources.list.d/hyprdebian.sources from the jinja2 template in /usr/share/hd-base/templates,
-and checks the new source with apt-get update. When that check fails, the old source and key are
-put back. Then it updates all package lists and writes the login banner again with hd-issue, which
-shows the suite. Run it with sudo to switch: root alone does not log in over ssh.
+In an estate it copies nothing and takes no URL: the repository is repo or repo-dev of the estate
+domain, the key hd-network of /etc/hyprdebian/config.json, over https, and the keyring is the one
+the enrolment pushed. It also writes /etc/apt/apt.conf.d/60hyprdebian-estate, with which apt
+trusts only the estate root for both names and checks the CRL file of the Estate CA (TLS-4).
+
+Without the anchors, a URL, also the URL of the current repository, copies the repository key from
+the host of the URL with scp, run as the user who ran sudo and logging in under that same name, so
+their ssh keys, ssh config and known_hosts apply. The key replaces the keyring that Signed-By
+names. A switch of suite alone keeps the key on the system.
+
+Then it writes the apt source /etc/apt/sources.list.d/hyprdebian.sources from the jinja2 template
+in /usr/share/hd-base/templates, and checks the new source with apt-get update. When that check
+fails, the old files are put back. Then it updates all package lists and writes the login banner
+again with hd-issue, which shows the suite. Run it with sudo to switch.
 """
 
 import argparse
@@ -28,12 +43,22 @@ import tempfile
 
 import jinja2
 
+sys.dont_write_bytecode = True
+from hyprdebian import estate  # noqa: E402
+
 SOURCES = "/etc/apt/sources.list.d/hyprdebian.sources"
 KEYRING = "/usr/share/keyrings/hyprdebian-archive-keyring.pgp"
 # The public repository key on the host of the repository, where hd-repo-update exports it.
 KEY_FILE = "hyprdebian-archive-keyring.pgp"
 REMOTE_KEY = f"/var/lib/hd-repo/{KEY_FILE}"
 HD_ISSUE = "/usr/sbin/hd-issue"
+# The anchors of the estate, whose root switches estate mode on, and the configuration with the
+# estate domain.
+ANCHORS_DIR = estate.ANCHORS_DIR
+CONFIG_FILE = estate.CONFIG_FILE
+# The apt settings of the repositories of the estate, and their host names, by --dev.
+APT_CONF = "/etc/apt/apt.conf.d/60hyprdebian-estate"
+REPO_HOSTS = {False: "repo", True: "repo-dev"}
 SUITES = ("trixie", "unstable")
 # The host is a name, an IPv4 address or an IPv6 address in brackets, without a user, so it goes
 # to scp as it is.
@@ -122,6 +147,19 @@ def copy_key(host, user):
     return key
 
 
+def estate_repository(dev, domain):
+    """The URL of repo, or of repo-dev with dev, of the estate domain."""
+    return f"https://{REPO_HOSTS[dev]}.{domain}/"
+
+
+def render_apt_conf(domain, anchors):
+    """The apt settings with which apt trusts only the estate root for the repositories of the
+    domain, and checks the CRL file of the Estate CA."""
+    return TEMPLATES.get_template("hyprdebian-estate.apt.conf.j2").render(
+        hosts=[f"{host}.{domain}" for host in REPO_HOSTS.values()],
+        root=anchors.root(), crl=anchors.path(estate.CRL)).encode("utf-8")
+
+
 def check_source():
     """Updates the package lists of the HyprDebian source alone; False when that fails."""
     result = subprocess.run(["apt-get", "update", "--error-on=any",
@@ -136,14 +174,17 @@ def main():
         description="Link the system to a HyprDebian repository and suite. Without arguments, "
         "show the current ones.")
     parser.add_argument("url", nargs="?",
-                        help="the URL of the repository, such as http://repo/; "
-                        "the current one when left out")
+                        help="the URL of the repository, such as http://repo/, on a system "
+                        "without the anchors of an estate; the current one when left out")
+    parser.add_argument("--dev", action=argparse.BooleanOptionalAction,
+                        help="in an estate: switch to repo-dev of the estate domain, or with "
+                        "--no-dev to repo; the current one when left out")
     parser.add_argument("-s", "--suite", choices=SUITES,
                         help="the suite of the hd-* packages; the current one when left out")
     args = parser.parse_args()
 
     old_repo, old_suite = current()
-    if args.url is None and args.suite is None:
+    if args.url is None and args.suite is None and args.dev is None:
         print(f"Repository: {old_repo or 'unknown'}")
         print(f"Suite:      {old_suite or 'unknown'}")
         return
@@ -151,39 +192,69 @@ def main():
     if os.geteuid() != 0:
         fail("This script must be run as root, with sudo.")
 
-    repo = args.url or old_repo
+    anchors = estate.Anchors(ANCHORS_DIR)
+    in_estate = anchors.installed()
     suite = args.suite or old_suite
-    if repo is None:
-        fail(f"{SOURCES} has no repository; give its URL.")
     if suite is None:
         fail(f"{SOURCES} has no suite; give it with --suite.")
-    match = URL_PATTERN.fullmatch(repo)
-    if not match:
-        fail(f"{repo} is not a URL: it starts with http:// or https://, followed by the host, "
-             "without a user or spaces.")
-    if not repo.endswith("/"):
-        repo += "/"
-
-    # A URL brings the key of its repository; a switch of suite alone keeps the key there is.
     old_key = read(KEYRING)
     key = None
-    if args.url is not None:
-        key = copy_key(match.group("host"), sudo_user())
-    elif old_key is None:
-        fail(f"The system has no repository key in {KEYRING}; give the URL of the repository, "
-             "which copies it.")
+    apt_conf = None
+    if in_estate:
+        # The estate: repo or repo-dev of the domain, with the keyring of the enrolment (BLD-4).
+        if args.url is not None:
+            fail("In an estate hd-link-repo takes no URL: it switches between repo and repo-dev "
+                 "of the estate domain with --dev and --no-dev.")
+        try:
+            domain = estate.domain(CONFIG_FILE)
+        except estate.EstateError as error:
+            fail(f"{error}.")
+        dev = args.dev
+        if dev is None:
+            dev = old_repo == estate_repository(True, domain)
+        repo = estate_repository(dev, domain)
+        if old_key is None:
+            fail(f"The system has no repository key in {KEYRING}; it comes with the enrolment "
+                 "from a manager.")
+        apt_conf = render_apt_conf(domain, anchors)
+    else:
+        # Without the anchors, as in 1.x (DOM-3, ENR-11).
+        if args.dev is not None:
+            fail(f"--dev and --no-dev switch between the repositories of an estate, and there is "
+                 f"no estate root in {ANCHORS_DIR}; give the URL of the repository.")
+        repo = args.url or old_repo
+        if repo is None:
+            fail(f"{SOURCES} has no repository; give its URL.")
+        match = URL_PATTERN.fullmatch(repo)
+        if not match:
+            fail(f"{repo} is not a URL: it starts with http:// or https://, followed by the host, "
+                 "without a user or spaces.")
+        if not repo.endswith("/"):
+            repo += "/"
+        # A URL brings the key of its repository; a switch of suite alone keeps the key there is.
+        if args.url is not None:
+            key = copy_key(match.group("host"), sudo_user())
+        elif old_key is None:
+            fail(f"The system has no repository key in {KEYRING}; give the URL of the repository, "
+                 "which copies it.")
     sources = TEMPLATES.get_template("hyprdebian.sources.j2").render(
         repo=repo, suite=suite, keyring=KEYRING).encode("utf-8")
 
     old_sources = read(SOURCES)
+    old_apt_conf = read(APT_CONF)
     if key is not None:
         os.makedirs(os.path.dirname(KEYRING), exist_ok=True)
         write(KEYRING, key)
+    if apt_conf is not None:
+        os.makedirs(os.path.dirname(APT_CONF), exist_ok=True)
+        write(APT_CONF, apt_conf)
     write(SOURCES, sources)
 
     print(f"Checking {suite} of {repo}", flush=True)
     if not check_source():
         write(KEYRING, old_key)
+        if apt_conf is not None:
+            write(APT_CONF, old_apt_conf)
         write(SOURCES, old_sources)
         fail(f"apt could not use {suite} of {repo}; the old source is back.")
 

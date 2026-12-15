@@ -14,7 +14,8 @@ The certificates it renews, when they are there:
 
     machine   /etc/hyprdebian/ca/machine/certificate.pem and key.pem
     server    the server certificate of a role, in the folder of the service that uses it, see
-              SERVER_CERTIFICATES; hd-ca.service of ca has /var/lib/hd-ca/server
+              SERVER_CERTIFICATES; hd-ca.service of ca has /var/lib/hd-ca/server, the nginx of
+              hd-repo on repo and repo-dev /etc/hyprdebian/ca/server
     host      /etc/ssh/ssh_host_ed25519_key-cert.pub, of ssh_host_ed25519_key.pub
     upload    /var/lib/hd-buildserver/.ssh/id_ed25519-cert.pub, of id_ed25519.pub of the build
               server
@@ -50,9 +51,10 @@ sys.dont_write_bytecode = True
 from hyprdebian import estate  # noqa: E402
 
 # The server certificates of the roles, by the unit of the service that uses them: the folder
-# with key.pem and certificate.pem, which only the service can read.
+# with key.pem and certificate.pem, which only the service can read. nginx reads its files as root.
 SERVER_CERTIFICATES = {
     "hd-ca.service": "/var/lib/hd-ca/server",
+    "nginx.service": "/etc/hyprdebian/ca/server",
 }
 HOST_KEY = "/etc/ssh/ssh_host_ed25519_key"
 HOST_UNIT = "ssh.service"

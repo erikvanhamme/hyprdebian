@@ -262,14 +262,19 @@ or else that of its defaults, 443, by
 .B 443/tcp
 or
 .BR https .
+.IP
+When hd-repo is installed, as
+.I /usr/bin/hd-repo-update
+shows, it does the same for 443 of the repository, which its nginx serves on.
 A port is let in once, also when two services share it.
-Port 80 is never opened for the issuer.
+Port 80 is never opened for the issuer or the repository.
 .IP
 The state of
 .B \-\-ufw
 is
 .B off
-as long as a rule lets ssh, the dashboard or the issuer in from anywhere, and
+as long as a rule lets ssh, the dashboard, the issuer or the repository in
+from anywhere, and
 names them;
 when it is
 .BR on ,

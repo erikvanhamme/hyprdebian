@@ -19,8 +19,10 @@ A list is kept only when it is newer than the one the system holds (REV-5): a CR
 CRL Number of the issuer, that of its intermediates' CRLs, is higher and that of the root's CRL is
 not lower, a KRL when its krl_version is higher. An older list, as a replay would be, is refused
 and the journal says so. Each list that is kept replaces the old one by an atomic rename. After a
-new CRL file it reloads nginx, hd-dashboard and hd-ca where they run and can reload, so they
-rebuild their TLS contexts (REV-6). sshd reads the KRLs at every login.
+new CRL file it reloads hd-dashboard and hd-ca where they run and can reload, so they rebuild
+their TLS contexts (REV-6). sshd reads the KRLs at every login, apt the CRL file at every fetch. The
+nginx of the repository is not reloaded: it asks for no client certificate (REV-9), so it reads no
+CRL file.
 
 When the issuer cannot be reached, it keeps the lists it has and says so (REV-7, RULE-6), and
 ends without an error. It ends with exit code 1 when the estate domain is not set or the issuer
@@ -38,7 +40,7 @@ from hyprdebian import estate  # noqa: E402
 
 # The units that check certificates against the CRL file and rebuild their TLS context on a
 # reload.
-CRL_UNITS = ["nginx.service", "hd-dashboard.service", "hd-ca.service"]
+CRL_UNITS = ["hd-dashboard.service", "hd-ca.service"]
 
 
 class Fetch:

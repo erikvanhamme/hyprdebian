@@ -26,7 +26,7 @@ signing key, so the clients stay linked to the empty repository.
 
 The ISO is copied under a temporary name, checked against its sha256 on the repository and only
 then renamed into place, so downloads never get a half uploaded ISO. SHA256SUMS is written next
-to it.
+to it, and hd-repo-update, which runs after it, signs it into SHA256SUMS.gpg (TLS-8).
 
 Run it with make update-repo in the root of the repository, which builds the packages first and
 takes the suites of each package from its folder in build/: both, trixie or unstable.
@@ -162,14 +162,17 @@ def clean_commands(host):
 
 
 def commands(host, per_suite, iso=None, digest=None):
-    """The commands of the update: an scp to the inbox of each suite, then hd-repo-update, then
-    the upload of the ISO, when there is one."""
+    """The commands of the update: an scp to the inbox of each suite, the upload of the ISO, when
+    there is one, then hd-repo-update, which adds the packages and signs the indices and the
+    SHA256SUMS of the ISO; with an ISO alone it only signs."""
     target = f"{REPO_USER}@{host}"
     steps = [["scp", "-q", "--", *debs, f"{target}:inbox/{suite}/"] for suite, debs in per_suite.items()]
-    if per_suite:
-        steps.append(["ssh", target, "hd-repo-update", *per_suite])
     if iso is not None:
         steps.extend(iso_commands(host, iso, digest))
+    if per_suite:
+        steps.append(["ssh", target, "hd-repo-update", *per_suite])
+    elif iso is not None:
+        steps.append(["ssh", target, "hd-repo-update", "--sign-only"])
     return steps
 
 
