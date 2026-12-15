@@ -101,10 +101,13 @@
 #                                             hd-* packages import: job.py,
 #                                             the format of the jobs and
 #                                             their signatures, work.py,
-#                                             the work lock, and
-#                                             issuance.py, the format of
-#                                             the issuance log of hd-ca
-#                                             and the check of its chain
+#                                             the work lock, issuance.py,
+#                                             the format of the issuance
+#                                             log of hd-ca and the check
+#                                             of its chain, and
+#                                             ca_request.py, the format of
+#                                             the manager requests to
+#                                             hd-ca and their signatures
 #                 /etc/...                    the files in etc/, at the
 #                                             same path, 0755 when they are
 #                                             executable, 0440 for the

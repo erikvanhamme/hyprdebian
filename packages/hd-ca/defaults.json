@@ -1,0 +1,8 @@
+{
+    "listen": "0.0.0.0",
+    "port": 443,
+    "read_seconds": 10,
+    "connection_seconds": 30,
+    "max_connections": 64,
+    "manager_keys": []
+}

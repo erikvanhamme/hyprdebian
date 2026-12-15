@@ -1,11 +1,18 @@
 #!/usr/bin/python3
 """The command of the issuer of the Estate CA, see hd-ca(8).
 
-The package hd-ca installs this as /usr/sbin/hd-ca. This version has the commands of a vault
-session, which work on the folder of the vault: the mounted LUKS2 stick, on the live ISO with the
-network unplugged, or the test vault of the test estate. See the doc page Offline vault for the
-procedures.
+The package hd-ca installs this as /usr/sbin/hd-ca. It runs the issuer on the system ca, and has
+the commands of a vault session, which work on the folder of the vault: the mounted LUKS2 stick,
+on the live ISO with the network unplugged, or the test vault of the test estate. The vault is
+never opened on ca: the export of a session takes what the issuer needs there. See the doc page
+Offline vault for the procedures.
 
+    hd-ca init <export> --manager-keys <file>
+                                 on the console of a fresh ca: the issuer from the export, the
+                                 manager keys, the certificates of ca itself, and hd-ca.service
+    hd-ca update <export>        on ca, after the yearly renewal: the new intermediate and the
+                                 CRL of the root from the export
+    hd-ca serve                  the service on port 443, as hd-ca.service runs it
     hd-ca vault init <vault> --domain <domain>
                                  make a new vault: the root, the first intermediate, the online
                                  and standby ssh CA keys
@@ -20,6 +27,9 @@ procedures.
                                  the public anchors for the first manager
     hd-ca vault check <vault> [--same <other> | --part-of <other>]
                                  check the vault against its manifest, and against another
+    hd-ca vault export <vault> <folder>
+                                 the export for the issuer on ca, issuer.age, encrypted with
+                                 age -p under a passphrase of this one transfer
     hd-ca vault paper <vault> <folder>
                                  the paper copy, encrypted with age -p
     hd-ca vault restore <folder> <file>...
@@ -31,7 +41,8 @@ import os
 import sys
 
 # The library, from the package, or from the repository when hd-ca runs from there. Its module
-# of the issuance log is in hd-base, and the vault commands do without it.
+# of the issuance log and that of the manager requests are in hd-base, and the vault commands do
+# without them.
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 if os.path.exists(os.path.join(HERE, "lib", "hd_ca_vault.py")):
@@ -40,7 +51,27 @@ if os.path.exists(os.path.join(HERE, "lib", "hd_ca_vault.py")):
 else:
     sys.path.insert(0, "/usr/lib/hd-ca")
 import hd_ca  # noqa: E402
+import hd_ca_init  # noqa: E402
+import hd_ca_service  # noqa: E402
 import hd_ca_vault  # noqa: E402
+
+
+def init(arguments):
+    if os.geteuid() != 0:
+        raise hd_ca_init.InitError("hd-ca init must be run as root")
+    for line in hd_ca_init.Init().run(arguments.export, arguments.manager_keys):
+        print(line)
+
+
+def update(arguments):
+    if os.geteuid() != 0:
+        raise hd_ca_init.InitError("hd-ca update must be run as root")
+    for line in hd_ca_init.update(arguments.export):
+        print(line)
+
+
+def serve(arguments):
+    hd_ca_service.serve(hd_ca_service.load_config())
 
 
 def vault_init(arguments):
@@ -123,6 +154,17 @@ def vault_check(arguments):
         print(f"{arguments.vault} matches its manifest: {len(entries)} files.")
 
 
+def vault_export(arguments):
+    vault = hd_ca_vault.Vault(arguments.vault)
+    archive = vault.export_archive()
+    print("age asks for a passphrase for this one transfer: leave it empty and age makes one and\n"
+          "prints it. Write it down for hd-ca init or hd-ca update on ca; never the vault passphrase.")
+    armour = hd_ca_vault.encrypt(archive, "the export")
+    path = hd_ca_vault.write_export(arguments.folder, armour)
+    print(f"Wrote {path}, with the root, its CRL, {len(vault.intermediates())} intermediates and the "
+          "online ssh CA keys; never root.key or a standby private key.")
+
+
 def vault_paper(arguments):
     vault = hd_ca_vault.Vault(arguments.vault)
     archive = vault.paper_archive()
@@ -150,6 +192,20 @@ def print_summary(vault):
 def main():
     parser = argparse.ArgumentParser(prog="hd-ca", description="The issuer of the Estate CA.")
     commands = parser.add_subparsers(dest="command", required=True)
+
+    step = commands.add_parser("init", help="the issuer of a fresh ca, from the export of the vault")
+    step.add_argument("export", help="issuer.age, from hd-ca vault export")
+    step.add_argument("--manager-keys", required=True, metavar="FILE",
+                      help="the public keys of the managers, one per line")
+    step.set_defaults(run=init)
+
+    step = commands.add_parser("update", help="the new intermediate and the CRL of the root from an export")
+    step.add_argument("export", help="issuer.age, from hd-ca vault export")
+    step.set_defaults(run=update)
+
+    step = commands.add_parser("serve", help="run the service, as hd-ca.service does")
+    step.set_defaults(run=serve)
+
     vault = commands.add_parser("vault", help="the commands of a vault session").add_subparsers(
         dest="step", required=True)
 
@@ -191,6 +247,11 @@ def main():
     group.add_argument("--part-of", metavar="OTHER", help="and that every file is in OTHER")
     step.set_defaults(run=vault_check)
 
+    step = vault.add_parser("export", help="write the export for the issuer on ca")
+    step.add_argument("vault")
+    step.add_argument("folder")
+    step.set_defaults(run=vault_export)
+
     step = vault.add_parser("paper", help="write the paper copy")
     step.add_argument("vault")
     step.add_argument("folder")
@@ -205,7 +266,8 @@ def main():
     os.umask(0o077)
     try:
         arguments.run(arguments)
-    except (hd_ca_vault.VaultError, hd_ca.IssuerError, OSError) as error:
+    except (hd_ca_vault.VaultError, hd_ca.IssuerError, hd_ca_init.InitError,
+            hd_ca_service.ConfigError, OSError) as error:
         print(f"hd-ca: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

@@ -190,9 +190,11 @@ stays on, for
 .IR ~/.local/bin .
 .TP
 .B \-\-ufw
-Lets ssh in from the local IPv4 networks alone, and the dashboard too when
+Lets ssh in from the local IPv4 networks alone, the dashboard too when
 .BR hd-dashboard (7)
-is installed.
+is installed, and the issuer of the Estate CA when
+.BR hd-ca (7)
+is.
 It adds a rule
 .B allow from
 .I network
@@ -249,11 +251,26 @@ such as
 or
 .BR http .
 .IP
+When hd-ca is installed, as
+.I /usr/share/hd-ca/defaults.json
+shows, it does the same for the port of the issuer: the
+.B port
+of the key
+.BR hd-ca ,
+or else that of its defaults, 443, by
+.BR 443 ,
+.B 443/tcp
+or
+.BR https .
+A port is let in once, also when two services share it.
+Port 80 is never opened for the issuer.
+.IP
 The state of
 .B \-\-ufw
 is
 .B off
-as long as a rule lets ssh or the dashboard in from anywhere, and names them;
+as long as a rule lets ssh, the dashboard or the issuer in from anywhere, and
+names them;
 when it is
 .BR on ,
 it names the services it covers.

@@ -3,19 +3,24 @@ Version: @VERSION@
 Architecture: all
 Maintainer: Erik Van Hamme <erik.vanhamme@gmail.com>
 Installed-Size: @INSTALLED_SIZE@
-Depends: python3, openssl (>= 3.4), openssh-client, hd-base (>= 2.1)
+Depends: python3, openssl (>= 3.4), openssh-client, age, systemd, hd-base (>= 2.2)
 Section: admin
 Priority: optional
 Description: HyprDebian issuer of the Estate CA
- The library of the issuer of the Estate CA, for the system ca of the
- estate: it issues machine and server certificates from the X.509
- intermediate, and ssh host, login and upload certificates with the online
- ssh CA keys; it revokes them in one combined CRL file and a host and a user
- KRL, and keeps an append-only issuance log whose entries are chained by
- hash. Its state is in /var/lib/hd-ca, which only root can read.
+ The issuer of the Estate CA, for the system ca of the estate: it issues
+ machine and server certificates from the X.509 intermediate, and ssh host,
+ login and upload certificates with the online ssh CA keys; it revokes them
+ in one combined CRL file and a host and a user KRL, and keeps an
+ append-only issuance log whose entries are chained by hash. Its state is in
+ /var/lib/hd-ca, which only root can read.
+ .
+ hd-ca.service serves it over HTTPS on port 443, TLS 1.3 only: the lists and
+ the log to anyone, renewals to systems proven by their machine certificate,
+ and enrolments, cut-offs and revocations on requests signed by a manager
+ key. hd-ca init sets it up on a fresh ca from the export of a session of
+ the offline vault, which the vault is never opened on ca for.
  .
  The command hd-ca vault does the steps of a session of the offline vault,
  on the live ISO: the root and the intermediates, the ssh CA keys, a
- break-glass certificate, the manifest and the paper copy.
- .
- This version has no network service yet.
+ break-glass certificate, the export for ca, the manifest and the paper
+ copy.

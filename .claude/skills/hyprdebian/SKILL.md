@@ -108,7 +108,10 @@ keyboard, and `hd-askpass`, which ssh runs (`man hd-askpass`). The screensaver i
 | `hd-agent` | Sends the report and runs the jobs. | O |
 | `hd-manager` | Makes, signs and lists the jobs, which upgrade or reboot systems. | `jobs` R; `schedule`, `key` O |
 | `hd-dashboard` | Runs the dashboard. | O |
-| `hd-ca vault` | The steps of a session of the offline vault of the Estate CA, on the live ISO with the network unplugged (doc page `Offline vault`). | O |
+| `hd-ca init` | Sets up the issuer of the Estate CA on the console of a fresh `ca` from the export of a vault session (`issuer.age`, its passphrase typed there): the manager keys, the certificates of `ca`, `hd-ca.service`. | O |
+| `hd-ca update` | Takes the new intermediate and the CRL of the root from the export of the yearly renewal on `ca`. | O |
+| `hd-ca serve` | The issuer's HTTPS service on port 443, as `hd-ca.service` runs it; `journalctl -u hd-ca.service` names the caller of every renewal and request. | O |
+| `hd-ca vault` | The steps of a session of the offline vault of the Estate CA, on the live ISO with the network unplugged (doc page `Offline vault`); `hd-ca vault export` writes the export for `ca`. The vault is never opened on `ca`. | O |
 
 ### Other servers
 

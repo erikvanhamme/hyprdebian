@@ -1,0 +1,45 @@
+[Unit]
+Description=HyprDebian issuer of the Estate CA
+Documentation=man:hd-ca(7) man:hd-ca(8)
+After=network.target
+# hd-ca init makes the server certificate; until then there is nothing to serve.
+ConditionPathExists=/var/lib/hd-ca/server/certificate.pem
+
+# The issuer runs as root, the owner of its state folder /var/lib/hd-ca and the CA keys in it, but
+# with no capability but binding to port 443: it reads and writes only its own files, in the one
+# folder it may write.
+[Service]
+ExecStart=/usr/sbin/hd-ca serve
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+UMask=0077
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/hd-ca
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

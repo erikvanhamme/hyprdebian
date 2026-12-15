@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# postinst of hd-ca: enables hd-ca.service and (re)starts it. Until hd-ca init has made the server
+# certificate of ca, the condition of the unit keeps it from starting. The settings stay the
+# defaults of /usr/share/hd-ca/defaults.json until hd-ca init stores the manager keys in the key
+# hd-ca of /etc/hyprdebian/config.json.
+set -euo pipefail
+
+UNIT="hd-ca.service"
+
+# configure is the only action that installs the package; the abort-* actions undo a failed
+# upgrade or removal.
+if [[ "${1:-}" != "configure" ]]; then
+    exit 0
+fi
+
+# The same steps as the ones debhelper adds for a service: the service is enabled on the first
+# installation, by its preset, and keeps the enabled state the admin gave it over upgrades and
+# removals. The unmask undoes the mask of a removal, see the postrm.
+deb-systemd-helper unmask "${UNIT}" > /dev/null || true
+if deb-systemd-helper --quiet was-enabled "${UNIT}"; then
+    deb-systemd-helper enable "${UNIT}" > /dev/null || true
+else
+    deb-systemd-helper update-state "${UNIT}" > /dev/null || true
+fi
+
+if [[ -z "${DPKG_ROOT:-}" && -d /run/systemd/system ]]; then
+    systemctl --system daemon-reload
+    deb-systemd-invoke restart "${UNIT}"
+fi

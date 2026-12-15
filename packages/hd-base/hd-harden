@@ -14,9 +14,9 @@ The package hd-base installs this as /usr/sbin/hd-harden.
     hd-harden --modules                  no loading of the modules of rare network protocols
                                          and old file systems
     hd-harden --zfs                      no setuid programs and device files below /home
-    hd-harden --ufw [--network <cidr>]   ssh, and the dashboard when hd-dashboard is
-                                         installed, from the local IPv4 networks alone, in
-                                         place of from anywhere
+    hd-harden --ufw [--network <cidr>]   ssh, the dashboard when hd-dashboard is installed
+                                         and the issuer when hd-ca is, from the local IPv4
+                                         networks alone, in place of from anywhere
     hd-harden --recpwd                   asks for a recovery password, which the recovery
                                          rows of the boot menu ask for before their shell
     hd-harden --all [--network <cidr>]   all of the above but --recpwd
@@ -35,7 +35,8 @@ nodev those of them that are mounted without, as ZFS only does that for the data
 on. --ufw adds a rule of ufw
 that lets ssh in from each IPv4 network of the interfaces that systemd-networkd configures, or
 from the networks given with --network, and then deletes the rules that let ssh in from
-anywhere; the same for the port of hd-dashboard, when that is installed. --recpwd asks for a
+anywhere; the same for the port of hd-dashboard, when that is installed, and for that of the
+issuer of hd-ca, 443, when that is; port 80 is never opened. --recpwd asks for a
 password of at least 16 characters twice, writes its yescrypt hash, with cost 11 in place of
 the 5 of libxcrypt, to /etc/hyprdebian/hd-base/recovery-password with mode
 0600 and rebuilds the initrds of all kernels, into which the initramfs-tools hook of hd-base copies
@@ -89,11 +90,14 @@ ADMIN_GROUP = "sudo"
 # A service that --ufw lets in from the local networks alone: its name in the messages, its TCP
 # port and the ways a rule of ufw can name it, in lower case.
 SSH = ("ssh", 22, ("ssh", "openssh", "22", "22/tcp"))
-# The settings of hd-dashboard, which has the port of the dashboard: the key hd-dashboard of
-# the configuration over the defaults of the package, which are there when it is installed.
+# The settings of hd-dashboard and hd-ca, which have the ports of the dashboard and the issuer:
+# the key of the package in the configuration over the defaults of the package, which are there
+# when it is installed.
 CONFIG_FILE = "/etc/hyprdebian/config.json"
 DASHBOARD_KEY = "hd-dashboard"
 DASHBOARD_DEFAULTS = "/usr/share/hd-dashboard/defaults.json"
+ISSUER_KEY = "hd-ca"
+ISSUER_DEFAULTS = "/usr/share/hd-ca/defaults.json"
 # An added rule that lets a service in from anywhere, as `ufw show added` prints it, such as
 # "ufw allow SSH": allow or limit, maybe with in, and nothing but the name.
 OPEN_RULE = re.compile(r"ufw ((?:allow|limit)(?: in)? (\S+))")
@@ -454,14 +458,15 @@ def read_json(path):
         return None
 
 
-def dashboard_port(config, defaults):
-    """The port of hd-dashboard: its key of the configuration over its defaults; None when it
-    is not installed, as there are no defaults, or the port is no port."""
+def service_port(config, defaults, key):
+    """The port of the service of a package, hd-dashboard or hd-ca: the key of the package in the
+    configuration over its defaults; None when it is not installed, as there are no defaults,
+    or the port is no port."""
     if not isinstance(defaults, dict):
         return None
     settings = dict(defaults)
-    if isinstance(config, dict) and isinstance(config.get(DASHBOARD_KEY), dict):
-        settings.update(config[DASHBOARD_KEY])
+    if isinstance(config, dict) and isinstance(config.get(key), dict):
+        settings.update(config[key])
     port = settings.get("port")
     if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
         return None
@@ -479,19 +484,23 @@ def service_names(port):
     return tuple(names)
 
 
-def services(config, defaults):
-    """The services that --ufw lets in from the local networks alone: ssh, and the dashboard
-    when hd-dashboard is installed, from the configuration and the defaults of hd-dashboard."""
+def services(config, defaults, issuer_defaults=None):
+    """The services that --ufw lets in from the local networks alone: ssh, the dashboard when
+    hd-dashboard is installed and the issuer when hd-ca is, from the configuration and the
+    defaults of hd-dashboard and of hd-ca. A port is let in once."""
     found = [SSH]
-    port = dashboard_port(config, defaults)
-    if port is not None and port != SSH[1]:
-        found.append(("dashboard", port, service_names(port)))
+    for name, key, package_defaults in (("dashboard", DASHBOARD_KEY, defaults),
+                                        ("issuer", ISSUER_KEY, issuer_defaults)):
+        port = service_port(config, package_defaults, key)
+        if port is not None and port not in [service[1] for service in found]:
+            found.append((name, port, service_names(port)))
     return found
 
 
 def installed_services():
     """The services of this system that --ufw lets in from the local networks alone."""
-    return services(read_json(CONFIG_FILE), read_json(DASHBOARD_DEFAULTS))
+    return services(read_json(CONFIG_FILE), read_json(DASHBOARD_DEFAULTS),
+                    read_json(ISSUER_DEFAULTS))
 
 
 def open_rules(added, names):
@@ -628,7 +637,7 @@ def open_services(added, found):
 
 
 def ufw_state():
-    """The state of --ufw: on when no rule lets ssh or the dashboard in from anywhere, off with
+    """The state of --ufw: on when no rule lets ssh, the dashboard or the issuer in from anywhere, off with
     the services that one does. Only root can read it."""
     if os.geteuid() != 0:
         return "unknown", "only root can read the rules"
@@ -690,8 +699,9 @@ def parse_args(argv=None):
     parser.add_argument("--zfs", action="store_true",
                         help="no setuid programs and device files on the ZFS dataset of /home")
     parser.add_argument("--ufw", action="store_true",
-                        help="let ssh, and the dashboard when hd-dashboard is installed, in "
-                        "from the local IPv4 networks alone, in place of from anywhere")
+                        help="let ssh, the dashboard when hd-dashboard is installed and the "
+                        "issuer when hd-ca is, in from the local IPv4 networks alone, in place "
+                        "of from anywhere")
     parser.add_argument("--recpwd", action="store_true",
                         help="ask for a recovery password of at least 16 characters, which the "
                         "recovery rows of the boot menu ask for before their shell, and rebuild "

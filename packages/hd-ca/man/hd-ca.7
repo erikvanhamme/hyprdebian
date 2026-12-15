@@ -9,13 +9,15 @@ of the estate.
 It issues the certificates of the estate from the X.509 intermediate and the
 online ssh CA keys, revokes them, writes the combined CRL file and the host
 and user KRL, and keeps the issuance log.
-This version holds the library,
-.IR /usr/lib/hd-ca/hd_ca.py ,
+.B hd-ca.service
+serves it over HTTPS on port 443; the commands
+.BR "hd-ca init" ,
+.BR "hd-ca update" ,
+.B hd-ca serve
 and the steps of a vault session,
 .BR "hd-ca vault" ,
-see
-.BR hd-ca (8),
-without a network service.
+are in
+.BR hd-ca (8).
 .PP
 X.509 is done with
 .BR openssl (1);
@@ -61,12 +63,18 @@ What authorises a request goes into the log:
 (an unexpired, unrevoked machine certificate the issuer issued) or
 .BI manager: fingerprint\fR.
 A revocation is never authorised by a machine certificate.
+The machine, server and host certificates of a system, and the upload
+certificate of a build server, Key ID
+.BI hd-buildserver@ host\fR,
+record the system by its full name; those of the FIDO2 keys of the owner
+belong to no system.
 .SH RULES
 The issuer never certifies a public key that it certified before for another
 identity (type and name; the login and upload certificate of one key are one
 identity), never certifies an ssh key in a KRL or the key of a revoked X.509
 certificate, and refuses a request authorised by a machine certificate in the
-CRL.
+CRL, expired, or never issued.
+A renewal of an X.509 certificate needs a new key.
 .SH LISTS
 Lists never expire and nothing is ever taken off them.
 Every revocation writes them again, through a rename, with a higher CRL Number
@@ -83,14 +91,103 @@ signed by it, with
 The revoked ssh public keys, by
 .BR "ssh-keygen \-k" :
 every certificate of a revoked key is revoked, one of the standby CA too.
+.SH SERVICE
+.B hd-ca serve
+listens on port 443 with Python's ssl: TLS 1.3 only, the server certificate of
+.BR ca ,
+a client certificate asked for but not required, and one that is given
+checked against the root and every CRL of
+.IR crl.pem .
+Every connection has a thread of its own, at most
+.B max_connections
+at a time; the handshake runs in that thread, within the deadline of the
+connection.
+.TP
+.BR "GET /crl.pem" ", " /host.krl ", " /user.krl ", " /log
+The lists and the issuance log, to anyone.
+.TP
+.B POST /renew
+A renewal, with the current machine certificate of the system as client
+certificate:
+.B {\(dqtype\(dq: \(dqmachine\(dq, \(dqcsr\(dq: \(dq\fIPEM\fB\(dq}
+or
+.BR server ,
+a new key each time;
+.B {\(dqtype\(dq: \(dqhost\(dq, \(dqpublic_key\(dq: \(dq\fIline\fB\(dq}
+for the same host key of the system;
+.B upload
+for the upload key of the system or a FIDO2 key of the owner;
+.B login
+for a FIDO2 key of the owner.
+Only for identities the system holds.
+The answer has
+.BR type ,
+.BR certificate ,
+.B serial
+and
+.BR not_after .
+.TP
+.B POST /request
+A request signed by a key of
+.B manager_keys
+in the namespace
+.BR hd-ca ,
+in the format of the module
+.B hyprdebian.ca_request
+of hd-base, refused when its time is more than 5 minutes off the clock or its
+nonce was seen:
+.B enrol
+(the certificates of a system for new keys; with
+.B replace
+after a cut-off of its old ones),
+.B enrol-key
+(the login and upload certificate of a FIDO2 key),
+.B cut-off
+(every unexpired certificate of a system; the lists at once and a new TLS
+context) and
+.B revoke-key
+(a key of the owner, by Key ID).
+.PP
+A POST answers JSON, with 200, or with
+.B {\(dqerror\(dq: \(dq\fIreason\fB\(dq}
+and 400, 403, 411, 413 or 500.
+Every renewal and request gives a line in the journal that names the caller:
+its address and its machine certificate or manager key.
+.B systemctl reload hd-ca
+makes a new TLS context with the CRL file and the server certificate as they
+are.
+.SH SETTINGS
+The key
+.B hd-ca
+of
+.IR /etc/hyprdebian/config.json ,
+over
+.IR /usr/share/hd-ca/defaults.json :
+.TP
+.BR listen ", " port
+The address and the port, 0.0.0.0 and 443.
+.TP
+.BR read_seconds ", " connection_seconds
+The timeout of every read and write, 10, and the deadline of a connection,
+handshake included, 30; 0 for none.
+.TP
+.B max_connections
+The most connections at the same time, 64.
+.TP
+.B manager_keys
+The public keys of the managers that may sign requests, which
+.B hd-ca init
+sets.
 .SH ISSUANCE LOG
-One line per issue and per revocation, the canonical JSON of the entry, with
+One line per issue, per revocation and per manager request carried out, the
+canonical JSON of the entry, with
 .BR number ,
 .BR time ,
 .B event
-.RB ( issue
+.RB ( issue ,
+.B revoke
 or
-.BR revoke ),
+.BR request ),
 .BR prev ,
 the SHA-256 of the line before, and
 .BR type ,
@@ -103,11 +200,26 @@ the SHA-256 of the line before, and
 .BR issuer ,
 .BR not_before ,
 .BR not_after ,
-.B authorised_by
-and, for ssh,
+.BR authorised_by ,
+.B system
+when the certificate belongs to one, and, for ssh,
 .B principals
 and
 .BR public_key .
+A request has
+.BR kind ,
+.B name
+or
+.BR key_id ,
+.BR nonce ,
+.B signed
+(its time),
+.B authorised_by
+and, for
+.BR enrol ,
+.B roles
+and
+.BR replace .
 The module
 .B hyprdebian.issuance
 of hd-base checks the chain.
@@ -137,8 +249,38 @@ The published lists.
 The CRL Number and the
 .B krl_version
 last written.
+.TP
+.IR /var/lib/hd-ca/server/key.pem ", " certificate.pem
+The server key of
+.B ca
+(0600) and its certificate, followed by its intermediate.
+.TP
+.IR /etc/hyprdebian/ca/machine/key.pem ", " certificate.pem
+The machine key and certificate of
+.B ca
+(0600).
+.TP
+.I /etc/hyprdebian/ca/
+The anchors and the lists on
+.BR ca ,
+which
+.B hd-ca init
+installs:
+.IR estate-root.pem ,
+.IR host-ca.pub ,
+.IR user-ca.pub ,
+.IR crl.pem ,
+.IR host.krl ,
+.IR user.krl .
+.TP
+.I /usr/lib/systemd/system/hd-ca.service
+Runs
+.BR "hd-ca serve" ,
+as root without any capability but binding to port 443, writing only in
+.IR /var/lib/hd-ca .
 .SH SEE ALSO
 .BR hd-ca (8),
 .BR ssh-keygen (1),
 .BR openssl-crl (1ssl),
-.BR hd-base (7)
+.BR hd-base (7),
+.BR hd-harden (8)

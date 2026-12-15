@@ -2,8 +2,8 @@
 # sudo who can log in with a key, the ~/.ssh of the users below /home that --ssh sets to 0700
 # without following a symlink and the state of ssh they give, the state of a file it writes, the modules that are loaded
 # already, the ZFS dataset of /home and its mounts without nosuid or nodev, the local IPv4
-# networks from networkctl, the services that --ufw limits, among them the port of hd-dashboard,
-# the rules of ufw that let them in from anywhere, the networks of --network, the options that
+# networks from networkctl, the services that --ufw limits, among them the ports of hd-dashboard
+# and hd-ca, the rules of ufw that let them in from anywhere, the networks of --network, the options that
 # --all takes, and --recpwd: the password of at least 16 characters it asks for, the hash with
 # cost 11 it writes, which the mkpasswd of BusyBox in the initrd must accept, and the rebuild of
 # the initrds.
@@ -36,6 +36,7 @@ def load_hd_harden():
 harden = load_hd_harden()
 SSH_NAMES = harden.SSH[2]
 DEFAULTS = {'listen': '0.0.0.0', 'port': 80, 'stale_minutes': 45}
+ISSUER_DEFAULTS = {'listen': '0.0.0.0', 'port': 443, 'manager_keys': []}
 
 
 def address(text, prefix, family=2, scope='global'):
@@ -396,14 +397,14 @@ class TestServices(unittest.TestCase):
 
     def test_dashboard_port_of_config(self):
         config = {'hd-dashboard': {'port': 8080}, 'hd-network': {}}
-        self.assertEqual(harden.dashboard_port(config, DEFAULTS), 8080)
+        self.assertEqual(harden.service_port(config, DEFAULTS, 'hd-dashboard'), 8080)
 
     def test_config_without_dashboard(self):
-        self.assertEqual(harden.dashboard_port({'hd-dashboard': None}, DEFAULTS), 80)
+        self.assertEqual(harden.service_port({'hd-dashboard': None}, DEFAULTS, 'hd-dashboard'), 80)
 
     def test_wrong_port(self):
         for port in (0, 70000, '80', True, None):
-            self.assertIsNone(harden.dashboard_port({'hd-dashboard': {'port': port}}, DEFAULTS))
+            self.assertIsNone(harden.service_port({'hd-dashboard': {'port': port}}, DEFAULTS, 'hd-dashboard'))
 
     def test_dashboard_on_ssh_port(self):
         self.assertEqual(harden.services({'hd-dashboard': {'port': 22}}, DEFAULTS), [harden.SSH])
@@ -411,9 +412,37 @@ class TestServices(unittest.TestCase):
     def test_port_without_service(self):
         self.assertEqual(harden.service_names(48213), ('48213', '48213/tcp'))
 
+    def test_issuer(self):
+        # hd-ca installed: its port 443, and never 80.
+        self.assertEqual(harden.services(None, None, ISSUER_DEFAULTS),
+                         [harden.SSH, ('issuer', 443, ('443', '443/tcp', 'https'))])
+        self.assertEqual(harden.services({'hd-ca': {'port': 8443}}, None, ISSUER_DEFAULTS),
+                         [harden.SSH, ('issuer', 8443, ('8443', '8443/tcp'))])
+
+    def test_no_issuer(self):
+        self.assertEqual(harden.services({'hd-ca': {'port': 443}}, None, None), [harden.SSH])
+
+    def test_dashboard_and_issuer(self):
+        self.assertEqual(harden.services(None, DEFAULTS, ISSUER_DEFAULTS),
+                         [harden.SSH, ('dashboard', 80, ('80', '80/tcp', 'http')),
+                          ('issuer', 443, ('443', '443/tcp', 'https'))])
+
+    def test_issuer_on_the_port_of_the_dashboard(self):
+        config = {'hd-dashboard': {'port': 443}}
+        self.assertEqual(harden.services(config, DEFAULTS, ISSUER_DEFAULTS),
+                         [harden.SSH, ('dashboard', 443, ('443', '443/tcp', 'https'))])
+
 
 class TestOpenServices(unittest.TestCase):
     FOUND = [harden.SSH, ('dashboard', 80, ('80', '80/tcp', 'http'))]
+    WITH_ISSUER = [harden.SSH, ('issuer', 443, ('443', '443/tcp', 'https'))]
+
+    def test_issuer_from_anywhere(self):
+        added = ("ufw allow from 172.16.0.0/16 to any port 22 proto tcp\n"
+                 "ufw allow https\n"
+                 "ufw allow 80/tcp\n")
+        self.assertEqual(harden.open_services(added, self.WITH_ISSUER), ['issuer'])
+        self.assertEqual(harden.open_rules(added, self.WITH_ISSUER[1][2]), [['allow', 'https']])
 
     def test_dashboard_from_anywhere(self):
         added = ("ufw allow from 172.16.0.0/16 to any port 22 proto tcp\n"

@@ -1,7 +1,7 @@
 ## Introduction
 The package `hd-ca` is the issuer of the Estate CA, see [ADR 0008](../adr/0008-always-on-issuer-with-offline-root.md). It runs on the system `ca` of the estate and nowhere else. It issues the certificates of the estate from the X.509 intermediate and the online ssh CA keys, revokes them, writes the combined CRL file and the two KRLs that every system fetches, and keeps the issuance log, see [ADR 0011](../adr/0011-issuance-log-is-the-source-of-truth.md).
 
-This version holds the library of the issuer, `/usr/lib/hd-ca/hd_ca.py`, and the command `hd-ca` with the steps of a session of the offline vault, `hd-ca vault`, see [Offline vault](../HyprDebian/Offline%20vault.md) for the procedures. It has no network service yet. The service on port 443 and `hd-ca init`, which fills the state folder from the offline vault, follow.
+`hd-ca.service` serves it over HTTPS on port 443 (TLS-2): the lists and the log to anyone (CA-11), renewals to every system proven by its current machine certificate (CA-8), and enrolments, cut-offs and revocations on requests signed by a manager key (CA-9). `hd-ca init` sets it up on the console of a fresh `ca` from the export of a session of the offline vault (CA-15), `hd-ca update` takes the new intermediate of the yearly renewal from the export of that session, and `hd-ca vault` does the steps of a session of the offline vault, see [Offline vault](../HyprDebian/Offline%20vault.md) for the procedures.
 
 The package comes with the man pages `man 7 hd-ca`, its files and formats, and `man 8 hd-ca`, the command.
 
@@ -12,7 +12,7 @@ cd packages/hd-ca
 make deb
 ```
 
-This builds `build/hd-ca_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `openssl` 3.4 or later, `openssh-client` for `ssh-keygen`, and `hd-base` 2.1 or later, which depends on `openssl` and `openssh-client` itself, so hd-ca brings no package of its own, whose module `hyprdebian.issuance` holds the format of the issuance log, see [hd-base](hd-base.md#issuance-log). It has no maintainer scripts: an installation sets nothing up, and nothing of the state folder is ever removed, not even on a purge. Install it with:
+This builds `build/hd-ca_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `openssl` 3.4 or later, `openssh-client` for `ssh-keygen`, `age`, to decrypt the export of the offline vault for `hd-ca init` and `hd-ca update`, `systemd`, and `hd-base` 2.2 or later, which depends on `openssl` and `openssh-client` itself, so hd-ca brings only `age` of its own. The offline vault is never opened on `ca`. hd-base has the modules `hyprdebian.issuance`, the format of the issuance log, and `hyprdebian.ca_request`, the format of the manager requests, see [hd-base](hd-base.md#issuance-log). The postinst enables `hd-ca.service` and (re)starts it, which does nothing until `hd-ca init` has made the server certificate; the prerm stops it on a removal; the postrm masks it on a removal, and on a purge removes the settings, the key `hd-ca` of `/etc/hyprdebian/config.json`. Nothing of the state folder is ever removed, not even on a purge. Install it with:
 ```
 sudo apt install ./build/hd-ca_<version>_all.deb
 ```
@@ -23,19 +23,31 @@ packages/hd-ca/Makefile
 packages/hd-ca/version.json
 packages/hd-ca/hd-ca
 packages/hd-ca/lib/hd_ca.py
+packages/hd-ca/lib/hd_ca_init.py
+packages/hd-ca/lib/hd_ca_service.py
 packages/hd-ca/lib/hd_ca_vault.py
+packages/hd-ca/defaults.json
+packages/hd-ca/hd-ca.service
 packages/hd-ca/deb/control
+packages/hd-ca/deb/postinst
+packages/hd-ca/deb/prerm
+packages/hd-ca/deb/postrm
 packages/hd-ca/man/hd-ca.7
 packages/hd-ca/man/hd-ca.8
 packages/hd-ca/tests/test_ca.py
+packages/hd-ca/tests/test_service.py
 packages/hd-ca/tests/test_vault.py
 ```
 
 | File | Installed as | |
 | --- | --- | --- |
-| `hd-ca` | `/usr/sbin/hd-ca` | The command. Run from the repository, it takes the library from `lib/` and `hyprdebian.issuance` from `../hd-base/lib`. |
-| `lib/hd_ca.py` | `/usr/lib/hd-ca/hd_ca.py` | The library of the issuer. It imports `hyprdebian.issuance` of hd-base only when it reads or writes the issuance log. |
+| `hd-ca` | `/usr/sbin/hd-ca` | The command. Run from the repository, it takes the library from `lib/` and the `hyprdebian` modules from `../hd-base/lib`. |
+| `lib/hd_ca.py` | `/usr/lib/hd-ca/hd_ca.py` | The library of the issuer. It imports `hyprdebian.issuance` and `hyprdebian.ca_request` of hd-base only when it reads or writes the issuance log or carries out a request. |
+| `lib/hd_ca_service.py` | `/usr/lib/hd-ca/hd_ca_service.py` | The HTTPS service of `hd-ca serve`. |
+| `lib/hd_ca_init.py` | `/usr/lib/hd-ca/hd_ca_init.py` | What `hd-ca init` and `hd-ca update` do. |
 | `lib/hd_ca_vault.py` | `/usr/lib/hd-ca/hd_ca_vault.py` | What the steps of `hd-ca vault` do, on the folder of the offline vault. |
+| `defaults.json` | `/usr/share/hd-ca/defaults.json` | The default settings of the service. |
+| `hd-ca.service` | `/usr/lib/systemd/system/hd-ca.service` | Runs `hd-ca serve`, once `hd-ca init` made the server certificate. |
 
 The live ISO has the files of hd-ca too, unpacked by `livecd/build.sh` without its dependencies, for the sessions of the offline vault: it has no hd-base, and `hd-ca vault` needs nothing of it, see [Live cd](../Livecd/Overview.md).
 
@@ -61,11 +73,14 @@ Everything of the issuer is in `/var/lib/hd-ca`, which only root can read (0700)
 | `host.krl`, `user.krl` | The host KRL and the user KRL, published. |
 | `counters` | The CRL Number and the `krl_version` of the lists last written, two numbers on one line. |
 | `lock` | The lock that every change holds, so one is made at a time. |
+| `server/key.pem`, `server/certificate.pem` | The server key of `ca` (0600) and its server certificate followed by its intermediate, which the service presents (TLS-3). `hd-ca init` makes them. |
 
 Every file is written whole or not at all, through a temporary file and a rename; the log only by appending a line. The issuer keeps no other record: what it issued and revoked is read from the log, after its chain is checked, so a broken log stops it.
 
 ## Certificates
 Every certificate lasts 12 weeks from the time it is signed, and starts 5 minutes before it, for clocks that are a little behind; an X.509 certificate ends no later than its intermediate. Every request names what authorises it, which goes into the log: `console`, the owner at the console of `ca`; `machine:<serial>`, the current machine certificate of a system, which must be one the issuer issued, unexpired and not revoked; or `manager:<fingerprint>`, a manager key by its `SHA256:` fingerprint.
+
+A certificate also records the system it belongs to, by its full name, when it has one: the machine, server and host certificates of a system, and the upload certificate of a build server, Key ID `hd-buildserver@<host>`. The certificates of the owner's FIDO2 keys belong to no system. A renewal is for the identities of its own system, and a cut-off takes every certificate of the system.
 
 | Type | Signed by | Key | Name | Contents |
 | --- | --- | --- | --- | --- |
@@ -82,6 +97,8 @@ The issuer refuses (CA-10):
 - A public key it certified before for another identity. The identity of a certificate is its type and name, but the login and the upload certificate of one user key are one identity, by its Key ID. So a host key cannot become the key of another host or a user key, and a machine key cannot become a server key.
 - An ssh key in a KRL, and the key of a revoked X.509 certificate.
 - A request authorised by a machine certificate whose serial is in a CRL, that has expired, or that it never issued.
+- A renewal of an X.509 certificate for a key it certified before (CRT-3), and a renewal of an identity the system does not hold: see [Renewals](#renewals).
+- A manager request more than 5 minutes off its clock, or whose nonce it has seen: see [Manager requests](#manager-requests).
 
 A revocation is authorised by `console` or a manager key, never by a machine certificate.
 
@@ -101,7 +118,7 @@ ssh-keygen -Q -f user.krl ~/.ssh/id_ed25519_sk-cert.pub
 `openssl crl` shows the first CRL of the file only, that of the root.
 
 ## Issuance log
-The issuance log, `log`, has one entry per issue and per revocation (AUD-1), one line each, in the format of [hd-base](hd-base.md#issuance-log): the canonical JSON of the entry, with `number`, `time`, `event` and `prev`, the hash of the entry before. The issuer adds:
+The issuance log, `log`, has one entry per issue and per revocation (AUD-1), and one per manager request the issuer carried out, one line each, in the format of [hd-base](hd-base.md#issuance-log): the canonical JSON of the entry, with `number`, `time`, `event` and `prev`, the hash of the entry before. The issuer adds:
 
 | Field | `issue` | `revoke` of an X.509 certificate | `revoke` of an ssh key |
 | --- | --- | --- | --- |
@@ -116,8 +133,21 @@ The issuance log, `log`, has one entry per issue and per revocation (AUD-1), one
 | `issuer` | X.509: the serial of the intermediate; ssh: the fingerprint of the CA key | X.509: the intermediate | |
 | `not_before`, `not_after` | the validity, Unix timestamps | | |
 | `authorised_by` | `console`, `machine:<serial>` or `manager:<fingerprint>` | `console` or `manager:<fingerprint>` | the same |
+| `system` | the full name of the system the certificate belongs to; left out for the keys of the owner | | |
 
-The library also gives every certificate of a name with its state, `valid`, `expired` or `revoked`, for the cut-off.
+A manager request the issuer carried out is an entry with `event` `request`, written before the issues and revocations it led to, which name the same manager key:
+
+| Field | |
+| --- | --- |
+| `kind` | `enrol`, `enrol-key`, `cut-off` or `revoke-key` |
+| `name` | `enrol` and `cut-off`: the full name of the system |
+| `key_id` | `enrol-key` and `revoke-key`: the Key ID of the FIDO2 key |
+| `roles`, `replace` | `enrol`: the roles of the system and whether it cut off its certificates first |
+| `nonce` | the nonce of the request; the issuer refuses a request whose nonce is in the log |
+| `signed` | the time of the request, when the manager signed it |
+| `authorised_by` | `manager:<fingerprint>`, the key that signed it |
+
+The library also gives every certificate of a name with its state, `valid`, `expired` or `revoked`.
 
 ## The library
 ```python
@@ -137,9 +167,98 @@ issued = issuer.issue_upload("erik@fido-a", public_key, "manager:SHA256:...")
 issuer.revoke_certificate(serial, "manager:SHA256:...")
 issuer.revoke_key(public_key, "manager:SHA256:...")
 issuer.certificates("beast.example.net")
+issued = issuer.renew(machine_serial, "machine", csr_pem)   # a renewal, see Renewals
+answer = issuer.request(request, "SHA256:...")             # a verified manager request
 ```
 
 An issue returns `Issued`: `certificate`, the PEM of the certificate and its intermediate, or the line of the ssh certificate, and `entry`, its entry in the log. A revocation returns its entry, or `None` when it was revoked already. The library raises `RefusedError` for a refusal of the rules, `IssuerError` for anything else it cannot do, and `hyprdebian.issuance.LogError` when the chain of the log is broken.
+
+## Setting up ca: hd-ca init
+The offline vault is opened only on the live ISO with the network unplugged (VLT-2), never on `ca`. What the issuer takes from it leaves the session as the export, `issuer.age` on the plain stick, which `hd-ca vault export` writes, see [Offline vault](../HyprDebian/Offline%20vault.md#init): a tar.gz of `root.pem`, `root-crl.pem`, every intermediate with its key, the online ssh CA keys `host-ca` and `user-ca` with their `.pub` files, and the `.pub` files of the standby keys for the anchors. Never `root.key` or a standby private key. `age -p` encrypts it under a passphrase of this one transfer: left empty, `age` makes one of 10 words and prints it, and the owner writes it down, takes it to the console of `ca`, and throws it away after `hd-ca init`. The vault passphrase is never typed on `ca`. The passphrase guards the private keys while they are on the plain stick, also in what a flash stick keeps of a deleted file; they are on `ca` anyway (CA-7).
+
+`ca` is installed fresh from a 2.0 ISO, with the host name `ca` and the estate domain of the vault as `domain` of `hd-network`. Then, on its console, with the plain stick at `/mnt/transfer` holding the export and the public keys of the managers in a file, one per line:
+```
+sudo hd-ca init /mnt/transfer/issuer.age --manager-keys /mnt/transfer/manager_keys
+```
+
+It checks the host name, the domain of the system, the manager keys, the Ed25519 host key, and that the issuer has issued nothing yet, so it runs once; then `age -d` asks for the passphrase of the export, decrypts it in memory, never on a disk, and it checks that the root of the export is for the domain of the system and that the export holds nothing but the files above. Then (CA-15):
+1. The issuer takes `root.pem`, `root-crl.pem`, every intermediate and the online ssh CA keys `host-ca` and `user-ca` into its state folder.
+2. The manager keys go into `manager_keys` of the key `hd-ca` of `/etc/hyprdebian/config.json` (ENR-12).
+3. The certificates of `ca` itself, authorised by `console`: a new machine key and certificate in `/etc/hyprdebian/ca/machine/` (`key.pem`, `certificate.pem`, root 0600), a new server key and certificate in `/var/lib/hd-ca/server/`, and a host certificate for `/etc/ssh/ssh_host_ed25519_key` in `/etc/ssh/ssh_host_ed25519_key-cert.pub`. The owner at the console is the approval: `ca` is the only system that certifies itself.
+4. The anchors in `/etc/hyprdebian/ca/`, as enrolment installs them on every other system: `estate-root.pem`, `host-ca.pub` and `user-ca.pub` (the online and the standby key), and the lists `crl.pem`, `host.krl` and `user.krl`.
+5. It enables and starts `hd-ca.service`, and prints `https://ca.<domain>/`.
+
+After the yearly renewal of the intermediate, `hd-ca update` takes the new intermediate and the CRL of the root from the export of that session, under a new passphrase, and reloads the service:
+```
+sudo hd-ca update /mnt/transfer/issuer.age
+```
+
+It refuses an export of another root, and a CRL of the root older than the one the issuer has. After an issuer compromise `ca` is installed fresh instead, and `hd-ca init` runs again.
+
+## The service
+`hd-ca.service` runs `hd-ca serve` on port 443, with Python's `ssl` and no proxy in front (TLS-2): TLS 1.3 only, with the server certificate of `ca` in `/var/lib/hd-ca/server/`. It asks every client for a certificate without requiring one, one port for everything, and checks one that is given against the X.509 root and every CRL of the combined CRL file: a revoked, expired or foreign certificate, or one without `clientAuth`, fails the handshake. The intermediates are not trusted on their own: a client sends its own with its certificate.
+
+| Request | | |
+| --- | --- | --- |
+| `GET /crl.pem`, `/host.krl`, `/user.krl`, `/log` | anyone, no client certificate | The combined CRL file, the KRLs and the issuance log, as in the state folder (CA-11). |
+| `POST /renew` | a machine certificate | A renewal, see [Renewals](#renewals). |
+| `POST /request` | a manager key | A manager request, see [Manager requests](#manager-requests). |
+
+Everything else is 404. A POST answers JSON: the answer with 200, or `{"error": "<reason>"}` with 400 for a malformed body or something the issuer cannot do, 403 for a refusal, 411, 413 for a body over 64 KiB, or 500 when the issuer fails. Every renewal and request writes one line in the journal with the address of the caller, the machine certificate or manager key behind it, and what the issuer issued, revoked or refused (AUD-5):
+```
+journalctl -u hd-ca.service
+```
+
+Each connection is served in a thread of its own, at most `max_connections` at the same time; one more is closed at once, without a thread or a line in the journal. The TLS handshake runs in the thread of the connection, never in the accept loop: every read and write, of the handshake too, times out after `read_seconds`, and the connection is shut down `connection_seconds` after it was accepted, whatever it is doing (EST-8), as hd-dashboard does. A failed handshake, a timeout or the deadline give one line in the journal, no traceback.
+
+The service takes a new TLS context, with the CRL file and the server certificate as they are, on `systemctl reload hd-ca.service`, which the revocation fetch and the renewal of hd-base send, and at once after every manager request that changed the lists: a cut-off system cannot renew anything from that moment (REV-8). When the new context cannot be made, the old one stays and the journal says why.
+
+The unit runs as root, the owner of the state folder and the CA keys in it, with no capability but binding to port 443 (`CapabilityBoundingSet=CAP_NET_BIND_SERVICE`), so it reads and writes only files of root. `ProtectSystem=strict` leaves `/var/lib/hd-ca` the one folder it may write; it has its own `/tmp`, no home folders, no devices, the system calls of `@system-service` and the address families of IPv4, IPv6 and Unix sockets. `ConditionPathExists` keeps it from starting before `hd-ca init`. `hd-harden --ufw` lets port 443 in from the local networks alone; nothing listens on port 80 (TLS-1).
+
+### Settings
+The settings are the key `hd-ca` of `/etc/hyprdebian/config.json`; a setting that is not there has its value from `/usr/share/hd-ca/defaults.json`.
+
+| Setting | Default | |
+| --- | --- | --- |
+| `listen` | `0.0.0.0` | The address to listen on. |
+| `port` | `443` | The port. |
+| `read_seconds` | `10` | The timeout of every read and write, 0 for none. |
+| `connection_seconds` | `30` | The deadline of a connection, handshake included, 0 for none; not below `read_seconds`. |
+| `max_connections` | `64` | The most connections served at the same time. |
+| `manager_keys` | `[]` | The public keys of the managers, each as one line of a `.pub` file, that may sign requests. `hd-ca init` sets them. They are never signed by the CA (RULE-8). |
+
+Change them with `hd-config-update`, which replaces the key as a whole, so the manager keys go with it, and restart the service:
+```
+sudo hd-config-update hd-ca '{"max_connections": 32, "manager_keys": ["ssh-ed25519 AAAA... mgr"]}'
+sudo systemctl restart hd-ca.service
+```
+
+## Renewals
+`POST /renew` renews a certificate without anyone present, for a system proven by its current, unrevoked machine certificate as client certificate, and only for an identity the system already holds (CA-8, CRT-3). The system is the one the issuance log names for the serial of that certificate. The body names the type and the key:
+```
+{"type": "machine", "csr": "-----BEGIN CERTIFICATE REQUEST-----\n..."}
+{"type": "host", "public_key": "ssh-ed25519 AAAA..."}
+```
+
+| Type | Body | Issued when |
+| --- | --- | --- |
+| `machine` | `csr` | always, for a key the issuer never certified: a new key at every renewal |
+| `server` | `csr` | the system holds a server certificate that is not revoked; also a new key |
+| `host` | `public_key` | the key is that of a host certificate of the system that is not revoked: the same key |
+| `upload` | `public_key` | the key is that of an upload certificate of the system, or of a FIDO2 key of the owner that is not revoked |
+| `login` | `public_key` | the key is a FIDO2 key of the owner that a manager enrolled and nobody revoked |
+
+The answer is `{"type": ..., "certificate": ..., "serial": ..., "not_after": ...}`: the PEM of the certificate followed by its intermediate, or the line of the ssh certificate. The login and upload certificates of the owner are what `hd-ssh-renew` asks for on a system with hd-desktop; every system with a valid machine certificate may ask for them, as they are worth nothing without the FIDO2 key. A system whose machine certificate expired or was revoked renews nothing: the handshake refuses it, and so does the issuer (CRT-6).
+
+## Manager requests
+`POST /request` carries out what only a manager may ask (CA-9): a request in the format of [hd-base](hd-base.md#ca-requests), signed with `ssh-keygen -Y sign` in the namespace `hd-ca` by a key of `manager_keys`. A signature in another namespace, such as that of a job, `hd-job`, is refused, and so is the reverse. The issuer refuses a request whose time is more than 5 minutes off its clock, or whose nonce it has seen: in its log, or in memory for one it refused. It writes every request it carries out into the log, then does it, all under the lock of the state folder.
+
+| Kind | Fields | What the issuer does | Answer |
+| --- | --- | --- | --- |
+| `enrol` | `name`, `roles`, `replace`, `machine`, `server`, `host`, `upload` | Issues the certificates of a system for new keys: `machine` and `server` certificate signing requests, `host` and `upload` public keys, each or `null`. With a machine key it is a whole enrolment, which needs a host key too and is refused while the name holds any valid certificate, unless `replace`, which cuts them off first (ENR-9). Without one it adds the identities of a role added later to a system with a valid machine certificate, each refused when the system holds a valid one (ENR-8). Every key must be new to the system. | the certificates by type, `null` for those not asked, and with `replace` what the cut-off revoked |
+| `enrol-key` | `key_id`, `public_key` | Issues the login and the upload certificate of a FIDO2 key of the owner, Key ID `<user>@<key name>`. A Key ID is used once: a replacement key gets a new one (REV-11). | `login`, `upload` |
+| `cut-off` | `name` | Revokes every certificate of the system that has not expired: the machine and server certificates by serial, the keys of its host and upload certificates in the KRLs; the keys of the owner are not touched. Writes the lists at once and takes a new TLS context (REV-8). | `revoked`, `crl_number`, `krl_version` |
+| `revoke-key` | `key_id` | Revokes the key of the owner with the Key ID in the user KRL (REV-11). | `revoked`, `crl_number`, `krl_version` |
 
 ## The steps of a vault session
 `hd-ca vault` does the steps of a session of the offline vault on its folder, the mounted LUKS2 stick on the live ISO, see `man 8 hd-ca` and [Offline vault](../HyprDebian/Offline%20vault.md) for the procedures around them. It uses the same functions of the library for X.509, `sign_certificate` and `sign_crl`, so the root signs an intermediate as an intermediate signs a certificate.
@@ -153,12 +272,13 @@ An issue returns `Issued`: `certificate`, the PEM of the certificate and its int
 | `compromise <vault>` | A new CRL of the root that revokes every intermediate of the offline vault, a new intermediate, and new online and standby ssh CA keys. |
 | `anchors <vault> <folder>` | `estate-root.pem`, `host-ca.pub` and `user-ca.pub`, each `.pub` with the online and then the standby key, for the first manager. |
 | `check <vault> [--same <other> \| --part-of <other>]` | The manifest, and the comparison with a copy or a vault restored from paper. |
+| `export <vault> <folder>` | The export for the issuer on `ca`, `issuer.age` (0600): a tar.gz of `root.pem`, `root-crl.pem`, the intermediates with their keys, the online ssh CA keys and the `.pub` files of the standby keys, encrypted with `age -p -a` under a passphrase of this one transfer, which `age` makes when it is left empty. Never `root.key` or a standby private key; an existing file is never overwritten. |
 | `paper <vault> <folder>` | The paper copy: a tar.gz of `root.key`, `root.pem`, `root-crl.pem` and the standby ssh CA keys, encrypted with `age -p -a`, as `paper.age`, `paper.txt` (numbered lines with a check of 4 hex digits each), QR codes of 10 lines (`paper-<n>.png`) and `paper.html`. |
 | `restore <folder> <file>...` | A vault of the keys of a paper copy, from the typed text, `paper.age` or photos of the QR codes (`zbarimg`), with its manifest. |
 
 Every step checks the manifest `SHA256SUMS` of the offline vault first and refuses one that does not match: a file changed, missing, or not in it, a symlink, anything but plain files and folders; `lost+found` of the file system is left out. A step that changes the offline vault appends a line to `history` and writes the manifest again. The private keys are 0600, the folder 0700; temporary files of openssl are in a temporary folder, in memory on the live ISO, and gone when the command ends.
 
-The files of the offline vault that the issuer takes have the names of its state folder: `root.pem`, `root-crl.pem`, `intermediates/<serial>.pem` and `.key`, `host-ca`, `user-ca`, so `hd-ca init` gives them to `setup`, `add_intermediate` and `set_ssh_ca` as they are. The paper copy and `restore` need `age`, `qrencode` and `zbarimg`, which the live ISO has; hd-ca does not depend on them, as `ca` never makes a paper copy.
+The files of the offline vault that the issuer takes have the names of its state folder: `root.pem`, `root-crl.pem`, `intermediates/<serial>.pem` and `.key`, `host-ca`, `user-ca`, so the export holds them under the same names and `hd-ca init` gives them to `setup`, `add_intermediate` and `set_ssh_ca` as they are. `hd_ca_vault.Export` reads an export into memory and refuses any other file in it, `root.key` and the standby private keys first. The export, the paper copy and `restore` need `age`, the paper copy and `restore` also `qrencode` and `zbarimg`, which the live ISO has; hd-ca depends on `age` alone, as `ca` never makes a paper copy.
 
 ## Tests
 ```
@@ -166,6 +286,8 @@ cd packages/hd-ca
 make test
 ```
 
-The tests need `ssh-keygen`, `openssl` and `curl`. They make a test vault in a temporary directory with `openssl` and `ssh-keygen`, a root for `hdtest.internal` with its CRL, intermediates and ssh CA keys, and check each certificate type with `openssl verify` against the test root and with `ssh-keygen -L`; the combined CRL with `openssl crl`, `openssl verify -crl_check_all` and `curl --crlfile` against a local TLS server, which it refuses once its certificate is revoked; the KRLs with `ssh-keygen -Q`, also for a certificate of a standby CA; the refusals of the rules; and that an edited or removed entry of the log is found.
+The tests need `ssh-keygen`, `openssl` and `curl`, and take the `hyprdebian` modules from `../hd-base/lib`. They make a test vault in a temporary directory with `openssl` and `ssh-keygen`, a root for `hdtest.internal` with its CRL, intermediates and ssh CA keys, and check each certificate type with `openssl verify` against the test root and with `ssh-keygen -L`; the combined CRL with `openssl crl`, `openssl verify -crl_check_all` and `curl --crlfile` against a local TLS server, which it refuses once its certificate is revoked; the KRLs with `ssh-keygen -Q`, also for a certificate of a standby CA; the refusals of the rules; and that an edited or removed entry of the log is found.
 
-`tests/test_vault.py` makes an offline vault with `hd-ca vault init` in a temporary directory and checks the root, the intermediates and the root CRL with `openssl`, the name constraint with a certificate outside the domain, that the issuer of the library takes over the files of the offline vault and signs with the newest intermediate, the renewal and the removal of expired intermediates, the manifest and the comparison of copies, the break-glass certificate with `ssh-keygen -L` and a login to an `sshd` of the user on a free port that trusts only the standby user CA, the compromise with `openssl verify -crl_check`, and the paper copy: the archive, the checks of typed lines and the QR codes, and a paper copy made with `age -p` in a pseudo terminal and restored from the text and from the QR codes. The login test is skipped without `/usr/sbin/sshd`, and the paper copy test without `age`, `qrencode` or `zbarimg`.
+`tests/test_vault.py` makes an offline vault with `hd-ca vault init` in a temporary directory and checks the root, the intermediates and the root CRL with `openssl`, the name constraint with a certificate outside the domain, that the issuer of the library takes over the files of the offline vault and signs with the newest intermediate, the renewal and the removal of expired intermediates, the manifest and the comparison of copies, the break-glass certificate with `ssh-keygen -L` and a login to an `sshd` of the user on a free port that trusts only the standby user CA, the compromise with `openssl verify -crl_check`, the export (what it holds and never holds, the anchors from it, the refusal of an archive with `root.key`, a standby private key or another file, and an export made with `age -p` in a pseudo terminal under the passphrase `age` makes, decrypted with it and refused with another), and the paper copy: the archive, the checks of typed lines and the QR codes, and a paper copy made with `age -p` in a pseudo terminal and restored from the text and from the QR codes. The login test is skipped without `/usr/sbin/sshd`, the export with `age` without `age`, and the paper copy test without `age`, `qrencode` or `zbarimg`.
+
+`tests/test_service.py` makes an offline vault with `hd_ca_vault` and runs `hd-ca init` on its export, not encrypted, with the anchors, the server certificate, the host key and the configuration in the temporary directory, then runs the service on a free port of localhost in a thread. It checks the files and modes of `init`, that the key of the root never reaches the issuer, the certificates of `ca` with `openssl verify` and `ssh-keygen -L`, and its refusals: another host name, another domain, bad manager keys, a missing export and a file that is not one, a second run; `hd-ca update` with a new intermediate, an export of another root, and before `init`; the open reads with Python's `ssl` and `curl --cacert`, a client limited to TLS 1.2 refused; each type of renewal and its refusals (the same X.509 key, a server or host certificate the system does not hold, the upload key of another system, a key nobody enrolled, no client certificate, the server certificate of `ca`, a certificate of another root, a revoked and an expired machine certificate); each kind of request with its log entries and lines of the journal, the refusals of `enrol` with and without `replace`, `enrol-key`, `revoke-key` and `cut-off`; a request 301 seconds off the clock, a nonce seen before (also after a restart, from the log), a signature in the namespace `hd-job` and a key that is not a manager key; the deadline of a connection that never starts its handshake, the read timeout in the handshake, the cap on connections, a reload with a new server certificate and one that keeps the old context; and the settings.

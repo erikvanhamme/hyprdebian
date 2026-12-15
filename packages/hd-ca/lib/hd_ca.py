@@ -103,6 +103,13 @@ def issuance_module():
     return issuance
 
 
+def ca_request_module():
+    """The module hyprdebian.ca_request of hd-base, the format of the manager requests, imported
+    only when a request is carried out, as issuance_module."""
+    from hyprdebian import ca_request
+    return ca_request
+
+
 def generalized_time(timestamp):
     """A time for openssl: YYYYMMDDHHMMSSZ, in UTC."""
     return datetime.datetime.fromtimestamp(int(timestamp), datetime.timezone.utc).strftime("%Y%m%d%H%M%SZ")
@@ -349,6 +356,41 @@ def write_file(path, data, mode):
         os.close(directory_fd)
 
 
+def csr_key(csr_pem):
+    """The public key of a certificate signing request whose signature checks, in PEM, and its
+    fingerprint. Raises IssuerError for another request or a key of another type."""
+    if isinstance(csr_pem, str):
+        csr_pem = csr_pem.encode()
+    try:
+        public_key = openssl(["req", "-noout", "-verify", "-pubkey"], input=csr_pem)
+    except IssuerError:
+        raise IssuerError("the request is not a certificate signing request whose signature "
+                          "checks") from None
+    key_type, fingerprint = public_key_info(public_key)
+    if key_type not in X509_KEY_TYPES:
+        raise IssuerError(f"the key is of type {key_type}, not EC on P-256 or P-384 or Ed25519")
+    return public_key, fingerprint
+
+
+def ssh_request(type_, name, public_key):
+    """Checks the name and the public key of an ssh certificate of a type: an Ed25519 host key, or
+    for login and upload certificates a user key and a Key ID <user>@<key name>, whose user may
+    log in for a login certificate. Returns the public key without its comment and its
+    fingerprint; the full name of a host is the issuer's to check."""
+    if type_ not in SSH_TYPES:
+        raise IssuerError(f"the ssh type is host, login or upload, not {type_}")
+    if not isinstance(name, str):
+        raise IssuerError("the name is not text")
+    if type_ != "host":
+        user, _, key_name = name.partition("@")
+        if not KEY_NAME.match(user) or not KEY_NAME.match(key_name):
+            raise IssuerError(f"{name} is not a Key ID of the form <user>@<key name>")
+        if type_ == "login" and (not LOGIN.match(user) or user in REFUSED_LOGINS):
+            raise IssuerError(f"{user} is not a login name that gets a login certificate")
+    public, _, fingerprint = ssh_public_key(public_key, HOST_KEY_TYPES if type_ == "host" else USER_KEY_TYPES)
+    return public, fingerprint
+
+
 class Index:
     """What the issuance log says: the certificates issued and the revocations, for the rules."""
 
@@ -365,8 +407,12 @@ class Index:
         self.revoked_x509_keys = set()
         # The revoked ssh keys of each KRL: fingerprint -> public key.
         self.revoked_keys = {"host": {}, "user": {}}
+        # The nonces of the manager requests the issuer carried out.
+        self.nonces = set()
         for entry in chain.entries:
-            if entry["event"] == "issue":
+            if entry["event"] == "request":
+                self.nonces.add(entry["nonce"])
+            elif entry["event"] == "issue":
                 self.issued.append(entry)
                 self.identities[entry["key"]].add(identity(entry["type"], entry["name"]))
                 if entry["type"] in X509_TYPES:
@@ -382,6 +428,27 @@ class Index:
 
     def key_revoked(self, fingerprint):
         return any(fingerprint in keys for keys in self.revoked_keys.values())
+
+    def revoked(self, entry):
+        """True when the certificate of an issue entry is revoked: its serial for X.509, its key
+        for ssh."""
+        if entry["type"] in X509_TYPES:
+            return entry["serial"] in self.revoked_serials
+        return self.key_revoked(entry["key"])
+
+    def state(self, entry, now):
+        """The state of the certificate of an issue entry: valid, expired or revoked."""
+        if self.revoked(entry):
+            return "revoked"
+        if entry["not_after"] <= now:
+            return "expired"
+        return "valid"
+
+    def of_system(self, name):
+        """The issue entries of the certificates of a system: those of its full name, and those
+        whose system it is, such as the upload certificate of a build server."""
+        return [entry for entry in self.issued
+                if entry["name"] == name or entry.get("system") == name]
 
 
 def identity(type_, name):
@@ -570,33 +637,27 @@ class Issuer:
         for entry in index.issued:
             if name is not None and entry["name"] != name:
                 continue
-            if entry["type"] in X509_TYPES:
-                revoked = entry["serial"] in index.revoked_serials
-            else:
-                revoked = index.key_revoked(entry["key"])
-            if revoked:
-                state = "revoked"
-            elif entry["not_after"] <= now:
-                state = "expired"
-            else:
-                state = "valid"
-            found.append(dict(entry, state=state))
+            found.append(dict(entry, state=index.state(entry, now)))
         return found
 
     # The rules.
 
     def _check_authority(self, index, authorised_by):
+        """Checks what authorises a request. Returns the issue entry of the machine certificate
+        for machine:<serial>, None for the others."""
         if not isinstance(authorised_by, str) or not AUTHORISED_BY.match(authorised_by):
             raise IssuerError("the authority is not console, machine:<serial> or manager:<fingerprint>")
-        if authorised_by.startswith("machine:"):
-            serial = authorised_by[len("machine:"):]
-            if serial in index.revoked_serials:
-                raise RefusedError(f"the machine certificate {serial} is revoked")
-            entry = index.x509.get(serial)
-            if entry is None or entry["type"] != "machine":
-                raise RefusedError(f"the issuer never issued the machine certificate {serial}")
-            if entry["not_after"] <= self.now():
-                raise RefusedError(f"the machine certificate {serial} has expired")
+        if not authorised_by.startswith("machine:"):
+            return None
+        serial = authorised_by[len("machine:"):]
+        if serial in index.revoked_serials:
+            raise RefusedError(f"the machine certificate {serial} is revoked")
+        entry = index.x509.get(serial)
+        if entry is None or entry["type"] != "machine":
+            raise RefusedError(f"the issuer never issued the machine certificate {serial}")
+        if entry["not_after"] <= self.now():
+            raise RefusedError(f"the machine certificate {serial} has expired")
+        return entry
 
     def _check_key(self, index, fingerprint, type_, name):
         """CA-10: a key certified before for another identity, or revoked, is refused."""
@@ -620,50 +681,48 @@ class Issuer:
 
     # X.509.
 
-    def issue_x509(self, type_, name, csr_pem, authorised_by):
+    def issue_x509(self, type_, name, csr_pem, authorised_by, system=None):
         """Issues a machine certificate (clientAuth) or a server certificate (serverAuth) for
         the full name, for the key of a certificate signing request whose signature checks; the
-        rest of the request is ignored. Returns Issued: the certificate followed by its
+        rest of the request is ignored. system is the full name of the system the certificate
+        belongs to, for the log, or None. Returns Issued: the certificate followed by its
         intermediate, in PEM, and the log entry."""
         if type_ not in X509_TYPES:
             raise IssuerError(f"the X.509 type is machine or server, not {type_}")
         self._full_name(name)
-        if isinstance(csr_pem, str):
-            csr_pem = csr_pem.encode()
-        try:
-            public_key = openssl(["req", "-noout", "-verify", "-pubkey"], input=csr_pem)
-        except IssuerError:
-            raise IssuerError("the request is not a certificate signing request whose signature "
-                              "checks") from None
-        key_type, fingerprint = public_key_info(public_key)
-        if key_type not in X509_KEY_TYPES:
-            raise IssuerError(f"the key is of type {key_type}, not EC on P-256 or P-384 or Ed25519")
+        public_key, fingerprint = csr_key(csr_pem)
         with self.locked():
             index = Index(self.chain())
             self._check_authority(index, authorised_by)
-            self._check_key(index, fingerprint, type_, name)
-            now = self.now()
-            intermediate, key_file = self._current_intermediate(now)
+            return self._issue_x509(index, type_, name, public_key, fingerprint, authorised_by, system)
+
+    def _issue_x509(self, index, type_, name, public_key, fingerprint, authorised_by, system):
+        """issue_x509 with the lock held, on the index of the log as it is."""
+        self._check_key(index, fingerprint, type_, name)
+        now = self.now()
+        intermediate, key_file = self._current_intermediate(now)
+        serial = serial_hex(secrets.randbits(159))
+        while serial in index.x509 or serial == "0":
             serial = serial_hex(secrets.randbits(159))
-            while serial in index.x509 or serial == "0":
-                serial = serial_hex(secrets.randbits(159))
-            not_before = now - BACKDATE
-            not_after = min(now + LIFETIME, intermediate.not_after)
-            with open(key_file, "rb") as f:
-                ca_key = f.read()
-            pem = sign_certificate(intermediate.pem, ca_key, name, public_key, serial, not_before,
-                                   not_after, [
-                                       "basicConstraints = critical,CA:FALSE",
-                                       "keyUsage = critical,digitalSignature",
-                                       f"extendedKeyUsage = {X509_TYPES[type_]}",
-                                       f"subjectAltName = DNS:{name}",
-                                       "subjectKeyIdentifier = hash",
-                                       "authorityKeyIdentifier = keyid:always"])
-            entry = self._append(index.chain, "issue", {
-                "type": type_, "name": name, "serial": serial, "fingerprint": serial,
-                "key": fingerprint, "issuer": intermediate.serial,
-                "not_before": not_before, "not_after": not_after,
-                "authorised_by": authorised_by})
+        not_before = now - BACKDATE
+        not_after = min(now + LIFETIME, intermediate.not_after)
+        with open(key_file, "rb") as f:
+            ca_key = f.read()
+        pem = sign_certificate(intermediate.pem, ca_key, name, public_key, serial, not_before,
+                               not_after, [
+                                   "basicConstraints = critical,CA:FALSE",
+                                   "keyUsage = critical,digitalSignature",
+                                   f"extendedKeyUsage = {X509_TYPES[type_]}",
+                                   f"subjectAltName = DNS:{name}",
+                                   "subjectKeyIdentifier = hash",
+                                   "authorityKeyIdentifier = keyid:always"])
+        fields = {"type": type_, "name": name, "serial": serial, "fingerprint": serial,
+                  "key": fingerprint, "issuer": intermediate.serial,
+                  "not_before": not_before, "not_after": not_after,
+                  "authorised_by": authorised_by}
+        if system is not None:
+            fields["system"] = system
+        entry = self._append(index.chain, "issue", fields)
         return Issued(pem + intermediate.pem, entry)
 
     def _current_intermediate(self, now):
@@ -683,88 +742,100 @@ class Issuer:
         with self.locked():
             index = Index(self.chain())
             self._check_revoker(authorised_by)
-            issued = index.x509.get(serial)
-            if issued is None:
-                raise IssuerError(f"the issuer never issued the certificate {serial}")
-            if serial in index.revoked_serials:
-                return None
-            entry = self._append(index.chain, "revoke", {
-                "type": issued["type"], "name": issued["name"], "serial": serial,
-                "fingerprint": issued["fingerprint"], "key": issued["key"],
-                "issuer": issued["issuer"], "authorised_by": authorised_by})
-            self._publish()
+            entry = self._revoke_serial(index, serial, authorised_by)
+            if entry is not None:
+                self._publish()
         return entry
+
+    def _revoke_serial(self, index, serial, authorised_by):
+        """revoke_certificate with the lock held, without publishing the lists."""
+        issued = index.x509.get(serial)
+        if issued is None:
+            raise IssuerError(f"the issuer never issued the certificate {serial}")
+        if serial in index.revoked_serials:
+            return None
+        return self._append(index.chain, "revoke", {
+            "type": issued["type"], "name": issued["name"], "serial": serial,
+            "fingerprint": issued["fingerprint"], "key": issued["key"],
+            "issuer": issued["issuer"], "authorised_by": authorised_by})
 
     # ssh.
 
-    def issue_host(self, name, public_key, authorised_by):
+    def issue_host(self, name, public_key, authorised_by, system=None):
         """Signs a host certificate with the host CA for an Ed25519 host key: the short and the
-        full name as principals, the full name as Key ID. Returns Issued: the certificate as
-        one line, and the log entry."""
-        label = self._full_name(name)
-        return self._issue_ssh("host", name, name, [label, name], public_key, HOST_KEY_TYPES,
-                               [], authorised_by)
+        full name as principals, the full name as Key ID. system is the full name of the system
+        it belongs to, for the log, or None. Returns Issued: the certificate as one line, and
+        the log entry."""
+        return self._locked_issue("host", name, public_key, authorised_by, system)
 
     def issue_login(self, user, key_name, public_key, authorised_by):
         """Signs a login certificate with the user CA: the login name as the only principal, Key
         ID <user>@<key name>, the permits of LOGIN_PERMITS."""
-        if not isinstance(user, str) or not LOGIN.match(user) or user in REFUSED_LOGINS:
-            raise IssuerError(f"{user} is not a login name that gets a login certificate")
-        if not isinstance(key_name, str) or not KEY_NAME.match(key_name):
-            raise IssuerError(f"{key_name} is not a key name")
-        options = ["clear"] + LOGIN_PERMITS
-        return self._issue_ssh("login", f"{user}@{key_name}", f"{user}@{key_name}", [user],
-                               public_key, USER_KEY_TYPES, options, authorised_by)
+        if not isinstance(user, str) or not isinstance(key_name, str):
+            raise IssuerError("the login name and the key name are not text")
+        return self._locked_issue("login", f"{user}@{key_name}", public_key, authorised_by, None)
 
-    def issue_upload(self, key_id, public_key, authorised_by):
+    def issue_upload(self, key_id, public_key, authorised_by, system=None):
         """Signs an upload certificate with the user CA: UPLOAD_PRINCIPAL as the only principal,
         no permits. key_id is that of the login certificate of the same key for the owner's
-        keys."""
-        if not isinstance(key_id, str) or "@" not in key_id or not all(
-                KEY_NAME.match(part) for part in key_id.split("@", 1)):
-            raise IssuerError(f"{key_id} is not a Key ID of the form <user>@<key name>")
-        return self._issue_ssh("upload", key_id, key_id, [UPLOAD_PRINCIPAL], public_key,
-                               USER_KEY_TYPES, ["clear"], authorised_by)
+        keys, and <user>@<host> for the upload key of hd-buildserver, whose system is the full
+        name of the build server."""
+        return self._locked_issue("upload", key_id, public_key, authorised_by, system)
 
-    def _issue_ssh(self, type_, name, key_id, principals, public_key, types, options, authorised_by):
-        public, _, fingerprint = ssh_public_key(public_key, types)
-        kind = "host" if type_ == "host" else "user"
+    def _locked_issue(self, type_, name, public_key, authorised_by, system):
+        public, fingerprint = ssh_request(type_, name, public_key)
+        if type_ == "host":
+            self._full_name(name)
         with self.locked():
             index = Index(self.chain())
             self._check_authority(index, authorised_by)
-            self._check_key(index, fingerprint, type_, name)
-            ca_file = self.path(SSH_CA[kind])
-            if not os.path.exists(ca_file):
-                raise IssuerError(f"the issuer has no {kind} CA key")
+            return self._issue_ssh(index, type_, name, public, fingerprint, authorised_by, system)
+
+    def _issue_ssh(self, index, type_, name, public, fingerprint, authorised_by, system):
+        """Signs an ssh certificate of a type for a public key that ssh_request checked, with the
+        lock held, on the index of the log as it is."""
+        if type_ == "host":
+            key_id, principals, options = name, [self._full_name(name), name], []
+        elif type_ == "login":
+            key_id, principals, options = name, [name.split("@", 1)[0]], ["clear"] + LOGIN_PERMITS
+        else:
+            key_id, principals, options = name, [UPLOAD_PRINCIPAL], ["clear"]
+        kind = "host" if type_ == "host" else "user"
+        self._check_key(index, fingerprint, type_, name)
+        ca_file = self.path(SSH_CA[kind])
+        if not os.path.exists(ca_file):
+            raise IssuerError(f"the issuer has no {kind} CA key")
+        serial = secrets.randbits(63)
+        while serial == 0 or str(serial) in index.ssh_serials:
             serial = secrets.randbits(63)
-            while serial == 0 or str(serial) in index.ssh_serials:
-                serial = secrets.randbits(63)
-            now = self.now()
-            not_before = now - BACKDATE
-            not_after = now + LIFETIME
-            command = [SSH_KEYGEN, "-q", "-s", ca_file, "-I", key_id, "-n", ",".join(principals),
-                       "-z", str(serial), "-V",
-                       f"{generalized_time(not_before)}:{generalized_time(not_after)}"]
-            if kind == "host":
-                command.append("-h")
-            for option in options:
-                command += ["-O", option]
-            with tempfile.TemporaryDirectory(prefix="hd-ca-") as directory:
-                key_file = os.path.join(directory, "key.pub")
-                with open(key_file, "w") as f:
-                    f.write(public + "\n")
-                result = subprocess.run(command + [key_file], capture_output=True, text=True)
-                if result.returncode != 0:
-                    raise IssuerError(f"ssh-keygen could not sign: {result.stderr.strip()}")
-                with open(os.path.join(directory, "key-cert.pub")) as f:
-                    certificate = f.read().split()
-            blob = base64.b64decode(certificate[1])
-            entry = self._append(index.chain, "issue", {
-                "type": type_, "name": name, "principals": principals, "serial": str(serial),
-                "fingerprint": hashlib.sha256(blob).hexdigest(), "key": fingerprint,
-                "public_key": public, "issuer": self.ssh_ca_fingerprint(kind),
-                "not_before": not_before, "not_after": not_after,
-                "authorised_by": authorised_by})
+        now = self.now()
+        not_before = now - BACKDATE
+        not_after = now + LIFETIME
+        command = [SSH_KEYGEN, "-q", "-s", ca_file, "-I", key_id, "-n", ",".join(principals),
+                   "-z", str(serial), "-V",
+                   f"{generalized_time(not_before)}:{generalized_time(not_after)}"]
+        if kind == "host":
+            command.append("-h")
+        for option in options:
+            command += ["-O", option]
+        with tempfile.TemporaryDirectory(prefix="hd-ca-") as directory:
+            key_file = os.path.join(directory, "key.pub")
+            with open(key_file, "w") as f:
+                f.write(public + "\n")
+            result = subprocess.run(command + [key_file], capture_output=True, text=True)
+            if result.returncode != 0:
+                raise IssuerError(f"ssh-keygen could not sign: {result.stderr.strip()}")
+            with open(os.path.join(directory, "key-cert.pub")) as f:
+                certificate = f.read().split()
+        blob = base64.b64decode(certificate[1])
+        fields = {"type": type_, "name": name, "principals": principals, "serial": str(serial),
+                  "fingerprint": hashlib.sha256(blob).hexdigest(), "key": fingerprint,
+                  "public_key": public, "issuer": self.ssh_ca_fingerprint(kind),
+                  "not_before": not_before, "not_after": not_after,
+                  "authorised_by": authorised_by}
+        if system is not None:
+            fields["system"] = system
+        entry = self._append(index.chain, "issue", fields)
         return Issued(f"{certificate[0]} {certificate[1]}\n", entry)
 
     def revoke_key(self, public_key, authorised_by, krl=None):
@@ -776,32 +847,257 @@ class Issuer:
         with self.locked():
             index = Index(self.chain())
             self._check_revoker(authorised_by)
-            kinds = {KRL_OF[entry["type"]] for entry in index.issued
-                     if entry["key"] == fingerprint and entry["type"] in KRL_OF}
-            if krl is not None:
-                if krl not in KRL:
-                    raise IssuerError(f"the KRL is host or user, not {krl}")
-                kinds = {krl}
-            if not kinds:
-                raise IssuerError(f"the issuer never certified the key {fingerprint}; name the KRL")
-            # The name of the first certificate of the key, in the order of the log.
-            names = [entry["name"] for entry in index.issued if entry["key"] == fingerprint]
-            entry = None
-            for kind in sorted(kinds):
-                if fingerprint in index.revoked_keys[kind]:
-                    continue
-                entry = self._append(index.chain, "revoke", {
-                    "type": kind + "-key", "krl": kind, "name": names[0] if names else "",
-                    "key": fingerprint, "public_key": public, "authorised_by": authorised_by})
-                index = Index(self.chain())
+            entry = self._revoke_key(index, public, fingerprint, authorised_by, krl)
             if entry is not None:
                 self._publish()
+        return entry
+
+    def _revoke_key(self, index, public, fingerprint, authorised_by, krl=None):
+        """revoke_key with the lock held, without publishing the lists."""
+        kinds = {KRL_OF[entry["type"]] for entry in index.issued
+                 if entry["key"] == fingerprint and entry["type"] in KRL_OF}
+        if krl is not None:
+            if krl not in KRL:
+                raise IssuerError(f"the KRL is host or user, not {krl}")
+            kinds = {krl}
+        if not kinds:
+            raise IssuerError(f"the issuer never certified the key {fingerprint}; name the KRL")
+        # The name of the first certificate of the key, in the order of the log.
+        names = [entry["name"] for entry in index.issued if entry["key"] == fingerprint]
+        entry = None
+        for kind in sorted(kinds):
+            if fingerprint in index.revoked_keys[kind]:
+                continue
+            entry = self._append(index.chain, "revoke", {
+                "type": kind + "-key", "krl": kind, "name": names[0] if names else "",
+                "key": fingerprint, "public_key": public, "authorised_by": authorised_by})
+            index = Index(self.chain())
         return entry
 
     def _check_revoker(self, authorised_by):
         if not isinstance(authorised_by, str) or not AUTHORISED_BY.match(authorised_by) \
                 or authorised_by.startswith("machine:"):
             raise IssuerError("a revocation is authorised by console or manager:<fingerprint>")
+
+    # Renewals, over mTLS (CA-8).
+
+    def renew(self, machine_serial, type_, value):
+        """Renews a certificate of an identity a system holds, for the system proven by its
+        current machine certificate, by its serial (CA-8): type_ machine or server with a
+        certificate signing request for a new key in value, the name of the system; host with
+        the public key of a host certificate of the system; upload with the public key of an
+        upload certificate of the system, or of a key of the owner; login with the public key of
+        a key of the owner. A key of the owner is one a manager enrolled, with no system. Returns
+        Issued. Raises RefusedError for an identity the system does not hold."""
+        authorised_by = f"machine:{machine_serial}"
+        if type_ in X509_TYPES:
+            public_key, fingerprint = csr_key(value)
+        elif type_ in SSH_TYPES:
+            public, _, fingerprint = ssh_public_key(
+                value, HOST_KEY_TYPES if type_ == "host" else USER_KEY_TYPES)
+        else:
+            raise IssuerError(f"the type is machine, server, host, login or upload, not {type_}")
+        with self.locked():
+            index = Index(self.chain())
+            machine = self._check_authority(index, authorised_by)
+            system = machine["name"]
+            if type_ in X509_TYPES:
+                # A new key at every renewal (CRT-3).
+                if fingerprint in index.identities:
+                    raise RefusedError(f"the key {fingerprint} was certified before; a renewal "
+                                       "of an X.509 certificate needs a new key")
+                if type_ == "server" and not any(
+                        entry["type"] == "server" and not index.revoked(entry)
+                        for entry in index.of_system(system)):
+                    raise RefusedError(f"{system} holds no server certificate")
+                return self._issue_x509(index, type_, system, public_key, fingerprint,
+                                        authorised_by, system)
+            held = [entry for entry in index.issued
+                    if entry["type"] == type_ and entry["key"] == fingerprint
+                    and not index.revoked(entry)]
+            if type_ == "host":
+                held = [entry for entry in held if entry["name"] == system]
+            else:
+                held = [entry for entry in held if entry.get("system") in (None, system)]
+                if type_ == "login":
+                    held = [entry for entry in held if "system" not in entry]
+            if not held:
+                raise RefusedError(f"{system} holds no {type_} certificate for the key {fingerprint}")
+            return self._issue_ssh(index, type_, held[-1]["name"], public, fingerprint,
+                                   authorised_by, held[-1].get("system"))
+
+    # Manager requests (CA-9).
+
+    def request(self, request, signer):
+        """Carries out a manager request whose signature verified with ca_request.verify against
+        the manager key with the fingerprint signer. Refuses it with RefusedError when its time
+        is more than ca_request.CLOCK_LIMIT seconds off the clock of the issuer or its nonce was
+        seen before, writes it into the log, and does it, all with the lock held. Returns the
+        answer, a dict: for enrol the certificates by type, machine, server, host and upload,
+        and with replace the counters of the lists; for enrol-key the login and upload
+        certificates; for cut-off and revoke-key what was revoked and the counters."""
+        ca_request = ca_request_module()
+        ca_request.check(request)
+        authorised_by = f"manager:{signer}"
+        if not AUTHORISED_BY.match(authorised_by):
+            raise IssuerError("the signer is not the fingerprint of a key")
+        if ca_request.off_the_clock(request, self.now()):
+            raise RefusedError(f"the request was signed at {request['time']}, more than "
+                               f"{ca_request.CLOCK_LIMIT} seconds off the clock of the issuer")
+        kind = request["kind"]
+        keys = {}
+        if kind == "enrol":
+            self._full_name(request["name"])
+            for type_ in ("machine", "server"):
+                if request[type_] is not None:
+                    keys[type_] = csr_key(request[type_])
+            for type_ in ("host", "upload"):
+                if request[type_] is not None:
+                    keys[type_] = ssh_request(type_, self._upload_id(request["name"])
+                                              if type_ == "upload" else request["name"], request[type_])
+            if len({key[1] for key in keys.values()}) != len(keys):
+                raise RefusedError("the enrolment has the same key for two certificates")
+        elif kind == "enrol-key":
+            keys["login"] = ssh_request("login", request["key_id"], request["public_key"])
+        elif kind == "cut-off":
+            self._full_name(request["name"])
+        with self.locked():
+            index = Index(self.chain())
+            if request["nonce"] in index.nonces:
+                raise RefusedError(f"the nonce {request['nonce']} was seen before")
+            check = getattr(self, "_check_" + kind.replace("-", "_"))
+            check(index, request, keys)
+            fields = {"kind": kind, "nonce": request["nonce"], "signed": request["time"],
+                      "authorised_by": authorised_by}
+            fields.update({field: request[field] for field in ("name", "key_id", "roles", "replace")
+                           if field in request})
+            self._append(index.chain, "request", fields)
+            do = getattr(self, "_do_" + kind.replace("-", "_"))
+            return do(request, keys, authorised_by)
+
+    @staticmethod
+    def _upload_id(name):
+        """The Key ID of the upload key of the build server with the full name: that of its
+        user and its host name."""
+        return "hd-buildserver@" + name.split(".", 1)[0]
+
+    def _check_enrol(self, index, request, keys):
+        name = request["name"]
+        now = self.now()
+        valid = [entry for entry in index.of_system(name) if index.state(entry, now) == "valid"]
+        if "machine" in keys:
+            if "host" not in keys:
+                raise RefusedError("an enrolment with a machine key needs a host key too")
+            if valid and not request["replace"]:
+                types = sorted({entry["type"] for entry in valid})
+                raise RefusedError(f"{name} holds valid certificates ({', '.join(types)}); "
+                                   "replace cuts them off")
+        else:
+            if request["replace"]:
+                raise RefusedError("replace needs a new machine key and host key")
+            if not any(entry["type"] == "machine" for entry in valid):
+                raise RefusedError(f"{name} holds no valid machine certificate; enrol it with a "
+                                   "machine key and a host key")
+            for type_ in keys:
+                if any(entry["type"] == type_ for entry in valid):
+                    raise RefusedError(f"{name} holds a valid {type_} certificate")
+        # Every enrolment uses new keys (ENR-9).
+        old_keys = {entry["key"] for entry in index.of_system(name)}
+        for type_, (_, fingerprint) in keys.items():
+            if fingerprint in old_keys:
+                raise RefusedError(f"the {type_} key {fingerprint} is a key of {name} already; "
+                                   "an enrolment makes new keys")
+            name_of = self._upload_id(name) if type_ == "upload" else name
+            self._check_key(index, fingerprint, type_, name_of)
+
+    def _do_enrol(self, request, keys, authorised_by):
+        name = request["name"]
+        answer = {"name": name}
+        if request["replace"]:
+            answer["cut_off"] = self._cut_off(name, authorised_by)
+        for type_ in ("machine", "server", "host", "upload"):
+            answer[type_] = None
+            if type_ not in keys:
+                continue
+            index = Index(self.chain())
+            if type_ in X509_TYPES:
+                issued = self._issue_x509(index, type_, name, keys[type_][0], keys[type_][1],
+                                          authorised_by, name)
+            else:
+                issued = self._issue_ssh(index, type_, self._upload_id(name) if type_ == "upload" else name,
+                                         keys[type_][0], keys[type_][1], authorised_by, name)
+            answer[type_] = issued.certificate
+        return answer
+
+    def _check_enrol_key(self, index, request, keys):
+        key_id = request["key_id"]
+        if any(entry["name"] == key_id and entry["type"] in ("login", "upload") for entry in index.issued):
+            raise RefusedError(f"the Key ID {key_id} was enrolled before; a new key gets a new Key ID")
+        self._check_key(index, keys["login"][1], "login", key_id)
+
+    def _do_enrol_key(self, request, keys, authorised_by):
+        public, fingerprint = keys["login"]
+        answer = {"key_id": request["key_id"]}
+        for type_ in ("login", "upload"):
+            issued = self._issue_ssh(Index(self.chain()), type_, request["key_id"], public, fingerprint,
+                                     authorised_by, None)
+            answer[type_] = issued.certificate
+        return answer
+
+    def _check_cut_off(self, index, request, keys):
+        if not index.of_system(request["name"]):
+            raise IssuerError(f"the issuer never issued a certificate for {request['name']}")
+
+    def _do_cut_off(self, request, keys, authorised_by):
+        return dict(self._cut_off(request["name"], authorised_by), name=request["name"])
+
+    def _cut_off(self, name, authorised_by):
+        """Revokes every certificate of a system that has not expired (REV-8): the X.509
+        certificates by serial, the ssh keys of its host and upload certificates in their KRL,
+        and publishes the lists. The keys of the owner, which have no system, are not touched.
+        Returns what was revoked and the counters of the lists."""
+        index = Index(self.chain())
+        now = self.now()
+        revoked = []
+        for entry in index.of_system(name):
+            index = Index(self.chain())
+            if index.state(entry, now) != "valid":
+                continue
+            if entry["type"] in X509_TYPES:
+                self._revoke_serial(index, entry["serial"], authorised_by)
+                revoked.append({"type": entry["type"], "serial": entry["serial"]})
+            else:
+                self._revoke_key(index, entry["public_key"], entry["key"], authorised_by)
+                revoked.append({"type": entry["type"], "key": entry["key"]})
+        return self._published(revoked)
+
+    def _published(self, revoked):
+        """Publishes the lists when something was revoked. Returns what was revoked and the
+        counters of the lists."""
+        if revoked:
+            self._publish()
+        crl, krl = self.counters()
+        return {"revoked": revoked, "crl_number": crl, "krl_version": krl}
+
+    def _keys_of(self, index, key_id):
+        """The public keys of the owner with a Key ID, by their fingerprint."""
+        return {entry["key"]: entry["public_key"] for entry in index.issued
+                if entry["name"] == key_id and entry["type"] in ("login", "upload")
+                and "system" not in entry}
+
+    def _check_revoke_key(self, index, request, keys):
+        if not self._keys_of(index, request["key_id"]):
+            raise IssuerError(f"the issuer never certified a key of the owner with the Key ID "
+                              f"{request['key_id']}")
+
+    def _do_revoke_key(self, request, keys, authorised_by):
+        index = Index(self.chain())
+        revoked = []
+        for fingerprint, public in sorted(self._keys_of(index, request["key_id"]).items()):
+            if self._revoke_key(index, public, fingerprint, authorised_by, "user") is not None:
+                revoked.append({"type": "user-key", "key": fingerprint})
+            index = Index(self.chain())
+        return dict(self._published(revoked), key_id=request["key_id"])
 
     # The lists.
 

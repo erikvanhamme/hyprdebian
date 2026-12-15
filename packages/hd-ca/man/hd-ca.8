@@ -1,7 +1,17 @@
 .TH HD-CA 8 "December 2026" "hd-ca" "HyprDebian"
 .SH NAME
-hd-ca \- the issuer of the Estate CA: the steps of a vault session
+hd-ca \- the issuer of the Estate CA: its setup, its service and the steps of a vault session
 .SH SYNOPSIS
+.B hd-ca init
+.I export
+.B \-\-manager-keys
+.I file
+.br
+.B hd-ca update
+.I export
+.br
+.B hd-ca serve
+.br
 .B hd-ca vault init
 .I vault
 .B \-\-domain
@@ -38,6 +48,9 @@ hd-ca \- the issuer of the Estate CA: the steps of a vault session
 .B \-\-part-of
 .IR other ]
 .br
+.B hd-ca vault export
+.I vault folder
+.br
 .B hd-ca vault paper
 .I vault folder
 .br
@@ -45,6 +58,26 @@ hd-ca \- the issuer of the Estate CA: the steps of a vault session
 .I folder file
 \&...
 .SH DESCRIPTION
+.B hd-ca init
+sets up the issuer on the console of a fresh system
+.BR ca ,
+from the export of a session of the offline vault, and
+.B hd-ca update
+takes the new intermediate of the yearly renewal from the export of that
+session.
+The vault itself is never opened on
+.BR ca .
+.B hd-ca serve
+is the service of the issuer, which
+.B hd-ca.service
+runs; its requests and settings are in
+.BR hd-ca (7).
+Run
+.B init
+and
+.B update
+as root.
+.PP
 .B hd-ca vault
 does the steps of a session of the offline vault of the Estate CA, on the
 live ISO with the network unplugged.
@@ -65,7 +98,73 @@ Run the steps as root, so the files of the vault are root's; the private keys
 are 0600.
 .SH COMMANDS
 .TP
-.BI init " vault " \-\-domain " domain"
+.BI init " export " \-\-manager-keys " file"
+On the console of
+.BR ca ,
+installed fresh from a 2.0 ISO.
+.I export
+is
+.I issuer.age
+of
+.BR "hd-ca vault export" ,
+on the plain stick.
+It checks first: that the host name is
+.BR ca ,
+the manager keys in
+.I file
+(one public key per line; empty lines and lines with
+.B #
+are left out), the host key
+.IR /etc/ssh/ssh_host_ed25519_key ,
+and that the issuer has issued nothing yet: it runs once.
+Then age asks for the passphrase of the export and decrypts it in memory;
+it checks that the
+.B domain
+of
+.B hd-network
+in
+.I /etc/hyprdebian/config.json
+is that of the root of the export, and that the export holds nothing but its
+files.
+The issuer takes the root, its CRL, the intermediates and the online ssh CA
+keys; the manager keys go into
+.B manager_keys
+of the key
+.BR hd-ca ;
+it issues the certificates of
+.B ca
+itself, authorised by
+.BR console :
+a new machine key and certificate in
+.IR /etc/hyprdebian/ca/machine/ ,
+a new server key and certificate in
+.IR /var/lib/hd-ca/server/ ,
+and the host certificate
+.IR /etc/ssh/ssh_host_ed25519_key-cert.pub ;
+it installs the anchors and the lists in
+.IR /etc/hyprdebian/ca/ ;
+and it enables and starts
+.BR hd-ca.service .
+.TP
+.BI update " export"
+On
+.BR ca ,
+after
+.B hd-ca vault renew
+and
+.BR "hd-ca vault export" :
+takes the CRL of the root and the intermediates the issuer does not hold yet
+from the export, and reloads
+.BR hd-ca.service .
+It refuses an export of another root, and a CRL of the root older than the one
+the issuer has.
+.TP
+.B serve
+Runs the service on port 443 until it is stopped, as
+.B hd-ca.service
+does; SIGHUP makes a new TLS context.
+.TP
+.BI "vault init" " vault " \-\-domain " domain"
 Makes a new vault in an empty folder
 .RI ( lost+found
 aside): the X.509 root, P-384, 20 years, with the name constraint of the
@@ -76,16 +175,16 @@ intermediate, P-384, 2 years,
 without a passphrase.
 Prints what the vault holds, with the fingerprints to write down.
 .TP
-.BI show " vault"
+.BI "vault show" " vault"
 Prints the domain, the root and the SHA-256 fingerprint of its certificate,
 the CRL of the root, the intermediates and the fingerprints of the ssh CA
 keys.
 .TP
-.BI renew " vault"
+.BI "vault renew" " vault"
 Signs a new intermediate, for the yearly renewal, and removes the
 intermediates that have expired, so two overlap.
 .TP
-.BI break-glass " vault " \-\-user " user " \-\-key-name " name public-key"
+.BI "vault break-glass" " vault " \-\-user " user " \-\-key-name " name public-key"
 Signs a login certificate of 1 week with the standby user CA key, for the
 .I .pub
 file of a key, as the issuer signs one: the login name as only principal,
@@ -103,14 +202,14 @@ next to the public key, or to
 .BR \-o ;
 an existing file is never overwritten.
 .TP
-.BI compromise " vault"
+.BI "vault compromise" " vault"
 The issuer is compromised: a new CRL of the root revokes every intermediate
 of the vault, a new intermediate is signed, and new online and standby ssh
 host CA and user CA keys replace the old ones, which are gone.
 Asks for the domain to be typed, unless
 .BR \-\-yes .
 .TP
-.BI anchors " vault folder"
+.BI "vault anchors" " vault folder"
 Writes the public anchors for the first manager into the folder:
 .IR estate-root.pem ,
 and
@@ -120,7 +219,7 @@ and
 each with the online key on the first line and the standby key on the
 second.
 .TP
-.BI check " vault"
+.BI "vault check" " vault"
 Checks the vault against its manifest.
 With
 .BI \-\-same " other"\fR,
@@ -133,7 +232,33 @@ that every file of the vault is in
 .IR other ,
 the same, as for a vault restored from paper.
 .TP
-.BI paper " vault folder"
+.BI "vault export" " vault folder"
+Writes the export for the issuer on
+.B ca
+into the folder, on the plain stick, as
+.I issuer.age
+(0600): a tar.gz of
+.IR root.pem ,
+.IR root-crl.pem ,
+the intermediates with their keys, the online ssh CA keys and the
+.I .pub
+files of the standby keys, never
+.I root.key
+or a standby private key, encrypted with
+.B age \-p \-a
+under a passphrase for this one transfer, never the vault passphrase.
+Left empty, age makes one and prints it: write it down for
+.B hd-ca init
+or
+.B hd-ca update
+on
+.BR ca ,
+and throw it away after.
+An existing
+.I issuer.age
+is never overwritten.
+.TP
+.BI "vault paper" " vault folder"
 Writes the paper copy of the long-lived keys
 .RI ( root.key ,
 .IR root.pem ,
@@ -151,7 +276,7 @@ and all of it to print in
 .IR paper.html .
 Nothing in it is readable without the passphrase.
 .TP
-.BI restore " folder file" \fR...
+.BI "vault restore" " folder file" \fR...
 Makes a vault of the keys of a paper copy in an empty folder, with its
 manifest: from the typed text, whose checks find a line typed wrong, from
 .IR paper.age ,
@@ -172,8 +297,10 @@ The intermediates that have not expired, and their keys (0600).
 .IR host-ca ", " user-ca
 The online ssh CA keys (0600), with their
 .I .pub
-files, the copy for
-.BR "hd-ca init" .
+files, the copy for the issuer, which
+.B hd-ca vault export
+takes to
+.BR ca .
 .TP
 .IR standby-host-ca ", " standby-user-ca
 The standby ssh CA keys (0600), with their
@@ -188,13 +315,23 @@ The manifest of every other file, as
 .BR sha256sum (1)
 writes it.
 .PP
-The issuer takes the root, its CRL, the intermediates and the online ssh CA
-keys under the same names.
+The export holds the root, its CRL, the intermediates and the online ssh CA
+keys under the same names, which the issuer takes as they are.
+.SH FILES
+.TP
+.I /var/lib/hd-ca
+The state folder of the issuer, see
+.BR hd-ca (7).
+.TP
+.I /etc/hyprdebian/ca/
+The anchors, the lists, and the machine key and certificate of
+.BR ca .
 .SH EXIT STATUS
-0 when the step was done, 1 when it was refused or failed, with the reason on
-standard error.
+0 when the command or step was done, 1 when it was refused or failed, with the
+reason on standard error.
 .SH SEE ALSO
 .BR hd-ca (7),
+.BR hd-config-update (1),
 .BR age (1),
 .BR cryptsetup (8),
 .BR ssh-keygen (1),

@@ -1,16 +1,16 @@
 ## Introduction
-The offline vault holds the private keys of the Estate CA that no running system may hold: the X.509 root, the standby ssh host CA and user CA keys, and a copy of the X.509 intermediates and the online ssh CA keys for `hd-ca init` on the issuer, see [ADR 0008](../adr/0008-always-on-issuer-with-offline-root.md) and [ADR 0012](../adr/0012-copies-of-the-offline-vault.md). Nothing else: no Secure Boot keys, no backup keys.
+The offline vault holds the private keys of the Estate CA that no running system may hold: the X.509 root, the standby ssh host CA and user CA keys, and a copy of the X.509 intermediates and the online ssh CA keys for the issuer on `ca`, which [the export](#the-export-for-ca) takes there, see [ADR 0008](../adr/0008-always-on-issuer-with-offline-root.md) and [ADR 0012](../adr/0012-copies-of-the-offline-vault.md). Nothing else: no Secure Boot keys, no backup keys.
 
 It is two LUKS2 USB sticks with the same files: stick 1 at home in the drawer, stick 2 at the owner's work. A third stick is the one in transit, or waiting to be wiped. A paper copy of the long-lived keys, encrypted under the vault passphrase, lives off-site apart from stick 2. The passphrase lives in the owner's head and in a sealed written copy in a third place.
 
-The offline vault is opened only on a machine booted from the HyprDebian live ISO, with the network unplugged, about once a year. Every step of a session is a command of this page, typed on the console of the live system; `hd-ca vault` does the steps on the keys, see `man 8 hd-ca` and [hd-ca](../packages/hd-ca.md). The live ISO has everything these commands need, see [Live cd](../Livecd/Overview.md): `cryptsetup`, `mkfs.ext4`, `openssl`, `ssh-keygen`, `age`, `qrencode`, `zbarimg` and `hd-ca`.
+The offline vault is opened only on a machine booted from the HyprDebian live ISO, with the network unplugged, about once a year (VLT-2); never on `ca` or another system of the estate, and the vault passphrase is never typed on one. Every step of a session is a command of this page, typed on the console of the live system; `hd-ca vault` does the steps on the keys, see `man 8 hd-ca` and [hd-ca](../packages/hd-ca.md). The live ISO has everything these commands need, see [Live cd](../Livecd/Overview.md): `cryptsetup`, `mkfs.ext4`, `openssl`, `ssh-keygen`, `age`, `qrencode`, `zbarimg` and `hd-ca`.
 
 | Session | When | Steps |
 | --- | --- | --- |
-| Init | Once, at the bootstrap of an estate | [Setting up a stick](#setting-up-a-stick), [Init](#init), [The paper copy](#the-paper-copy), [Copying stick 1](#copying-stick-1-to-a-new-stick) |
-| Intermediate renewal | Every year | [Intermediate renewal](#intermediate-renewal), [Copying stick 1](#copying-stick-1-to-a-new-stick) |
+| Init | Once, at the bootstrap of an estate | [Setting up a stick](#setting-up-a-stick), [Init](#init), [The export for ca](#the-export-for-ca), [The paper copy](#the-paper-copy), [Copying stick 1](#copying-stick-1-to-a-new-stick) |
+| Intermediate renewal | Every year | [Intermediate renewal](#intermediate-renewal), [The export for ca](#the-export-for-ca), [Copying stick 1](#copying-stick-1-to-a-new-stick) |
 | Break-glass | When a login certificate ran out while the issuer is down | [Break-glass certificate](#break-glass-certificate) |
-| Issuer compromised | `ca` or `metabunker` is compromised | [Issuer compromise](#issuer-compromise), [The paper copy](#the-paper-copy), [Copying stick 1](#copying-stick-1-to-a-new-stick) |
+| Issuer compromised | `ca` or `metabunker` is compromised | [Issuer compromise](#issuer-compromise), [The export for ca](#the-export-for-ca), [The paper copy](#the-paper-copy), [Copying stick 1](#copying-stick-1-to-a-new-stick) |
 | Paper check | Once, after the first paper copy | [Checking the paper copy](#checking-the-paper-copy) |
 
 ## Starting a session
@@ -25,7 +25,7 @@ Then plug in the stick and find its device by its size, model and serial:
 lsblk -o NAME,SIZE,TRAN,MODEL,SERIAL,LABEL
 ```
 
-Below, `/dev/sdX` is stick 1, `/dev/sdY` a second stick and `/dev/sdZ` a plain stick that carries public files and the encrypted paper copy to and from the session. Check the device twice before a command that writes to it.
+Below, `/dev/sdX` is stick 1, `/dev/sdY` a second stick and `/dev/sdZ` a plain stick that carries public files, the encrypted export for `ca` and the encrypted paper copy to and from the session. Check the device twice before a command that writes to it.
 
 ## Opening and closing the offline vault
 ```
@@ -74,7 +74,7 @@ sudo hd-ca vault init /mnt/vault --domain <domain>
 This makes:
 - the X.509 root: P-384, 20 years, for the estate domain only by a name constraint, and no IP addresses (CA-2), with its first CRL, which revokes nothing;
 - the first X.509 intermediate: P-384, 2 years, `pathLenConstraint` 0 (CA-3);
-- the online ssh host CA and user CA keys, which `hd-ca init` takes to the issuer (CA-4), and the standby ssh host CA and user CA keys, which never leave the offline vault (CA-5). All four are Ed25519 keys of their own: no key signs for more than one of these (CA-1).
+- the online ssh host CA and user CA keys, which the export takes to the issuer (CA-4), and the standby ssh host CA and user CA keys, which never leave the offline vault (CA-5). All four are Ed25519 keys of their own: no key signs for more than one of these (CA-1).
 
 It prints the SHA-256 fingerprint of the root and the fingerprints of the four ssh CA keys. Write them down: the first manager checks the anchors against them.
 
@@ -90,7 +90,12 @@ ssh-keygen -l -f host-ca.pub
 ssh-keygen -l -f user-ca.pub
 ```
 
-Make the [paper copy](#the-paper-copy) in the same session, and [copy stick 1](#copying-stick-1-to-a-new-stick) to stick 2. `ca` is then installed fresh from a 2.0 ISO and `hd-ca init` takes the intermediate and the online ssh CA keys from stick 1 (CA-15).
+In the same session, write [the export for ca](#the-export-for-ca), make the [paper copy](#the-paper-copy), and [copy stick 1](#copying-stick-1-to-a-new-stick) to stick 2. `ca` is then installed fresh from a 2.0 ISO, and on its console `hd-ca init` takes the intermediate and the online ssh CA keys from the export on the plain stick (CA-15), with the public keys of the managers from the same stick, see [hd-ca](../packages/hd-ca.md#setting-up-ca-hd-ca-init):
+```
+sudo hd-ca init /mnt/transfer/issuer.age --manager-keys /mnt/transfer/manager_keys
+```
+
+`age` asks for the passphrase of the export there.
 
 ## Intermediate renewal
 Every year (CA-3). An intermediate lasts 2 years, so the one of last year and the new one overlap:
@@ -98,7 +103,10 @@ Every year (CA-3). An intermediate lasts 2 years, so the one of last year and th
 sudo hd-ca vault renew /mnt/vault
 ```
 
-It signs a new intermediate with the root, and removes the intermediates that have expired, with their keys. The new one is `intermediates/<serial>.pem` with its key `intermediates/<serial>.key`; the issuer on `ca` takes it from the stick and signs with the newest valid intermediate from then on.
+It signs a new intermediate with the root, and removes the intermediates that have expired, with their keys. The new one is `intermediates/<serial>.pem` with its key `intermediates/<serial>.key`. Write [the export for ca](#the-export-for-ca) in the same session. The issuer on `ca` takes the new intermediate from it, on its console with the plain stick at `/mnt/transfer` and the passphrase of the export, and signs with the newest valid intermediate from then on:
+```
+sudo hd-ca update /mnt/transfer/issuer.age
+```
 
 Stick 1 changed, so [copy it](#copying-stick-1-to-a-new-stick) to the stick that goes to work.
 
@@ -127,10 +135,23 @@ It asks for the estate domain to be typed, then:
 
 Then, in the same session:
 1. The new public anchors to the plain stick: `sudo hd-ca vault anchors /mnt/vault /mnt/transfer/anchors`, and the new fingerprints written down. Every system gets the new anchors from a manager, as at enrolment.
-2. A new [paper copy](#the-paper-copy): the standby keys and the CRL of the root changed.
-3. [Copy stick 1](#copying-stick-1-to-a-new-stick) to the stick that goes to work.
+2. [The export for ca](#the-export-for-ca), with the new intermediate, the new online ssh CA keys and the new CRL of the root.
+3. A new [paper copy](#the-paper-copy): the standby keys and the CRL of the root changed.
+4. [Copy stick 1](#copying-stick-1-to-a-new-stick) to the stick that goes to work.
 
-`ca` is installed fresh from a 2.0 ISO, and `hd-ca init` takes the new intermediate, the new online ssh CA keys and the new CRL of the root from stick 1. There is no separate offline cut-off.
+`ca` is installed fresh from a 2.0 ISO, and `hd-ca init` takes the new intermediate, the new online ssh CA keys and the new CRL of the root from the export. There is no separate offline cut-off.
+
+## The export for ca
+The vault is never opened on `ca`. What the issuer takes from it goes there as the export, written to the plain stick in the session:
+```
+sudo hd-ca vault export /mnt/vault /mnt/transfer
+```
+
+`age` asks for a passphrase for this one transfer. Leave it empty: `age` makes one of 10 words and prints it, such as `during-rebel-crouch-almost-blouse-round-swarm-off-heart-icon`. Write it on a slip of paper. Never use the vault passphrase here: it is typed on `ca`, which is on the network, and with stick 1 it would open everything.
+
+It writes `/mnt/transfer/issuer.age`: `root.pem`, `root-crl.pem`, every intermediate with its key, the online ssh CA keys `host-ca` and `user-ca` with their `.pub` files, and the `.pub` files of the standby keys for the anchors on `ca`, as a tar.gz encrypted with `age -p`. Never `root.key` or a standby private key: these stay on the sticks and the paper. It never overwrites an `issuer.age` that exists, so remove an old one first.
+
+On the console of `ca`, `hd-ca init` or `hd-ca update` asks for the passphrase from the slip and decrypts the export in memory. Then delete `issuer.age` from the plain stick and throw the slip away: the passphrase guards nothing else, and the keys in the export are those `ca` holds anyway (CA-7). It only keeps them from being read off the plain stick, also from what a flash stick keeps of a deleted file. Every export gets a passphrase of its own.
 
 ## Copying stick 1 to a new stick
 Whenever stick 1 changes (VLT-4): set up the third stick as `vault2` at `/mnt/vault2` as in [Setting up a stick](#setting-up-a-stick), with stick 1 open at `/mnt/vault`, then copy and check:
@@ -198,18 +219,21 @@ A vault restored from paper is a working offline vault: it signs a new intermedi
 | --- | --- |
 | `root.key`, `root.pem`, `root-crl.pem` | The X.509 root, its private key (0600) and its CRL. |
 | `intermediates/<serial>.pem`, `intermediates/<serial>.key` | The intermediates that have not expired, and their keys (0600). |
-| `host-ca`, `user-ca` and their `.pub` | The online ssh CA keys (0600), the copy for `hd-ca init`. |
+| `host-ca`, `user-ca` and their `.pub` | The online ssh CA keys (0600), the copy for the issuer, which the export takes to `ca`. |
 | `standby-host-ca`, `standby-user-ca` and their `.pub` | The standby ssh CA keys (0600). |
 | `history` | One line per step that changed the offline vault, with the time, the serials and the fingerprints. |
 | `SHA256SUMS` | The manifest of every other file, as `sha256sum` writes it; `sha256sum -c SHA256SUMS` checks it too. |
 
-The files the issuer takes have the names of its state folder: `root.pem`, `root-crl.pem`, `intermediates/`, `host-ca`, `user-ca`.
+The files the issuer takes have the names of its state folder: `root.pem`, `root-crl.pem`, `intermediates/`, `host-ca`, `user-ca`; the export holds them under the same names.
 
 ## The test vault
 The test estate has a test vault in `local-testvm/vault/` of the repository, a plain folder that stands in for the LUKS2 sticks, see the skill `hyprdebian-test-vm`. The same commands fill it from the repository, without the live ISO:
 ```
 python3 packages/hd-ca/hd-ca vault init local-testvm/vault --domain hdtest.internal
 python3 packages/hd-ca/hd-ca vault renew local-testvm/vault
+python3 packages/hd-ca/hd-ca vault export local-testvm/vault local-testvm/transfer
 ```
+
+The export goes to the test VM `ca`, which runs `hd-ca init` on it.
 
 It holds test keys only. Never the real offline vault, never a real stick.

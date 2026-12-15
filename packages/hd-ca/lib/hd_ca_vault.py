@@ -10,13 +10,19 @@ file, so hd-ca init takes them over as they are:
 
     root.key, root.pem, root-crl.pem        the X.509 root, its key and its CRL
     intermediates/<serial>.pem, .key        the intermediates that have not expired
-    host-ca, user-ca (and .pub)             the online ssh CA keys, the copy for hd-ca init
+    host-ca, user-ca (and .pub)             the online ssh CA keys, the copy for the issuer
     standby-host-ca, standby-user-ca (.pub) the standby ssh CA keys
     history                                 one line per change of the vault
     SHA256SUMS                              the manifest of every other file
 
 Every command checks the vault against its manifest first and refuses a vault that does not
 match it; a command that changes the vault writes the manifest again at its end.
+
+The vault is opened only on the live ISO with the network unplugged (VLT-2). What the issuer on
+ca takes from it leaves the session as the export, issuer.age: a tar.gz of EXPORT_FILES and the
+intermediates, never root.key or a standby private key, encrypted with age -p under a passphrase
+used for this one transfer, which age makes when it is left empty. hd-ca init and hd-ca update
+decrypt it on the console of ca, in memory, see Export.
 """
 
 import base64
@@ -60,6 +66,17 @@ IGNORED = {"lost+found"}
 PAPER_FILES = [ROOT_KEY, ROOT, ROOT_CRL,
                STANDBY_CA["host"], STANDBY_CA["host"] + ".pub",
                STANDBY_CA["user"], STANDBY_CA["user"] + ".pub"]
+
+# The export for the issuer on ca: these files and every intermediate with its key. The online ssh
+# CA keys, which the issuer holds anyway (CA-7), and only the public standby keys, for the anchors.
+EXPORT = "issuer.age"
+EXPORT_FILES = [ROOT, ROOT_CRL,
+                ONLINE_CA["host"], ONLINE_CA["host"] + ".pub",
+                ONLINE_CA["user"], ONLINE_CA["user"] + ".pub",
+                STANDBY_CA["host"] + ".pub", STANDBY_CA["user"] + ".pub"]
+EXPORT_INTERMEDIATE = re.compile(r"^intermediates/[0-9a-f]{1,40}\.(pem|key)$")
+# The most an export may hold once unpacked, in bytes.
+EXPORT_MAX = 1024 * 1024
 
 # The extensions of the root: a CA above one level of intermediates, for the estate domain only,
 # with no IP addresses (CA-2).
@@ -404,14 +421,26 @@ class Vault:
             hd_ca.write_file(written[-1], lines, 0o644)
         return written
 
-    # The paper copy.
+    # The paper copy and the export.
 
     def paper_archive(self):
         """The files of the paper copy as a tar.gz, the same bytes for the same files."""
         self.check()
+        return self._archive(PAPER_FILES)
+
+    def export_archive(self):
+        """The files of the export for the issuer as a tar.gz: EXPORT_FILES and every
+        intermediate with its key."""
+        self.check()
+        names = list(EXPORT_FILES)
+        for _, name in self.intermediates():
+            names += [name + ".pem", name + ".key"]
+        return self._archive(names)
+
+    def _archive(self, names):
         data = io.BytesIO()
         with tarfile.open(fileobj=data, mode="w:gz", format=tarfile.PAX_FORMAT) as archive:
-            for name in PAPER_FILES:
+            for name in names:
                 path = self.path(name)
                 if not os.path.exists(path):
                     raise VaultError(f"the vault has no {name}")
@@ -500,21 +529,107 @@ def compare(path, other, same):
 
 # The paper copy (VLT-5).
 
-def encrypt(archive):
-    """Encrypts the archive with age -p, which asks for the passphrase twice on the terminal.
-    Returns the armour of age, as text."""
+def encrypt(archive, what="the paper copy"):
+    """Encrypts the archive with age -p, which asks for the passphrase twice on the terminal, or
+    makes one when it is left empty. Returns the armour of age, as text."""
     result = subprocess.run([AGE, "-p", "-a"], input=archive, stdout=subprocess.PIPE)
     if result.returncode != 0:
-        raise VaultError("age could not encrypt the paper copy")
+        raise VaultError(f"age could not encrypt {what}")
     return result.stdout.decode()
 
 
-def decrypt(armour):
+def decrypt(armour, what="the paper copy: a wrong passphrase, or a line typed wrong"):
     """Decrypts the armour of age with age -d, which asks for the passphrase on the terminal."""
     result = subprocess.run([AGE, "-d"], input=armour.encode(), stdout=subprocess.PIPE)
     if result.returncode != 0:
-        raise VaultError("age could not decrypt the paper copy: a wrong passphrase, or a line typed wrong")
+        raise VaultError(f"age could not decrypt {what}")
     return result.stdout
+
+
+# The export for the issuer.
+
+def write_export(output, armour):
+    """Writes the encrypted export into the folder output as EXPORT, 0600. Returns its path."""
+    os.makedirs(output, exist_ok=True)
+    path = os.path.join(output, EXPORT)
+    if os.path.lexists(path):
+        raise VaultError(f"{path} exists already")
+    hd_ca.write_file(path, armour, 0o600)
+    return path
+
+
+def read_export(path):
+    """Reads the export at path, which age decrypts with the passphrase typed on the terminal,
+    into memory: nothing decrypted is written to a disk. Returns an Export."""
+    with open(path) as f:
+        armour = f.read()
+    if not armour.lstrip().startswith(ARMOUR_BEGIN):
+        raise VaultError(f"{path} is not an export of hd-ca vault export")
+    return Export.from_archive(decrypt(armour, "the export: a wrong passphrase"))
+
+
+class Export:
+    """The files of an export for the issuer, in memory, by name."""
+
+    def __init__(self, files):
+        missing = [name for name in EXPORT_FILES if name not in files]
+        if missing:
+            raise VaultError(f"the export has no {', '.join(missing)}")
+        self.files = files
+        if not self.intermediates():
+            raise VaultError("the export has no intermediate")
+
+    @classmethod
+    def from_archive(cls, archive):
+        """The files of the tar.gz of an export. Refuses anything but the files of an export:
+        root.key or a standby private key never comes through here."""
+        files = {}
+        size = 0
+        try:
+            with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+                for member in tar.getmembers():
+                    if not member.isfile() or not (member.name in EXPORT_FILES
+                                                   or EXPORT_INTERMEDIATE.match(member.name)):
+                        raise VaultError(f"the export holds {member.name}, which is not a file of an export")
+                    size += member.size
+                    if size > EXPORT_MAX:
+                        raise VaultError("the export is too large")
+                    files[member.name] = tar.extractfile(member).read()
+        except (tarfile.TarError, EOFError, OSError):
+            raise VaultError("the export is not a tar.gz") from None
+        return cls(files)
+
+    def read(self, name):
+        return self.files[name].decode()
+
+    def root(self):
+        return hd_ca.Certificate(self.read(ROOT))
+
+    def domain(self):
+        return hd_ca.domain_of(self.root())
+
+    def intermediates(self):
+        """The intermediates with their keys, oldest first, as (Certificate, name without
+        .pem)."""
+        found = []
+        for name in sorted(self.files):
+            if name.startswith(INTERMEDIATES + "/") and name.endswith(".pem"):
+                base = name[:-4]
+                if base + ".key" not in self.files:
+                    raise VaultError(f"the export has no key of {name}")
+                found.append((hd_ca.Certificate(self.read(name)), base))
+        found.sort(key=lambda pair: pair[0].not_before)
+        return found
+
+    def anchors(self):
+        """The public anchors, as the vault writes them for the first manager: estate-root.pem,
+        and host-ca.pub and user-ca.pub with the online and then the standby key. Returns
+        {name: text}."""
+        anchors = {"estate-root.pem": self.root().pem}
+        for kind in ("host", "user"):
+            anchors[f"{kind}-ca.pub"] = "".join(self.read(names[kind] + ".pub")
+                                               for names in (ONLINE_CA, STANDBY_CA))
+        return anchors
 
 
 def paper_text(lines, title):

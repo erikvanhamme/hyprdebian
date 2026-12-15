@@ -2,8 +2,8 @@
 # in a temporary directory with hd-ca vault init and checks what the steps leave there: the root
 # and the intermediates with openssl, the ssh CA keys and the break-glass certificate with
 # ssh-keygen and a login to an sshd of the user, the manifest, and that the issuer of hd_ca takes
-# over the files of the vault, as hd-ca init does. The paper copy runs age in a pseudo terminal;
-# the tests that need age, qrencode or zbarimg are skipped without them.
+# over the files of the export of the vault, as hd-ca init does. The export and the paper copy run
+# age in a pseudo terminal; the tests that need age, qrencode or zbarimg are skipped without them.
 
 import io
 import os
@@ -116,14 +116,14 @@ class VaultTestCase(unittest.TestCase):
         return run(command + [self.write("leaf.pem", pem)])
 
     def issuer(self):
-        """An issuer that takes over the files of the vault, as hd-ca init does."""
+        """An issuer that takes over the files of the export of the vault, as hd-ca init does."""
+        export = hd_ca_vault.Export.from_archive(self.vault.export_archive())
         issuer = hd_ca.Issuer(os.path.join(self.dir, "state"))
-        issuer.setup(self.read("root.pem"), self.read("root-crl.pem"))
-        for certificate, name in self.vault.intermediates():
-            issuer.add_intermediate(self.read(name + ".pem"), self.read(name + ".key"))
+        issuer.setup(export.read("root.pem"), export.read("root-crl.pem"))
+        for certificate, name in export.intermediates():
+            issuer.add_intermediate(export.read(name + ".pem"), export.read(name + ".key"))
         for kind in ("host", "user"):
-            with open(os.path.join(self.path, f"{kind}-ca"), "rb") as f:
-                issuer.set_ssh_ca(kind, f.read())
+            issuer.set_ssh_ca(kind, export.files[f"{kind}-ca"])
         return issuer
 
 
@@ -473,6 +473,90 @@ class TestCompromise(VaultTestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.vault.root_crl()[0], 2)
+
+
+def archive_of(files):
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:gz") as tar:
+        for name, content in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            tar.addfile(info, io.BytesIO(content))
+    return data.getvalue()
+
+
+class TestExport(VaultTestCase):
+
+    def test_archive(self):
+        """The export holds what the issuer takes, and the public standby keys: never root.key
+        or a standby private key."""
+        self.vault.renew()
+        archive = self.vault.export_archive()
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+            names = tar.getnames()
+            self.assertEqual(tar.getmember("host-ca").mode, 0o600)
+        intermediates = [name + suffix for _, name in self.vault.intermediates() for suffix in (".pem", ".key")]
+        self.assertEqual(sorted(names), sorted(hd_ca_vault.EXPORT_FILES + intermediates))
+        for secret in ("root.key", "standby-host-ca", "standby-user-ca"):
+            self.assertNotIn(secret, names)
+            self.assertNotIn(self.read(secret).strip().encode(), archive)
+        export = hd_ca_vault.Export.from_archive(archive)
+        self.assertEqual(export.domain(), DOMAIN)
+        self.assertEqual([c.serial for c, _ in export.intermediates()],
+                         [c.serial for c, _ in self.vault.intermediates()])
+        # The anchors are those the vault writes for the first manager.
+        anchors = os.path.join(self.dir, "anchors")
+        self.vault.anchors(anchors)
+        for name, text in export.anchors().items():
+            with open(os.path.join(anchors, name)) as f:
+                self.assertEqual(f.read(), text, name)
+
+    def test_vault_that_does_not_match_its_manifest(self):
+        with open(os.path.join(self.path, "host-ca.pub"), "a") as f:
+            f.write("\n")
+        with self.assertRaises(hd_ca_vault.VaultError):
+            self.vault.export_archive()
+
+    def test_refuses_other_files(self):
+        files = hd_ca_vault.Export.from_archive(self.vault.export_archive()).files
+        for name in ("root.key", "standby-user-ca", "../evil", "intermediates/x.pem", "history"):
+            with self.subTest(name=name), self.assertRaisesRegex(hd_ca_vault.VaultError, "not a file of an export"):
+                hd_ca_vault.Export.from_archive(archive_of(dict(files, **{name: b"secret"})))
+        for name in ("root.pem", "user-ca"):
+            with self.subTest(missing=name), self.assertRaisesRegex(hd_ca_vault.VaultError, "has no"):
+                hd_ca_vault.Export.from_archive(archive_of({k: v for k, v in files.items() if k != name}))
+        without = {k: v for k, v in files.items() if not k.startswith("intermediates/")}
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "no intermediate"):
+            hd_ca_vault.Export.from_archive(archive_of(without))
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "not a tar.gz"):
+            hd_ca_vault.Export.from_archive(b"not a tar")
+
+    def test_never_overwrites(self):
+        hd_ca_vault.write_export(os.path.join(self.dir, "transfer"), "armour\n")
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "exists already"):
+            hd_ca_vault.write_export(os.path.join(self.dir, "transfer"), "armour\n")
+
+    @unittest.skipUnless(os.path.exists(hd_ca_vault.AGE), "age is not installed")
+    def test_export_with_the_passphrase_age_makes(self):
+        """hd-ca vault export with age -p in a terminal and the passphrase left empty: age makes
+        one and prints it, and the export decrypts with it, and with nothing else."""
+        transfer = os.path.join(self.dir, "transfer")
+        status, output = run_in_terminal([sys.executable, HD_CA, "vault", "export", self.path, transfer], "")
+        self.assertEqual(status, 0, output)
+        passphrase = re.search(r'autogenerated passphrase "([^"]+)"', output).group(1)
+        export = os.path.join(transfer, "issuer.age")
+        self.assertEqual(stat.S_IMODE(os.stat(export).st_mode), 0o600)
+        reader = ("import sys; sys.path[:0] = sys.argv[1:3]; import hd_ca_vault; "
+                  "print(sorted(hd_ca_vault.read_export(sys.argv[3]).files))")
+        command = [sys.executable, "-c", reader, os.path.join(PACKAGE, "lib"),
+                   os.path.join(PACKAGE, "..", "hd-base", "lib"), export]
+        status, output = run_in_terminal(command, passphrase)
+        self.assertEqual(status, 0, output)
+        self.assertIn("'host-ca'", output)
+        self.assertNotIn("root.key", output)
+        status, output = run_in_terminal(command, "not the passphrase")
+        self.assertNotEqual(status, 0)
+        self.assertIn("a wrong passphrase", output)
 
 
 class TestPaper(VaultTestCase):

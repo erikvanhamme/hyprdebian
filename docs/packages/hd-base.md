@@ -51,6 +51,7 @@ packages/hd-base/lib/hyprdebian/__init__.py
 packages/hd-base/lib/hyprdebian/job.py
 packages/hd-base/lib/hyprdebian/work.py
 packages/hd-base/lib/hyprdebian/issuance.py
+packages/hd-base/lib/hyprdebian/ca_request.py
 packages/hd-base/etc/skel/.bash_aliases
 packages/hd-base/etc/skel/.config/nano/nanorc
 packages/hd-base/etc/profile.d/local-bin-path.sh
@@ -97,6 +98,7 @@ packages/hd-base/tests/test_rollback.py
 packages/hd-base/tests/test_job.py
 packages/hd-base/tests/test_work.py
 packages/hd-base/tests/test_issuance.py
+packages/hd-base/tests/test_ca_request.py
 packages/hd-base/tests/test_zfs_passphrase.py
 ```
 
@@ -310,7 +312,7 @@ With `--json`, without the options that harden, it prints the same as a JSON obj
 - `--sysctl` writes `/etc/sysctl.d/90-hd-harden.conf` from `hd-harden-sysctl.conf.j2` and loads it: `kernel.yama.ptrace_scope` 1, so a process can only ptrace its children, `kernel.kptr_restrict` 1, which hides the kernel addresses in `/proc` from users without `CAP_SYSLOG`, and `dev.tty.ldisc_autoload` 0, so only root can load the module of a line discipline.
 - `--modules` writes `/etc/modprobe.d/hd-harden.conf` from `hd-harden-modprobe.conf.j2`, with `install <module> /bin/false` for each module that is never loaded, also not with `modprobe`: the network protocols `dccp`, `sctp`, `rds` and `tipc`, which the kernel loads when any user opens a socket of them, the line discipline `n_hdlc`, which any user can attach to a tty, and the rarely used file systems `cramfs`, `freevxfs`, `jffs2` and `hfs`. Each has had holes that let a user become root. `hfsplus` and `udf` stay, for disks of macOS and for DVDs. A module that is loaded already stays loaded until a reboot; `hd-harden` names it.
 - `--zfs` sets `setuid=off` and `devices=off` on the ZFS dataset mounted at `/home`, `rpool/home` after an installation, so no program below `/home` runs with the rights of its owner and no device file there opens a device. The datasets of the users below it inherit that; `/tmp` and `/dev/shm` already have `nosuid` and `nodev`. ZFS mounts only the dataset it set them on again with `nosuid` and `nodev`, so `hd-harden` mounts again those below it that are mounted without them. The state of `--zfs` is `off` as long as one of them is mounted without them, and names it; it reads the mounts of PID 1, so it is the same in the sandbox of `hd-agent.service`, which has its own mounts without `/home`. `exec` stays on, for `~/.local/bin`.
-- `--ufw` lets ssh in from the local IPv4 networks alone, and the dashboard too on a system with [hd-dashboard](hd-dashboard.md). It adds a rule `allow from <network> to any port 22 proto tcp` for each IPv4 network of the global addresses of the interfaces that systemd-networkd configures, as `networkctl list` shows them, or for each network given with `--network`. Then it deletes the rules of `ufw show added` that let ssh in from anywhere, by the name `SSH`, `OpenSSH`, `22` or `22/tcp`, such as the `ufw allow SSH` of the installer; that covers IPv4 and IPv6, so ssh no longer comes in over IPv6. The bridges of Docker are not configured by systemd-networkd, so their networks get no rule, and the route rules of ufw, which open the ports of the containers of hd-docker, stay as they are. The new rules come first, so a connection from a local network is never refused, and connections that are open stay open, as ufw lets established connections through. When hd-dashboard is installed, which `hd-harden` knows by its `/usr/share/hd-dashboard/defaults.json`, it does the same for the port of the dashboard, the `port` of the key `hd-dashboard` of `/etc/hyprdebian/config.json` or else that of the defaults, 80: a rule `allow from <network> to any port 80 proto tcp` for each network, after which the rules that let it in from anywhere go, by the port, the port with `/tcp` or its service of `/etc/services`, such as `80`, `80/tcp` or `http`. The state of `--ufw` is `off` as long as a rule lets ssh or the dashboard in from anywhere, and names them; when it is `on`, it names the services it covers.
+- `--ufw` lets ssh in from the local IPv4 networks alone, and the dashboard too on a system with [hd-dashboard](hd-dashboard.md). It adds a rule `allow from <network> to any port 22 proto tcp` for each IPv4 network of the global addresses of the interfaces that systemd-networkd configures, as `networkctl list` shows them, or for each network given with `--network`. Then it deletes the rules of `ufw show added` that let ssh in from anywhere, by the name `SSH`, `OpenSSH`, `22` or `22/tcp`, such as the `ufw allow SSH` of the installer; that covers IPv4 and IPv6, so ssh no longer comes in over IPv6. The bridges of Docker are not configured by systemd-networkd, so their networks get no rule, and the route rules of ufw, which open the ports of the containers of hd-docker, stay as they are. The new rules come first, so a connection from a local network is never refused, and connections that are open stay open, as ufw lets established connections through. When hd-dashboard is installed, which `hd-harden` knows by its `/usr/share/hd-dashboard/defaults.json`, it does the same for the port of the dashboard, the `port` of the key `hd-dashboard` of `/etc/hyprdebian/config.json` or else that of the defaults, 80: a rule `allow from <network> to any port 80 proto tcp` for each network, after which the rules that let it in from anywhere go, by the port, the port with `/tcp` or its service of `/etc/services`, such as `80`, `80/tcp` or `http`. When hd-ca is installed, the issuer of the Estate CA on `ca`, which `hd-harden` knows by its `/usr/share/hd-ca/defaults.json`, it does the same for the port of the issuer, the `port` of the key `hd-ca` or else that of its defaults, 443 (§18.7 of the 2.0 spec): `443`, `443/tcp` or `https`. A port is let in once, also when the dashboard and the issuer share it, and port 80 is never opened for the issuer (TLS-1). The state of `--ufw` is `off` as long as a rule lets ssh, the dashboard or the issuer in from anywhere, and names them; when it is `on`, it names the services it covers.
 - `--recpwd` sets the recovery password, which the `(recovery)` rows of the boot menu ask for before they open their BusyBox shell, see [The recovery password](#the-recovery-password). It asks for the password twice and refuses one of fewer than 16 characters, writes its yescrypt hash, from `crypt(3)` of libxcrypt with cost 11, the highest it takes, in place of its default 5, to `/etc/hyprdebian/hd-base/recovery-password`, owned by root with mode 0600, and runs `update-initramfs -u -k all`, which puts it in the initrds of all kernels and writes the ESPs. Running it again replaces the password. The hash lies on the ESPs, which are not encrypted, so whoever has the drive can try passwords against it: cost 11 takes 1 GiB of memory for each try, about half a second in libxcrypt on a desktop and about a second in the `mkpasswd` of BusyBox that checks it in the initrd. A hash written by an older `hd-harden` keeps the default cost until the password is set again. The state of `--recpwd` is `on` when the file is there, `off` when not.
 
 ```
@@ -320,7 +322,7 @@ sudo hd-harden --ufw --network 192.168.1.0/24
 sudo hd-harden --recpwd
 ```
 
-The tests in `packages/hd-base/tests/test_harden.py` cover the users of `sudo` who can log in with a key, the `~/.ssh` that `--ssh` sets to 0700 and the ones it skips with a warning, a symlink to a directory or a file, whose target keeps its mode, a file, a fifo, another owner and a home that is a symlink, and the state of ssh they give, the state of a file it writes, the modules that are loaded already, the ZFS dataset of `/home` and its mounts without `nosuid` or `nodev`, the networks from `networkctl`, without those of Docker, the services that `--ufw` limits, with the port of the dashboard from the settings of hd-dashboard, and the rules of ufw that let them in from anywhere, which are not the route rules of hd-docker, that `--all` leaves out `--recpwd`, and the password of `--recpwd`, refused with 15 characters and taken with 16, the mode of the file it writes and its hash with cost 11, which the `mkpasswd` of BusyBox must accept.
+The tests in `packages/hd-base/tests/test_harden.py` cover the users of `sudo` who can log in with a key, the `~/.ssh` that `--ssh` sets to 0700 and the ones it skips with a warning, a symlink to a directory or a file, whose target keeps its mode, a file, a fifo, another owner and a home that is a symlink, and the state of ssh they give, the state of a file it writes, the modules that are loaded already, the ZFS dataset of `/home` and its mounts without `nosuid` or `nodev`, the networks from `networkctl`, without those of Docker, the services that `--ufw` limits, with the port of the dashboard from the settings of hd-dashboard and that of the issuer from those of hd-ca, and the rules of ufw that let them in from anywhere, which are not the route rules of hd-docker, that `--all` leaves out `--recpwd`, and the password of `--recpwd`, refused with 15 characters and taken with 16, the mode of the file it writes and its hash with cost 11, which the `mkpasswd` of BusyBox must accept.
 
 ### The recovery password
 The `(recovery)` rows of the boot menu open a BusyBox shell in the initrd, as root, before the root is mounted, for [hd-rollback](#hd-rollback). With the pool, that shell can destroy datasets and snapshots and change the properties of the datasets, also on an encrypted pool, whose key it does not need for that: ZFS native encryption does not authenticate properties such as the `setuid=off` and `devices=off` of `--zfs`. The recovery password keeps that shell closed to whoever does not know it. It is a password of its own, not the passphrase of the pool and not the password of a user, and it is optional:
@@ -480,3 +482,30 @@ The log is a text file with one entry per line, each the canonical JSON of an ob
 - `append_entry` makes the next entry after a chain, for the issuer.
 
 The tests in `packages/hd-base/tests/test_issuance.py` make a log and check it whole, edited, with an entry removed, reformatted, and against an entry seen before.
+
+## CA requests
+The module `hyprdebian.ca_request`, since 2.2, holds the format of the requests of the managers to the issuer of the Estate CA and their signatures, see [ADR 0008](../adr/0008-always-on-issuer-with-offline-root.md). `hd-manager` signs them; the issuer of [hd-ca](hd-ca.md#manager-requests) checks them against its `manager_keys` and carries them out. A request has the form of a job, signed in a namespace of its own:
+```json
+{
+    "request": {"kind": "cut-off", "time": 1795000000, "nonce": "5f0c6a2e9b7d41c3a8e2f6b0d4c19a77", "name": "client.example.net"},
+    "signature": "-----BEGIN SSH SIGNATURE-----\n...\n-----END SSH SIGNATURE-----\n"
+}
+```
+
+Every request has `kind`, `time`, when it was signed, a Unix timestamp, and `nonce`, 32 random lower-case hex digits, and the fields of its kind, no others:
+
+| Kind | Fields |
+| --- | --- |
+| `enrol` | `name`, the full name of the system; `roles`, a list of `ca`, `dash`, `repo`, `repo-dev` and `buildserver`, each once; `replace`, true or false; `machine` and `server`, a certificate signing request in PEM or `null`; `host` and `upload`, an ssh public key or `null`. A `server` needs a role of `ca`, `dash`, `repo` or `repo-dev`, an `upload` the role `buildserver`, and one of the four must be there. |
+| `enrol-key` | `key_id`, the Key ID of a FIDO2 key of the owner, `<user>@<key name>`; `public_key`, its public key. |
+| `cut-off` | `name`, the full name of the system. |
+| `revoke-key` | `key_id`. |
+
+- `check` checks the fields; a value of text is at most 8192 characters.
+- `new` makes a request of a kind with its fields, the time of the clock and a new nonce.
+- `canonical` gives its canonical JSON, which is what is signed: sorted keys, no spaces, ASCII only.
+- `sign` signs a request with `ssh-keygen -Y sign -n hd-ca` and a private key, which asks for its passphrase or a touch on the terminal.
+- `verify` checks a signed request against the `manager_keys` with `ssh-keygen -Y verify` and an allowed-signers file that gives every key the principal `hd-manager` for the namespace `hd-ca` only, and returns the request and the `SHA256:` fingerprint of the key that signed it. A signed job, in the namespace `hd-job`, is no request, and a request is no job. It raises `SignatureError` when the signature does not verify against any of the keys, and `RequestError` when the request or a key is malformed.
+- `off_the_clock` is true for a request more than `CLOCK_LIMIT`, 5 minutes, off a clock. The issuer refuses such a request, and one whose nonce it has seen.
+
+The tests in `packages/hd-base/tests/test_ca_request.py` check the fields of every kind and sign requests with test keys that they make in a temporary directory, also one in the namespace of the jobs.

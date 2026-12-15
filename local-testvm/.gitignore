@@ -11,3 +11,5 @@ estate.json
 estate/
 # The test vault of the test estate, which stands in for the LUKS sticks.
 vault/
+# The export of the test vault for the test VM ca, as on the plain stick.
+transfer/
