@@ -1,0 +1,217 @@
+#!/usr/bin/python3
+"""The command of the issuer of the Estate CA, see hd-ca(8).
+
+The package hd-ca installs this as /usr/sbin/hd-ca. This version has the commands of a vault
+session, which work on the folder of the vault: the mounted LUKS2 stick, on the live ISO with the
+network unplugged, or the test vault of the test estate. See the doc page Offline vault for the
+procedures.
+
+    hd-ca vault init <vault> --domain <domain>
+                                 make a new vault: the root, the first intermediate, the online
+                                 and standby ssh CA keys
+    hd-ca vault show <vault>     what the vault holds
+    hd-ca vault renew <vault>    a new intermediate, for the yearly renewal
+    hd-ca vault break-glass <vault> --user <user> --key-name <name> <public key> [-o <file>]
+                                 a login certificate of 1 week from the standby user CA key
+    hd-ca vault compromise <vault> [--yes]
+                                 the issuer is compromised: revoke the intermediates, a new
+                                 one, new online and standby ssh CA keys
+    hd-ca vault anchors <vault> <folder>
+                                 the public anchors for the first manager
+    hd-ca vault check <vault> [--same <other> | --part-of <other>]
+                                 check the vault against its manifest, and against another
+    hd-ca vault paper <vault> <folder>
+                                 the paper copy, encrypted with age -p
+    hd-ca vault restore <folder> <file>...
+                                 a vault of the keys of a paper copy, from its text or photos
+"""
+
+import argparse
+import os
+import sys
+
+# The library, from the package, or from the repository when hd-ca runs from there. Its module
+# of the issuance log is in hd-base, and the vault commands do without it.
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+if os.path.exists(os.path.join(HERE, "lib", "hd_ca_vault.py")):
+    sys.path.insert(0, os.path.join(HERE, "lib"))
+    sys.path.insert(0, os.path.join(HERE, "..", "hd-base", "lib"))
+else:
+    sys.path.insert(0, "/usr/lib/hd-ca")
+import hd_ca  # noqa: E402
+import hd_ca_vault  # noqa: E402
+
+
+def vault_init(arguments):
+    vault = hd_ca_vault.Vault(arguments.vault)
+    vault.init(arguments.domain)
+    print(f"Made the vault of {arguments.domain} in {vault.path_}.")
+    print_summary(vault)
+
+
+def vault_show(arguments):
+    vault = hd_ca_vault.Vault(arguments.vault)
+    vault.check()
+    print_summary(vault)
+
+
+def vault_renew(arguments):
+    vault = hd_ca_vault.Vault(arguments.vault)
+    intermediate, removed = vault.renew()
+    print(f"Signed the intermediate {intermediate.serial}, valid until "
+          f"{hd_ca_vault.date(intermediate.not_after)}.")
+    for serial in removed:
+        print(f"Removed the expired intermediate {serial}.")
+    print_summary(vault)
+
+
+def vault_break_glass(arguments):
+    vault = hd_ca_vault.Vault(arguments.vault)
+    with open(arguments.public_key) as f:
+        public_key = f.read().strip()
+    output = arguments.output
+    if output is None:
+        base = arguments.public_key[:-4] if arguments.public_key.endswith(".pub") else arguments.public_key
+        output = base + "-cert.pub"
+    if os.path.lexists(output):
+        raise hd_ca_vault.VaultError(f"{output} exists already")
+    certificate, serial = vault.break_glass(arguments.user, arguments.key_name, public_key)
+    with open(os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644), "w") as f:
+        os.fchmod(f.fileno(), 0o644)
+        f.write(certificate)
+    print(f"Wrote the break-glass certificate {output}: serial {serial}, Key ID "
+          f"{arguments.user}@{arguments.key_name}/break-glass, principal {arguments.user}, 1 week.")
+
+
+def vault_compromise(arguments):
+    vault = hd_ca_vault.Vault(arguments.vault)
+    vault.check()
+    domain = vault.domain()
+    if not arguments.yes:
+        print(f"This revokes every intermediate of {domain} in a new CRL of the root, signs a new "
+              "intermediate, and replaces the online and the standby ssh CA keys.")
+        if input(f"Type {domain} to go on: ").strip() != domain:
+            raise hd_ca_vault.VaultError("nothing changed")
+    intermediate, revoked, replaced = vault.compromise()
+    print("The root revokes: " + (", ".join(revoked) or "no intermediate it had not revoked"))
+    print(f"Signed the intermediate {intermediate.serial}.")
+    for label, fingerprint in replaced.items():
+        print(f"Replaced the {label} {fingerprint}.")
+    print_summary(vault)
+
+
+def vault_anchors(arguments):
+    vault = hd_ca_vault.Vault(arguments.vault)
+    for path in vault.anchors(arguments.folder):
+        print(f"Wrote {path}.")
+    print_summary(vault)
+
+
+def vault_check(arguments):
+    if arguments.same or arguments.part_of:
+        other = arguments.same or arguments.part_of
+        extra = hd_ca_vault.compare(arguments.vault, other, bool(arguments.same))
+        if arguments.same:
+            print(f"{arguments.vault} and {other} hold the same files, and match their manifests.")
+        else:
+            print(f"Every file of {arguments.vault} is in {other}, the same; both match their manifests.")
+            if extra:
+                print(f"Only in {other}: {', '.join(extra)}.")
+    else:
+        entries = hd_ca_vault.check_folder(arguments.vault)
+        print(f"{arguments.vault} matches its manifest: {len(entries)} files.")
+
+
+def vault_paper(arguments):
+    vault = hd_ca_vault.Vault(arguments.vault)
+    archive = vault.paper_archive()
+    print("age asks for the vault passphrase twice.")
+    armour = hd_ca_vault.encrypt(archive)
+    for path in hd_ca_vault.write_paper(vault, arguments.folder, armour):
+        print(f"Wrote {path}.")
+    print(f"The paper copy holds {', '.join(hd_ca_vault.PAPER_FILES)}.")
+
+
+def vault_restore(arguments):
+    armour = hd_ca_vault.armour_from_files(arguments.files)
+    print("age asks for the vault passphrase.")
+    archive = hd_ca_vault.decrypt(armour)
+    names = hd_ca_vault.restore(arguments.folder, archive)
+    print(f"Restored {', '.join(names)} into {arguments.folder}, with its manifest.")
+
+
+def print_summary(vault):
+    print()
+    for line in vault.summary():
+        print(line)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="hd-ca", description="The issuer of the Estate CA.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    vault = commands.add_parser("vault", help="the commands of a vault session").add_subparsers(
+        dest="step", required=True)
+
+    step = vault.add_parser("init", help="make a new vault")
+    step.add_argument("vault")
+    step.add_argument("--domain", required=True, help="the estate domain")
+    step.set_defaults(run=vault_init)
+
+    step = vault.add_parser("show", help="what the vault holds")
+    step.add_argument("vault")
+    step.set_defaults(run=vault_show)
+
+    step = vault.add_parser("renew", help="sign a new intermediate")
+    step.add_argument("vault")
+    step.set_defaults(run=vault_renew)
+
+    step = vault.add_parser("break-glass", help="a login certificate of 1 week from the standby user CA")
+    step.add_argument("vault")
+    step.add_argument("public_key", help="the .pub file of the key")
+    step.add_argument("--user", required=True, help="the login name")
+    step.add_argument("--key-name", required=True, help="the name of the key, such as fido-a")
+    step.add_argument("-o", "--output", help="the certificate file; <key>-cert.pub by default")
+    step.set_defaults(run=vault_break_glass)
+
+    step = vault.add_parser("compromise", help="replace the keys of a compromised issuer")
+    step.add_argument("vault")
+    step.add_argument("--yes", action="store_true", help="do not ask")
+    step.set_defaults(run=vault_compromise)
+
+    step = vault.add_parser("anchors", help="write the public anchors for the first manager")
+    step.add_argument("vault")
+    step.add_argument("folder")
+    step.set_defaults(run=vault_anchors)
+
+    step = vault.add_parser("check", help="check the vault against its manifest")
+    step.add_argument("vault")
+    group = step.add_mutually_exclusive_group()
+    group.add_argument("--same", metavar="OTHER", help="and that OTHER holds the same files")
+    group.add_argument("--part-of", metavar="OTHER", help="and that every file is in OTHER")
+    step.set_defaults(run=vault_check)
+
+    step = vault.add_parser("paper", help="write the paper copy")
+    step.add_argument("vault")
+    step.add_argument("folder")
+    step.set_defaults(run=vault_paper)
+
+    step = vault.add_parser("restore", help="restore the keys of a paper copy")
+    step.add_argument("folder")
+    step.add_argument("files", nargs="+", help="the typed text, paper.age, or photos of the QR codes")
+    step.set_defaults(run=vault_restore)
+
+    arguments = parser.parse_args()
+    os.umask(0o077)
+    try:
+        arguments.run(arguments)
+    except (hd_ca_vault.VaultError, hd_ca.IssuerError, OSError) as error:
+        print(f"hd-ca: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

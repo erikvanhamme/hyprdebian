@@ -1,16 +1,23 @@
 # Builds the package hd-ca, the issuer of the Estate CA, which runs on the
-# system ca of the estate. This version holds its library only, without a
-# network service or a command.
+# system ca of the estate. This version holds its library and the commands
+# of a vault session, without a network service. The live ISO has it too,
+# unpacked without its dependencies, for the vault sessions.
 #
 #   make deb    build build/hd-ca_$(DEB_VERSION)_all.deb, with the version
 #               from version.json. It installs:
+#                 /usr/sbin/hd-ca             the command: the steps of a
+#                                             vault session, hd-ca vault
 #                 /usr/lib/hd-ca/hd_ca.py     lib/hd_ca.py, the library of
 #                                             the issuer: certificates,
 #                                             revocations, the CRL file, the
 #                                             KRLs and the issuance log
+#                 /usr/lib/hd-ca/hd_ca_vault.py
+#                                             lib/hd_ca_vault.py, what the
+#                                             steps of a vault session do
 #                 /var/lib/hd-ca              the state folder, 0700, empty
 #                 /usr/share/man/man7/hd-ca.7.gz
-#                                             the man page in man/
+#                 /usr/share/man/man8/hd-ca.8.gz
+#                                             the man pages in man/
 #               with the control file deb/control. It has no maintainer
 #               scripts: nothing is set up on an installation, and nothing
 #               of the state folder is ever removed, not even on a purge.
@@ -20,10 +27,13 @@
 #   make deb-path
 #               print the path of the package that make deb builds,
 #               relative to this directory, for the Makefile in the root
-#   make test   run the unittest tests in tests/test_ca.py, which need
-#               Python, ssh-keygen, openssl and curl; they make a test root,
-#               intermediates and ssh CA keys in a temporary directory, and
-#               take hyprdebian.issuance from ../hd-base/lib
+#   make test   run the unittest tests in tests/, which need Python,
+#               ssh-keygen, openssl and curl; they make a test vault in a
+#               temporary directory, and take hyprdebian.issuance from
+#               ../hd-base/lib. The test of a login with a break-glass
+#               certificate runs sshd as the user and is skipped without
+#               sshd; that of the paper copy is skipped without age,
+#               qrencode or zbarimg
 #   make clean  remove build/
 
 BUILD := build
@@ -36,7 +46,8 @@ STAGE := $(BUILD)/deb
 LIB_DIR := /usr/lib/$(DEB_NAME)
 STATE_DIR := /var/lib/$(DEB_NAME)
 # The man pages, named <page>.<section>.
-MANPAGES := man/hd-ca.7
+MANPAGES := man/hd-ca.7 man/hd-ca.8
+LIBS := lib/hd_ca.py lib/hd_ca_vault.py
 
 .PHONY: deb deb-path test clean
 
@@ -50,11 +61,12 @@ $(BUILD):
 
 # The package is built from a staged root in build/deb. dpkg-deb makes all
 # files owned by root.
-$(DEB): version.json lib/hd_ca.py deb/control $(MANPAGES) | $(BUILD)
+$(DEB): version.json hd-ca $(LIBS) deb/control $(MANPAGES) | $(BUILD)
 	rm -rf $(STAGE)
-	install -d $(STAGE)/DEBIAN $(STAGE)$(LIB_DIR)
+	install -d $(STAGE)/DEBIAN $(STAGE)/usr/sbin $(STAGE)$(LIB_DIR)
 	install -d -m 0700 $(STAGE)$(STATE_DIR)
-	install -m 0644 lib/hd_ca.py $(STAGE)$(LIB_DIR)/hd_ca.py
+	install -m 0755 hd-ca $(STAGE)/usr/sbin/hd-ca
+	install -m 0644 $(LIBS) $(STAGE)$(LIB_DIR)/
 	for page in $(MANPAGES); do \
 		dir=$(STAGE)/usr/share/man/man$${page##*.}; \
 		install -d $$dir; \

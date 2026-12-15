@@ -1,0 +1,201 @@
+.TH HD-CA 8 "December 2026" "hd-ca" "HyprDebian"
+.SH NAME
+hd-ca \- the issuer of the Estate CA: the steps of a vault session
+.SH SYNOPSIS
+.B hd-ca vault init
+.I vault
+.B \-\-domain
+.I domain
+.br
+.B hd-ca vault show
+.I vault
+.br
+.B hd-ca vault renew
+.I vault
+.br
+.B hd-ca vault break-glass
+.I vault
+.B \-\-user
+.I user
+.B \-\-key-name
+.I name
+.I public-key
+.RB [ \-o
+.IR file ]
+.br
+.B hd-ca vault compromise
+.I vault
+.RB [ \-\-yes ]
+.br
+.B hd-ca vault anchors
+.I vault folder
+.br
+.B hd-ca vault check
+.I vault
+.RB [ \-\-same
+.I other
+|
+.B \-\-part-of
+.IR other ]
+.br
+.B hd-ca vault paper
+.I vault folder
+.br
+.B hd-ca vault restore
+.I folder file
+\&...
+.SH DESCRIPTION
+.B hd-ca vault
+does the steps of a session of the offline vault of the Estate CA, on the
+live ISO with the network unplugged.
+.I vault
+is the folder of the vault: the mounted LUKS2 stick, or the test vault of the
+test estate.
+The procedures, with the commands around these, are in the doc page
+.IR "Offline vault" .
+.PP
+Every step checks the vault against its manifest
+.I SHA256SUMS
+first and refuses a vault that does not match it: a file that changed, is
+missing or is not in it.
+A step that changes the vault adds a line to
+.I history
+and writes the manifest again.
+Run the steps as root, so the files of the vault are root's; the private keys
+are 0600.
+.SH COMMANDS
+.TP
+.BI init " vault " \-\-domain " domain"
+Makes a new vault in an empty folder
+.RI ( lost+found
+aside): the X.509 root, P-384, 20 years, with the name constraint of the
+domain and no IP addresses; its CRL, number 1, revoking nothing; the first
+intermediate, P-384, 2 years,
+.B pathLenConstraint
+0; and the online and the standby ssh host CA and user CA keys, Ed25519
+without a passphrase.
+Prints what the vault holds, with the fingerprints to write down.
+.TP
+.BI show " vault"
+Prints the domain, the root and the SHA-256 fingerprint of its certificate,
+the CRL of the root, the intermediates and the fingerprints of the ssh CA
+keys.
+.TP
+.BI renew " vault"
+Signs a new intermediate, for the yearly renewal, and removes the
+intermediates that have expired, so two overlap.
+.TP
+.BI break-glass " vault " \-\-user " user " \-\-key-name " name public-key"
+Signs a login certificate of 1 week with the standby user CA key, for the
+.I .pub
+file of a key, as the issuer signs one: the login name as only principal,
+never
+.B root
+or
+.BR repo ,
+Key ID
+.IB user @ name /break-glass\fR,
+the standard permits without
+.BR permit-agent-forwarding .
+It goes to
+.IB key -cert.pub
+next to the public key, or to
+.BR \-o ;
+an existing file is never overwritten.
+.TP
+.BI compromise " vault"
+The issuer is compromised: a new CRL of the root revokes every intermediate
+of the vault, a new intermediate is signed, and new online and standby ssh
+host CA and user CA keys replace the old ones, which are gone.
+Asks for the domain to be typed, unless
+.BR \-\-yes .
+.TP
+.BI anchors " vault folder"
+Writes the public anchors for the first manager into the folder:
+.IR estate-root.pem ,
+and
+.I host-ca.pub
+and
+.IR user-ca.pub ,
+each with the online key on the first line and the standby key on the
+second.
+.TP
+.BI check " vault"
+Checks the vault against its manifest.
+With
+.BI \-\-same " other"\fR,
+also that
+.I other
+matches its manifest and holds the same files, as after a copy to a new
+stick; with
+.BI \-\-part-of " other"\fR,
+that every file of the vault is in
+.IR other ,
+the same, as for a vault restored from paper.
+.TP
+.BI paper " vault folder"
+Writes the paper copy of the long-lived keys
+.RI ( root.key ,
+.IR root.pem ,
+.IR root-crl.pem ,
+and the standby ssh CA keys) into the folder: a tar.gz encrypted with
+.B age \-p \-a
+under the vault passphrase, which age asks for twice on the terminal, as
+.IR paper.age ;
+its lines numbered, each with the first 4 hex digits of its SHA-256 as a
+check, in
+.IR paper.txt ;
+QR codes of 10 lines each,
+.IR paper- n .png ;
+and all of it to print in
+.IR paper.html .
+Nothing in it is readable without the passphrase.
+.TP
+.BI restore " folder file" \fR...
+Makes a vault of the keys of a paper copy in an empty folder, with its
+manifest: from the typed text, whose checks find a line typed wrong, from
+.IR paper.age ,
+or from photos or scans of the QR codes, read with
+.BR zbarimg (1).
+age asks for the passphrase.
+Without the tool the files come back with
+.B age \-d paper.age | tar \-xz
+too.
+.SH THE VAULT
+.TP
+.IR root.key ", " root.pem ", " root-crl.pem
+The X.509 root, its key (0600) and its CRL.
+.TP
+.IR intermediates/ serial .pem ", " serial .key
+The intermediates that have not expired, and their keys (0600).
+.TP
+.IR host-ca ", " user-ca
+The online ssh CA keys (0600), with their
+.I .pub
+files, the copy for
+.BR "hd-ca init" .
+.TP
+.IR standby-host-ca ", " standby-user-ca
+The standby ssh CA keys (0600), with their
+.I .pub
+files.
+.TP
+.I history
+One line per step that changed the vault.
+.TP
+.I SHA256SUMS
+The manifest of every other file, as
+.BR sha256sum (1)
+writes it.
+.PP
+The issuer takes the root, its CRL, the intermediates and the online ssh CA
+keys under the same names.
+.SH EXIT STATUS
+0 when the step was done, 1 when it was refused or failed, with the reason on
+standard error.
+.SH SEE ALSO
+.BR hd-ca (7),
+.BR age (1),
+.BR cryptsetup (8),
+.BR ssh-keygen (1),
+.BR openssl-x509 (1ssl)

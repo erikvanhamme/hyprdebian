@@ -32,8 +32,6 @@ import subprocess
 import tempfile
 import time
 
-from hyprdebian import issuance
-
 STATE_DIR = "/var/lib/hd-ca"
 OPENSSL = "/usr/bin/openssl"
 SSH_KEYGEN = "/usr/bin/ssh-keygen"
@@ -95,6 +93,14 @@ class IssuerError(Exception):
 class RefusedError(IssuerError):
     """A request the rules of the issuer refuse (CA-10): a key certified before for another
     identity, a revoked key, or an authority whose certificate is revoked or gone."""
+
+
+def issuance_module():
+    """The module hyprdebian.issuance of hd-base, the format of the issuance log. It is imported
+    only when the log is read or written: the vault commands of the live ISO, which has hd-ca
+    without hd-base, use the rest of this module without it."""
+    from hyprdebian import issuance
+    return issuance
 
 
 def generalized_time(timestamp):
@@ -537,6 +543,7 @@ class Issuer:
 
     def chain(self):
         """The issuance log, its chain checked. Raises issuance.LogError when it is broken."""
+        issuance = issuance_module()
         try:
             with open(self.path(LOG), "rb") as f:
                 data = f.read()
@@ -545,7 +552,7 @@ class Issuer:
         return issuance.verify(data)
 
     def _append(self, chain, event, fields):
-        entry, line = issuance.append_entry(chain, self.now(), event, fields)
+        entry, line = issuance_module().append_entry(chain, self.now(), event, fields)
         descriptor = os.open(self.path(LOG), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
         try:
             os.write(descriptor, line + b"\n")

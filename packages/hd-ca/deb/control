@@ -14,4 +14,8 @@ Description: HyprDebian issuer of the Estate CA
  KRL, and keeps an append-only issuance log whose entries are chained by
  hash. Its state is in /var/lib/hd-ca, which only root can read.
  .
- This version has no network service and no command yet.
+ The command hd-ca vault does the steps of a session of the offline vault,
+ on the live ISO: the root and the intermediates, the ssh CA keys, a
+ break-glass certificate, the manifest and the paper copy.
+ .
+ This version has no network service yet.

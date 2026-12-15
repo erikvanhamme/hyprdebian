@@ -20,7 +20,7 @@ skill only says which command fits a task, which page to read, and who may run i
 
    Offer only the commands of packages that are installed there. `hd-base` is on every system;
    `hd-desktop`, `hd-laptop`, `hd-screensavers`, `hd-backup`, `hd-agent`, `hd-manager`,
-   `hd-dashboard`, `hd-repo` and `hd-buildserver` are optional.
+   `hd-dashboard`, `hd-repo`, `hd-buildserver` and `hd-ca` are optional.
 2. **Read the man page** of every command before you run or hand out one: `man <command>`, on the
    system you work on (`ssh <host> man -P cat <command>`). When the command is not installed
    there, read the copy in the repository, `man -l packages/<dir>/man/<page>`, and keep in mind
@@ -108,6 +108,7 @@ keyboard, and `hd-askpass`, which ssh runs (`man hd-askpass`). The screensaver i
 | `hd-agent` | Sends the report and runs the jobs. | O |
 | `hd-manager` | Makes, signs and lists the jobs, which upgrade or reboot systems. | `jobs` R; `schedule`, `key` O |
 | `hd-dashboard` | Runs the dashboard. | O |
+| `hd-ca vault` | The steps of a session of the offline vault of the Estate CA, on the live ISO with the network unplugged (doc page `Offline vault`). | O |
 
 ### Other servers
 

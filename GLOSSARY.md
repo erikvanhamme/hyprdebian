@@ -82,6 +82,10 @@ _Avoid_: Revoke (that is one certificate), ban, block, decommission
 The encrypted store, kept off every network in a drawer, that holds the few private keys of an estate that are used rarely or need a second copy. No running system holds it, and no service hands its keys out.
 _Avoid_: Vault (alone), key server, secret store
 
+**Break-glass certificate**:
+A login certificate of one week, signed by hand in a session of the offline vault with the standby user CA key, for when the issuer cannot renew the owner's certificates. It is not in the issuance log; the history of the offline vault records it.
+_Avoid_: Emergency key, backup login, authorized_keys
+
 **Managed system**:
 A system of the estate whose agent reports to the dashboard with the system's machine certificate.
 _Avoid_: Host, machine, node, client

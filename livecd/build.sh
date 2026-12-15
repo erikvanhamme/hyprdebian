@@ -9,7 +9,8 @@
 # separated by commas, and its path relative to /src. It builds in /build:
 #   1. the live-build configuration: lb config, then the files of
 #      /src/livecd/config on top, with the package hd-installer in
-#      packages.chroot
+#      packages.chroot, and the files of the package hd-ca in includes.chroot,
+#      for the vault sessions
 #   2. the local repository of the live system, in /srv/hyprdebian/repo, with
 #      every package in DEBS in the suites of its repos; hd-installer installs
 #      the hd-* packages and the kernel from it
@@ -85,6 +86,7 @@ sed -i 's/^timeout 0$/timeout 50/' config/bootloaders/isolinux/isolinux.cfg
 # also in packages.chroot, so it is installed on the live system. squashfs stores a package that is
 # in two suites once.
 installer=""
+issuer=""
 for entry in ${DEBS}; do
     repos="${entry%%:*}"
     deb="${SRC}/${entry#*:}"
@@ -101,6 +103,9 @@ for entry in ${DEBS}; do
     if [[ "$(basename "${deb}")" == hd-installer_* ]]; then
         installer="${deb}"
     fi
+    if [[ "$(basename "${deb}")" == hd-ca_* ]]; then
+        issuer="${deb}"
+    fi
 done
 
 if [[ -z "${installer}" ]]; then
@@ -109,6 +114,16 @@ if [[ -z "${installer}" ]]; then
 fi
 mkdir -p config/packages.chroot
 cp "${installer}" config/packages.chroot/
+
+# The command hd-ca vault of the vault sessions, with the rest of hd-ca. Its files are unpacked
+# into the live system, not installed: hd-ca depends on hd-base, which has no place on the live
+# system, and the vault steps need neither it nor anything that hd-base brings. The tools they run
+# are in package-lists/vault.list.chroot.
+if [[ -z "${issuer}" ]]; then
+    echo "Error: DEBS has no package hd-ca" >&2
+    exit 1
+fi
+dpkg-deb -x "${issuer}" config/includes.chroot/
 
 # The indices of each suite, with an unsigned Release file. The installer trusts the repository,
 # as it comes with the installer itself.

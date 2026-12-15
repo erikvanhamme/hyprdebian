@@ -1,9 +1,9 @@
 ## Introduction
 The package `hd-ca` is the issuer of the Estate CA, see [ADR 0008](../adr/0008-always-on-issuer-with-offline-root.md). It runs on the system `ca` of the estate and nowhere else. It issues the certificates of the estate from the X.509 intermediate and the online ssh CA keys, revokes them, writes the combined CRL file and the two KRLs that every system fetches, and keeps the issuance log, see [ADR 0011](../adr/0011-issuance-log-is-the-source-of-truth.md).
 
-This version holds the library of the issuer only, `/usr/lib/hd-ca/hd_ca.py`: no network service and no command yet. The service on port 443 and `hd-ca init`, which fills the state folder from the offline vault, follow.
+This version holds the library of the issuer, `/usr/lib/hd-ca/hd_ca.py`, and the command `hd-ca` with the steps of a session of the offline vault, `hd-ca vault`, see [Offline vault](../HyprDebian/Offline%20vault.md) for the procedures. It has no network service yet. The service on port 443 and `hd-ca init`, which fills the state folder from the offline vault, follow.
 
-The package comes with the man page `man 7 hd-ca`.
+The package comes with the man pages `man 7 hd-ca`, its files and formats, and `man 8 hd-ca`, the command.
 
 ## Building the package
 The package is built from `packages/hd-ca` in this repository:
@@ -21,16 +21,28 @@ The files involved are:
 ```
 packages/hd-ca/Makefile
 packages/hd-ca/version.json
+packages/hd-ca/hd-ca
 packages/hd-ca/lib/hd_ca.py
+packages/hd-ca/lib/hd_ca_vault.py
 packages/hd-ca/deb/control
 packages/hd-ca/man/hd-ca.7
+packages/hd-ca/man/hd-ca.8
 packages/hd-ca/tests/test_ca.py
+packages/hd-ca/tests/test_vault.py
 ```
+
+| File | Installed as | |
+| --- | --- | --- |
+| `hd-ca` | `/usr/sbin/hd-ca` | The command. Run from the repository, it takes the library from `lib/` and `hyprdebian.issuance` from `../hd-base/lib`. |
+| `lib/hd_ca.py` | `/usr/lib/hd-ca/hd_ca.py` | The library of the issuer. It imports `hyprdebian.issuance` of hd-base only when it reads or writes the issuance log. |
+| `lib/hd_ca_vault.py` | `/usr/lib/hd-ca/hd_ca_vault.py` | What the steps of `hd-ca vault` do, on the folder of the offline vault. |
+
+The live ISO has the files of hd-ca too, unpacked by `livecd/build.sh` without its dependencies, for the sessions of the offline vault: it has no hd-base, and `hd-ca vault` needs nothing of it, see [Live cd](../Livecd/Overview.md).
 
 ## Tools
 X.509 is done with the `openssl` command, the ssh certificates and the KRLs with `ssh-keygen`. `ssh-keygen` alone cannot do it: it knows no X.509.
 
-- **X.509 with the openssl command**, not `python3-cryptography`: both tools are in the `Depends` of hd-base already, so `ca` runs nothing more than every system has. The vault session works on the live ISO with the same `openssl` commands, and the enrolment script makes the keys and requests with them, so one tool makes every certificate of the estate. The functions `sign_certificate` and `sign_crl` of the library are those commands, for the vault tools to share.
+- **X.509 with the openssl command**, not `python3-cryptography`: both tools are in the `Depends` of hd-base already, so `ca` runs nothing more than every system has. A session of the offline vault works on the live ISO with the same `openssl` commands, and the enrolment script makes the keys and requests with them, so one tool makes every certificate of the estate. The functions `sign_certificate` and `sign_crl` of the library are those commands, for the vault tools to share.
 - **How:** a certificate is signed with `openssl x509 -new -force_pubkey`, with the subject, the serial, the exact validity (`-not_before`, `-not_after`, which need OpenSSL 3.4) and the extensions from a small config file written per request; only the public key of the request counts, after `openssl req -verify`. A CRL is signed with `openssl ca -gencrl -crl_nextupdate 99991231235959Z`, from an `index.txt` and a `crlnumber` file that are made from the log in a temporary folder each time, so the issuer keeps no database of `openssl ca`. Certificates and CRLs are read back with `openssl x509` and `openssl crl` and checked with `openssl verify`. Every file openssl needs, a CA key included, is written 0600 into a temporary folder and gone when the command ends.
 - **ssh with ssh-keygen**: `ssh-keygen -s` signs the certificates and `ssh-keygen -k` writes the KRLs, the same tool the vault session uses with the standby keys, so both give the same certificates.
 
@@ -129,6 +141,25 @@ issuer.certificates("beast.example.net")
 
 An issue returns `Issued`: `certificate`, the PEM of the certificate and its intermediate, or the line of the ssh certificate, and `entry`, its entry in the log. A revocation returns its entry, or `None` when it was revoked already. The library raises `RefusedError` for a refusal of the rules, `IssuerError` for anything else it cannot do, and `hyprdebian.issuance.LogError` when the chain of the log is broken.
 
+## The steps of a vault session
+`hd-ca vault` does the steps of a session of the offline vault on its folder, the mounted LUKS2 stick on the live ISO, see `man 8 hd-ca` and [Offline vault](../HyprDebian/Offline%20vault.md) for the procedures around them. It uses the same functions of the library for X.509, `sign_certificate` and `sign_crl`, so the root signs an intermediate as an intermediate signs a certificate.
+
+| Step | What it does |
+| --- | --- |
+| `init <vault> --domain <domain>` | A new offline vault: the root (P-384, 20 years, `pathlen` 1, the name constraint `permitted;DNS:<domain>` and `excluded;IP:0.0.0.0/0.0.0.0` and `IP:::/::`), its first CRL, the first intermediate (P-384, 2 years, `pathlen` 0), and the online and standby ssh host CA and user CA keys (Ed25519, no passphrase). |
+| `show <vault>` | The domain, the root with its SHA-256 fingerprint, the CRL of the root, the intermediates and the fingerprints of the ssh CA keys. |
+| `renew <vault>` | A new intermediate; those that have expired are removed. |
+| `break-glass <vault> --user <user> --key-name <name> <key.pub>` | A login certificate of 1 week from the standby user CA key, Key ID `<user>@<name>/break-glass`, the permits of a login certificate of the issuer. |
+| `compromise <vault>` | A new CRL of the root that revokes every intermediate of the offline vault, a new intermediate, and new online and standby ssh CA keys. |
+| `anchors <vault> <folder>` | `estate-root.pem`, `host-ca.pub` and `user-ca.pub`, each `.pub` with the online and then the standby key, for the first manager. |
+| `check <vault> [--same <other> \| --part-of <other>]` | The manifest, and the comparison with a copy or a vault restored from paper. |
+| `paper <vault> <folder>` | The paper copy: a tar.gz of `root.key`, `root.pem`, `root-crl.pem` and the standby ssh CA keys, encrypted with `age -p -a`, as `paper.age`, `paper.txt` (numbered lines with a check of 4 hex digits each), QR codes of 10 lines (`paper-<n>.png`) and `paper.html`. |
+| `restore <folder> <file>...` | A vault of the keys of a paper copy, from the typed text, `paper.age` or photos of the QR codes (`zbarimg`), with its manifest. |
+
+Every step checks the manifest `SHA256SUMS` of the offline vault first and refuses one that does not match: a file changed, missing, or not in it, a symlink, anything but plain files and folders; `lost+found` of the file system is left out. A step that changes the offline vault appends a line to `history` and writes the manifest again. The private keys are 0600, the folder 0700; temporary files of openssl are in a temporary folder, in memory on the live ISO, and gone when the command ends.
+
+The files of the offline vault that the issuer takes have the names of its state folder: `root.pem`, `root-crl.pem`, `intermediates/<serial>.pem` and `.key`, `host-ca`, `user-ca`, so `hd-ca init` gives them to `setup`, `add_intermediate` and `set_ssh_ca` as they are. The paper copy and `restore` need `age`, `qrencode` and `zbarimg`, which the live ISO has; hd-ca does not depend on them, as `ca` never makes a paper copy.
+
 ## Tests
 ```
 cd packages/hd-ca
@@ -136,3 +167,5 @@ make test
 ```
 
 The tests need `ssh-keygen`, `openssl` and `curl`. They make a test vault in a temporary directory with `openssl` and `ssh-keygen`, a root for `hdtest.internal` with its CRL, intermediates and ssh CA keys, and check each certificate type with `openssl verify` against the test root and with `ssh-keygen -L`; the combined CRL with `openssl crl`, `openssl verify -crl_check_all` and `curl --crlfile` against a local TLS server, which it refuses once its certificate is revoked; the KRLs with `ssh-keygen -Q`, also for a certificate of a standby CA; the refusals of the rules; and that an edited or removed entry of the log is found.
+
+`tests/test_vault.py` makes an offline vault with `hd-ca vault init` in a temporary directory and checks the root, the intermediates and the root CRL with `openssl`, the name constraint with a certificate outside the domain, that the issuer of the library takes over the files of the offline vault and signs with the newest intermediate, the renewal and the removal of expired intermediates, the manifest and the comparison of copies, the break-glass certificate with `ssh-keygen -L` and a login to an `sshd` of the user on a free port that trusts only the standby user CA, the compromise with `openssl verify -crl_check`, and the paper copy: the archive, the checks of typed lines and the QR codes, and a paper copy made with `age -p` in a pseudo terminal and restored from the text and from the QR codes. The login test is skipped without `/usr/sbin/sshd`, and the paper copy test without `age`, `qrencode` or `zbarimg`.

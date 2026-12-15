@@ -1,0 +1,564 @@
+# Tests for hd_ca_vault and hd-ca vault, the commands of a vault session. Each test makes a vault
+# in a temporary directory with hd-ca vault init and checks what the steps leave there: the root
+# and the intermediates with openssl, the ssh CA keys and the break-glass certificate with
+# ssh-keygen and a login to an sshd of the user, the manifest, and that the issuer of hd_ca takes
+# over the files of the vault, as hd-ca init does. The paper copy runs age in a pseudo terminal;
+# the tests that need age, qrencode or zbarimg are skipped without them.
+
+import io
+import os
+import pty
+import re
+import select
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import unittest
+
+PACKAGE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+sys.path.insert(0, os.path.join(PACKAGE, '..', 'hd-base', 'lib'))
+sys.path.insert(0, os.path.join(PACKAGE, 'lib'))
+import hd_ca  # noqa: E402
+import hd_ca_vault  # noqa: E402
+
+HD_CA = os.path.join(PACKAGE, 'hd-ca')
+DOMAIN = "hdtest.internal"
+OPENSSL = hd_ca.OPENSSL
+SSH_KEYGEN = hd_ca.SSH_KEYGEN
+SSHD = "/usr/sbin/sshd"
+DAY = 24 * 3600
+PASSPHRASE = "the passphrase of the test vault"
+HAVE_PAPER_TOOLS = all(os.path.exists(tool) for tool in
+                       (hd_ca_vault.AGE, hd_ca_vault.QRENCODE, hd_ca_vault.ZBARIMG))
+
+
+def run(command, **kwargs):
+    return subprocess.run(command, capture_output=True, text=True, **kwargs)
+
+
+def run_in_terminal(argv, answer, timeout=120):
+    """Runs argv in a pseudo terminal of its own and types answer after every prompt that ends in
+    a colon, like the passphrase prompts of age. Returns the exit status and what was written on
+    the terminal."""
+    pid, terminal = pty.fork()
+    if pid == 0:
+        try:
+            os.execv(argv[0], argv)
+        finally:
+            os._exit(127)
+    output = b''
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if select.select([terminal], [], [], 0.1)[0]:
+            try:
+                data = os.read(terminal, 4096)
+            except OSError:
+                break
+            if not data:
+                break
+            output += data
+            if data.rstrip().endswith(b':'):
+                os.write(terminal, answer.encode() + b'\n')
+    else:
+        os.kill(pid, 9)
+    os.close(terminal)
+    _, status = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(status), output.decode(errors='replace')
+
+
+def make_ssh_key(directory, file_name):
+    path = os.path.join(directory, file_name)
+    subprocess.run([SSH_KEYGEN, "-q", "-t", "ed25519", "-N", "", "-C", file_name, "-f", path], check=True)
+    with open(path + ".pub") as f:
+        return path, f.read().strip()
+
+
+def x509_text(pem):
+    return run([OPENSSL, "x509", "-noout", "-text"], input=pem).stdout
+
+
+class VaultTestCase(unittest.TestCase):
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="hd-ca-vault-test-")
+        self.addCleanup(self.directory.cleanup)
+        self.dir = self.directory.name
+        self.path = os.path.join(self.dir, "vault")
+        self.vault = hd_ca_vault.Vault(self.path)
+        self.intermediate = self.vault.init(DOMAIN)
+
+    def hd_ca(self, *arguments):
+        return run([sys.executable, HD_CA, "vault"] + list(arguments))
+
+    def read(self, name):
+        with open(os.path.join(self.path, name)) as f:
+            return f.read()
+
+    def write(self, file_name, data):
+        path = os.path.join(self.dir, file_name)
+        with open(path, "w") as f:
+            f.write(data)
+        return path
+
+    def verify(self, pem, untrusted, crl=None):
+        """openssl verify of a certificate against the root of the vault, with the
+        intermediates untrusted. Returns the result."""
+        command = [OPENSSL, "verify", "-CAfile", os.path.join(self.path, "root.pem")]
+        if untrusted:
+            command += ["-untrusted", self.write("untrusted.pem", "".join(untrusted))]
+        if crl:
+            command += ["-crl_check", "-CRLfile", self.write("crl.pem", crl)]
+        return run(command + [self.write("leaf.pem", pem)])
+
+    def issuer(self):
+        """An issuer that takes over the files of the vault, as hd-ca init does."""
+        issuer = hd_ca.Issuer(os.path.join(self.dir, "state"))
+        issuer.setup(self.read("root.pem"), self.read("root-crl.pem"))
+        for certificate, name in self.vault.intermediates():
+            issuer.add_intermediate(self.read(name + ".pem"), self.read(name + ".key"))
+        for kind in ("host", "user"):
+            with open(os.path.join(self.path, f"{kind}-ca"), "rb") as f:
+                issuer.set_ssh_ca(kind, f.read())
+        return issuer
+
+
+class TestInit(VaultTestCase):
+
+    def test_files_and_modes(self):
+        names = sorted(os.listdir(self.path))
+        self.assertEqual(names, sorted(["SHA256SUMS", "history", "root.key", "root.pem", "root-crl.pem",
+                                        "intermediates", "host-ca", "host-ca.pub", "user-ca", "user-ca.pub",
+                                        "standby-host-ca", "standby-host-ca.pub", "standby-user-ca",
+                                        "standby-user-ca.pub"]))
+        self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o700)
+        for name in ["root.key", "host-ca", "user-ca", "standby-host-ca", "standby-user-ca",
+                     f"intermediates/{self.intermediate.serial}.key"]:
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.path, name)).st_mode), 0o600, name)
+        hd_ca_vault.check_folder(self.path)
+        self.assertRegex(self.read("history"), rf"^\S+Z init {DOMAIN}: root [0-9a-f]+, intermediate "
+                                               rf"{self.intermediate.serial}, ")
+
+    def test_root(self):
+        root = hd_ca.Certificate(self.read("root.pem"))
+        self.assertTrue(root.ca)
+        self.assertEqual(root.path_length, 1)
+        self.assertEqual(root.permitted_dns, [DOMAIN])
+        self.assertTrue(hd_ca.issued_by(root, root))
+        self.assertAlmostEqual(root.not_after - root.not_before, 7305 * DAY + hd_ca.BACKDATE, delta=2)
+        text = x509_text(self.read("root.pem"))
+        self.assertIn(f"Subject: CN=HyprDebian Estate root {DOMAIN}\n", text)
+        self.assertRegex(text, r"X509v3 Name Constraints: critical\n\s+Permitted:\n\s+DNS:hdtest\.internal\n"
+                               r"\s+Excluded:\n\s+IP:0\.0\.0\.0/0\.0\.0\.0\n\s+IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0\n")
+        self.assertRegex(text, r"X509v3 Key Usage: critical\n\s+Certificate Sign, CRL Sign\n")
+        self.assertIn("NIST CURVE: P-384", text)
+        number, revoked = self.vault.root_crl()
+        self.assertEqual((number, revoked), (1, []))
+        crl = run([OPENSSL, "crl", "-noout", "-text"], input=self.read("root-crl.pem")).stdout
+        self.assertIn("Next Update: Dec 31 23:59:59 9999 GMT", crl)
+
+    def test_intermediate(self):
+        self.assertTrue(self.intermediate.ca)
+        self.assertEqual(self.intermediate.path_length, 0)
+        self.assertAlmostEqual(self.intermediate.not_after - self.intermediate.not_before,
+                               730 * DAY + hd_ca.BACKDATE, delta=2)
+        self.assertTrue(hd_ca.issued_by(self.intermediate, self.vault.root()))
+        self.assertEqual(self.verify(self.intermediate.pem, []).returncode, 0)
+
+    def test_ssh_ca_keys(self):
+        fingerprints = set()
+        for name in ["host-ca", "user-ca", "standby-host-ca", "standby-user-ca"]:
+            result = run([SSH_KEYGEN, "-y", "-P", "", "-f", os.path.join(self.path, name)])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stdout.startswith("ssh-ed25519 "))
+            self.assertEqual(result.stdout.split()[1], self.read(name + ".pub").split()[1])
+            fingerprints.add(hd_ca_vault.ssh_fingerprint(os.path.join(self.path, name + ".pub")))
+        self.assertEqual(len(fingerprints), 4)
+
+    def test_refused(self):
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "not empty"):
+            hd_ca_vault.Vault(self.path).init(DOMAIN)
+        for bad in ["Example.net", "localhost", "a..b", "-a.b", "a_b.c"]:
+            with self.assertRaises(hd_ca_vault.VaultError):
+                hd_ca_vault.Vault(os.path.join(self.dir, "other")).init(bad)
+
+    def test_lost_and_found_is_ignored(self):
+        path = os.path.join(self.dir, "stick")
+        os.makedirs(os.path.join(path, "lost+found"))
+        vault = hd_ca_vault.Vault(path)
+        vault.init(DOMAIN)
+        vault.check()
+
+    def test_command(self):
+        result = self.hd_ca("init", os.path.join(self.dir, "other"), "--domain", DOMAIN)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Domain:          {DOMAIN}", result.stdout)
+        self.assertRegex(result.stdout, r"Standby user CA: SHA256:\S{43}\n")
+        result = self.hd_ca("show", self.path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Intermediate:    serial {self.intermediate.serial}", result.stdout)
+        result = self.hd_ca("init", self.path, "--domain", DOMAIN)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("is not empty", result.stderr)
+
+
+class TestIssuer(VaultTestCase):
+    """What hd-ca init takes from the vault."""
+
+    def test_the_issuer_takes_over_the_vault(self):
+        issuer = self.issuer()
+        self.assertEqual(issuer.domain(), DOMAIN)
+        key = hd_ca.openssl(["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256"])
+        csr = hd_ca.openssl(["req", "-new", "-key", "{key.pem}", "-subj", "/CN=x"], files={"key.pem": key})
+        issued = issuer.issue_x509("machine", f"ca.{DOMAIN}", csr, "console")
+        self.assertEqual(issued.entry["issuer"], self.intermediate.serial)
+        anchors = os.path.join(self.dir, "anchors")
+        self.vault.anchors(anchors)
+        result = run([OPENSSL, "verify", "-CAfile", os.path.join(anchors, "estate-root.pem"),
+                      "-untrusted", self.write("chain.pem", hd_ca.pem_blocks(issued.certificate, "CERTIFICATE")[1]),
+                      "-purpose", "sslclient", self.write("leaf.pem", issued.certificate)])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # The ssh certificates are signed by the online keys of the vault, the first line of each
+        # anchor file.
+        _, public = make_ssh_key(self.dir, "host")
+        host = issuer.issue_host(f"ca.{DOMAIN}", public, "console")
+        listing = run([SSH_KEYGEN, "-L", "-f", self.write("host-cert.pub", host.certificate)]).stdout
+        with open(os.path.join(anchors, "host-ca.pub")) as f:
+            online, standby = f.read().splitlines()
+        fingerprint = hd_ca.ssh_public_key(online, hd_ca.HOST_KEY_TYPES)[2]
+        self.assertIn(f"Signing CA: ED25519 {fingerprint}", listing)
+        self.assertEqual(standby, self.read("standby-host-ca.pub").strip())
+
+    def test_name_constraint(self):
+        """A certificate of the intermediate for a name outside the domain does not verify."""
+        name = os.path.join(self.path, "intermediates", self.intermediate.serial)
+        with open(name + ".key") as f:
+            intermediate_key = f.read()
+        key = hd_ca.openssl(["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256"])
+        public = hd_ca.openssl(["pkey", "-pubout"], input=key.encode())
+        results = {}
+        for host in [f"beast.{DOMAIN}", "beast.example.net"]:
+            pem = hd_ca.sign_certificate(self.intermediate.pem, intermediate_key, host, public,
+                                         hd_ca_vault.random_serial(), time.time() - 60, time.time() + DAY,
+                                         ["basicConstraints = critical,CA:FALSE",
+                                          "extendedKeyUsage = serverAuth", f"subjectAltName = DNS:{host}"])
+            results[host] = self.verify(pem, [self.intermediate.pem])
+        self.assertEqual(results[f"beast.{DOMAIN}"].returncode, 0)
+        self.assertNotEqual(results["beast.example.net"].returncode, 0)
+        self.assertIn("permitted subtree violation", results["beast.example.net"].stdout + results["beast.example.net"].stderr)
+
+    def test_anchors_command(self):
+        result = self.hd_ca("anchors", self.path, os.path.join(self.dir, "anchors"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.dir, "anchors"))),
+                         ["estate-root.pem", "host-ca.pub", "user-ca.pub"])
+        with open(os.path.join(self.dir, "anchors", "user-ca.pub")) as f:
+            self.assertEqual(f.read(), self.read("user-ca.pub") + self.read("standby-user-ca.pub"))
+
+
+class TestRenew(VaultTestCase):
+
+    def test_renew(self):
+        issuer = self.issuer()
+        # A minute later, so the new one is the newest.
+        later = hd_ca_vault.Vault(self.path, clock=lambda: time.time() + 60)
+        intermediate, removed = later.renew()
+        self.assertEqual(removed, [])
+        self.assertNotEqual(intermediate.serial, self.intermediate.serial)
+        self.assertNotEqual(intermediate.subject, self.intermediate.subject)
+        self.assertEqual([certificate.serial for certificate, _ in self.vault.intermediates()],
+                         [self.intermediate.serial, intermediate.serial])
+        self.assertEqual(self.verify(intermediate.pem, []).returncode, 0)
+        self.assertIn(f"renew: intermediate {intermediate.serial}", self.read("history"))
+        self.vault.check()
+        # The issuer takes the new one and signs with it; the combined CRL has a CRL of each.
+        name = os.path.join("intermediates", intermediate.serial)
+        issuer.add_intermediate(self.read(name + ".pem"), self.read(name + ".key"))
+        key = hd_ca.openssl(["genpkey", "-algorithm", "ED25519"])
+        csr = hd_ca.openssl(["req", "-new", "-key", "{key.pem}", "-subj", "/CN=x"], files={"key.pem": key})
+        issued = issuer.issue_x509("server", f"repo.{DOMAIN}", csr, "console")
+        self.assertEqual(issued.entry["issuer"], intermediate.serial)
+        with open(os.path.join(self.dir, "state", "crl.pem")) as f:
+            self.assertEqual(f.read().count("BEGIN X509 CRL"), 3)
+
+    def test_expired_intermediates_are_removed(self):
+        first = self.intermediate
+        later = hd_ca_vault.Vault(self.path, clock=lambda: time.time() + 400 * DAY)
+        second, removed = later.renew()
+        self.assertEqual(removed, [])
+        latest = hd_ca_vault.Vault(self.path, clock=lambda: time.time() + 800 * DAY)
+        third, removed = latest.renew()
+        self.assertEqual(removed, [first.serial])
+        self.assertEqual([certificate.serial for certificate, _ in latest.intermediates()],
+                         [second.serial, third.serial])
+        self.assertFalse(os.path.exists(os.path.join(self.path, "intermediates", first.serial + ".key")))
+        latest.check()
+
+    def test_command(self):
+        result = self.hd_ca("renew", self.path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stdout, r"^Signed the intermediate [0-9a-f]+, valid until ")
+
+
+class TestManifest(VaultTestCase):
+
+    def test_changed_extra_and_missing_files(self):
+        with open(os.path.join(self.path, "root.pem"), "a") as f:
+            f.write("\n")
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "root.pem has changed"):
+            self.vault.renew()
+        hd_ca_vault.write_manifest(self.path)
+        self.write("vault/stray", "x")
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "stray is not in the manifest"):
+            self.vault.check()
+        os.unlink(os.path.join(self.path, "stray"))
+        os.unlink(os.path.join(self.path, "standby-user-ca.pub"))
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "standby-user-ca.pub is missing"):
+            self.vault.break_glass("erik", "fido-a", make_ssh_key(self.dir, "k")[1])
+        result = self.hd_ca("check", self.path)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("standby-user-ca.pub is missing", result.stderr)
+
+    def test_symlink_refused(self):
+        os.symlink("root.pem", os.path.join(self.path, "link"))
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "not a plain file"):
+            self.vault.check()
+
+    def test_copy_of_a_stick(self):
+        copy = os.path.join(self.dir, "copy")
+        shutil.copytree(self.path, copy)
+        result = self.hd_ca("check", copy, "--same", self.path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.vault.renew()
+        result = self.hd_ca("check", copy, "--same", self.path)
+        self.assertEqual(result.returncode, 1)
+        self.assertRegex(result.stderr, r"history differs; .*intermediates/[0-9a-f]+\.key is not in ")
+        # Every file of the copy is still in the vault but the history.
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "^history differs$"):
+            hd_ca_vault.compare(copy, self.path, same=False)
+
+
+class TestBreakGlass(VaultTestCase):
+
+    def test_certificate(self):
+        _, public = make_ssh_key(self.dir, "fido-a")
+        certificate, serial = self.vault.break_glass("erik", "fido-a", public)
+        listing = run([SSH_KEYGEN, "-L", "-f", self.write("fido-a-cert.pub", certificate)]).stdout
+        standby = hd_ca_vault.ssh_fingerprint(os.path.join(self.path, "standby-user-ca.pub"))
+        self.assertIn("user certificate", listing)
+        self.assertIn(f"Signing CA: ED25519 {standby}", listing)
+        self.assertIn('Key ID: "erik@fido-a/break-glass"', listing)
+        self.assertIn(f"Serial: {serial}", listing)
+        self.assertRegex(listing, r"Principals: \n\s+erik\n\s+Critical Options: \(none\)")
+        extensions = re.findall(r"^\s+(permit-\S+|no-\S+)$", listing.split("Extensions:")[1], re.M)
+        self.assertEqual(sorted(extensions), sorted(hd_ca.LOGIN_PERMITS))
+        start, end = re.search(r"Valid: from (\S+) to (\S+)", listing).groups()
+        length = time.mktime(time.strptime(end, "%Y-%m-%dT%H:%M:%S")) - \
+            time.mktime(time.strptime(start, "%Y-%m-%dT%H:%M:%S"))
+        self.assertEqual(length, 7 * DAY + hd_ca.BACKDATE)
+        self.assertRegex(self.read("history"), rf"break-glass: erik@fido-a/break-glass, serial {serial}, ")
+        self.vault.check()
+
+    def test_refused(self):
+        _, public = make_ssh_key(self.dir, "fido-a")
+        for user in ["root", "repo", "hd-repo-upload", "Erik"]:
+            with self.assertRaises(hd_ca_vault.VaultError):
+                self.vault.break_glass(user, "fido-a", public)
+        with self.assertRaises(hd_ca_vault.VaultError):
+            self.vault.break_glass("erik", "fido a", public)
+        with self.assertRaises(hd_ca.IssuerError):
+            self.vault.break_glass("erik", "fido-a", "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ== x")
+
+    def test_command_writes_next_to_the_key(self):
+        path, _ = make_ssh_key(self.dir, "fido-a")
+        result = self.hd_ca("break-glass", self.path, "--user", "erik", "--key-name", "fido-a", path + ".pub")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(os.path.exists(path + "-cert.pub"))
+        result = self.hd_ca("break-glass", self.path, "--user", "erik", "--key-name", "fido-a", path + ".pub")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("exists already", result.stderr)
+
+    @unittest.skipUnless(os.path.exists(SSHD), "sshd is not installed")
+    def test_login_to_an_sshd_that_trusts_the_standby_user_ca(self):
+        """sshd of the user on a free port, with TrustedUserCAKeys the standby user CA key and no
+        authorized_keys: the key logs in with its break-glass certificate, and not without it."""
+        user = os.environ.get("USER") or run(["id", "-un"]).stdout.strip()
+        host_key, _ = make_ssh_key(self.dir, "host-key")
+        key, public = make_ssh_key(self.dir, "fido-a")
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        config = self.write("sshd_config", "\n".join([
+            f"Port {port}", "ListenAddress 127.0.0.1", f"HostKey {host_key}",
+            f"PidFile {self.dir}/sshd.pid", "UsePAM no", "StrictModes no",
+            "AuthorizedKeysFile none", "PasswordAuthentication no", "KbdInteractiveAuthentication no",
+            f"TrustedUserCAKeys {os.path.join(self.path, 'standby-user-ca.pub')}", "LogLevel VERBOSE", ""]))
+        server = subprocess.Popen([SSHD, "-D", "-e", "-f", config], stderr=subprocess.PIPE, text=True)
+        self.addCleanup(server.stderr.close)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.terminate)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            with socket.socket() as connection:
+                if connection.connect_ex(("127.0.0.1", port)) == 0:
+                    break
+            if server.poll() is not None:
+                self.skipTest(f"sshd does not run as {user}: {server.stderr.read().strip()}")
+            time.sleep(0.1)
+
+        def login():
+            return run(["ssh", "-F", "none", "-p", str(port), "-i", key, "-o", "IdentitiesOnly=yes",
+                        "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
+                        "-o", f"UserKnownHostsFile={self.dir}/known_hosts", f"{user}@127.0.0.1",
+                        "echo logged in"], timeout=30)
+
+        self.assertNotEqual(login().returncode, 0)
+        certificate, _ = self.vault.break_glass(user, "fido-a", public)
+        self.write("fido-a-cert.pub", certificate)
+        result = login()
+        self.assertEqual((result.returncode, result.stdout), (0, "logged in\n"), result.stderr)
+
+
+class TestCompromise(VaultTestCase):
+
+    def test_compromise(self):
+        issuer = self.issuer()
+        second, _ = self.vault.renew()
+        before = {name: self.read(name + ".pub") for name in ["host-ca", "user-ca", "standby-host-ca",
+                                                              "standby-user-ca"]}
+        root_pem = self.read("root.pem")
+        intermediate, revoked, replaced = self.vault.compromise()
+        self.assertEqual(sorted(revoked), sorted([self.intermediate.serial, second.serial]))
+        self.assertEqual(len(replaced), 4)
+        number, revocations = self.vault.root_crl()
+        self.assertEqual(number, 2)
+        self.assertEqual(sorted(serial for serial, _ in revocations), sorted(revoked))
+        self.assertEqual([certificate.serial for certificate, _ in self.vault.intermediates()],
+                         [intermediate.serial])
+        for name, public in before.items():
+            self.assertNotEqual(self.read(name + ".pub"), public, name)
+        self.assertEqual(self.read("root.pem"), root_pem)
+        # The root CRL refuses the old intermediates, not the new one.
+        crl = self.read("root-crl.pem")
+        result = self.verify(self.intermediate.pem, [], crl)
+        self.assertIn("certificate revoked", result.stdout + result.stderr)
+        self.assertEqual(self.verify(intermediate.pem, [], crl).returncode, 0)
+        # The issuer takes the new CRL of the root and signs no more with the old intermediate.
+        issuer.set_root_crl(crl)
+        with self.assertRaisesRegex(hd_ca.IssuerError, "no valid intermediate"):
+            issuer.issue_x509("machine", f"ca.{DOMAIN}", hd_ca.openssl(
+                ["req", "-new", "-key", "{k}", "-subj", "/CN=x"],
+                files={"k": hd_ca.openssl(["genpkey", "-algorithm", "ED25519"])}), "console")
+        # A second compromise keeps the revocations and their times.
+        time.sleep(1)
+        third, revoked, _ = self.vault.compromise()
+        number, again = self.vault.root_crl()
+        self.assertEqual((number, revoked), (3, [intermediate.serial]))
+        again = dict(again)
+        self.assertGreaterEqual(again.pop(intermediate.serial), dict(revocations)[self.intermediate.serial] + 1)
+        self.assertEqual(again, dict(revocations))
+        self.vault.check()
+
+    def test_command_asks(self):
+        result = subprocess.run([sys.executable, HD_CA, "vault", "compromise", self.path], input="no\n",
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("nothing changed", result.stderr)
+        self.assertEqual(self.vault.root_crl()[0], 1)
+        result = subprocess.run([sys.executable, HD_CA, "vault", "compromise", self.path], input=DOMAIN + "\n",
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.vault.root_crl()[0], 2)
+
+
+class TestPaper(VaultTestCase):
+
+    def test_archive(self):
+        archive = self.vault.paper_archive()
+        self.assertEqual(archive, self.vault.paper_archive())
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+            self.assertEqual(tar.getnames(), hd_ca_vault.PAPER_FILES)
+            self.assertEqual(tar.getmember("root.key").mode, 0o600)
+            self.assertEqual(tar.extractfile("root.key").read().decode(), self.read("root.key"))
+        restored = os.path.join(self.dir, "restored")
+        self.assertEqual(hd_ca_vault.restore(restored, archive), hd_ca_vault.PAPER_FILES)
+        self.assertEqual(hd_ca_vault.compare(restored, self.path, same=False),
+                         sorted(set(hd_ca_vault.read_manifest(self.path)) - set(hd_ca_vault.PAPER_FILES)))
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(restored, "root.key")).st_mode), 0o600)
+        # A vault from paper alone goes on: it signs a new intermediate.
+        restored_vault = hd_ca_vault.Vault(restored)
+        restored_vault.renew()
+        self.assertIn("Online host CA:  none", restored_vault.summary())
+
+    def test_restore_refuses_other_files(self):
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w:gz") as tar:
+            info = tarfile.TarInfo("../evil")
+            info.size = 1
+            tar.addfile(info, io.BytesIO(b"x"))
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "not a file of the paper copy"):
+            hd_ca_vault.restore(os.path.join(self.dir, "restored"), data.getvalue())
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "not empty"):
+            hd_ca_vault.restore(self.path, self.vault.paper_archive())
+
+    def test_typed_text(self):
+        lines = [hd_ca_vault.ARMOUR_BEGIN, "YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBabC9ZQ2ZkSm5u", "AbC=",
+                 hd_ca_vault.ARMOUR_END]
+        text = hd_ca_vault.paper_text(lines, "title")
+        armour = "\n".join(lines) + "\n"
+        self.assertEqual(hd_ca_vault.armour_from_text(text), armour)
+        # Typed without the leading spaces and with other spaces, it still reads.
+        self.assertEqual(hd_ca_vault.armour_from_text(
+            "\n".join(line.strip().replace("  ", "\t") for line in text.splitlines())), armour)
+        typo = text.replace("YWdlLWVuY3J5", "YWdlLWVuY3j5")
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "line 2 fails"):
+            hd_ca_vault.armour_from_text(typo)
+        missing = "\n".join(line for line in text.splitlines() if not line.startswith("3 "))
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "line 3 is missing"):
+            hd_ca_vault.armour_from_text(missing)
+        self.assertEqual(hd_ca_vault.armour_from_text(armour), armour)
+
+    def test_qr_payloads(self):
+        lines = [hd_ca_vault.ARMOUR_BEGIN] + [f"line{number}" for number in range(23)] + [hd_ca_vault.ARMOUR_END]
+        payloads = hd_ca_vault.qr_payloads(lines)
+        self.assertEqual(len(payloads), 3)
+        self.assertTrue(payloads[0].startswith("HDVAULT 1/3 -----BEGIN AGE ENCRYPTED FILE-----|line0|"))
+        parsed = [hd_ca_vault.PAPER_QR.match(payload).group(3).split("|") for payload in payloads]
+        self.assertEqual(sum(parsed, []), lines)
+
+    @unittest.skipUnless(HAVE_PAPER_TOOLS, "age, qrencode or zbarimg is not installed")
+    def test_paper_copy_restores_the_keys(self):
+        """hd-ca vault paper with age -p in a terminal, then hd-ca vault restore from the typed
+        text and from the QR codes: the restored vault holds the same keys."""
+        paper = os.path.join(self.dir, "paper")
+        status, output = run_in_terminal([sys.executable, HD_CA, "vault", "paper", self.path, paper], PASSPHRASE)
+        self.assertEqual(status, 0, output)
+        files = sorted(os.listdir(paper))
+        self.assertIn("paper.age", files)
+        self.assertIn("paper.txt", files)
+        self.assertIn("paper.html", files)
+        images = sorted(os.path.join(paper, name) for name in files if name.endswith(".png"))
+        self.assertGreaterEqual(len(images), 2)
+        with open(os.path.join(paper, "paper.html")) as f:
+            self.assertEqual(f.read().count("data:image/png;base64,"), len(images))
+        for source, inputs in (("text", [os.path.join(paper, "paper.txt")]), ("qr", images)):
+            restored = os.path.join(self.dir, f"restored-{source}")
+            status, output = run_in_terminal([sys.executable, HD_CA, "vault", "restore", restored] + inputs,
+                                             PASSPHRASE)
+            self.assertEqual(status, 0, output)
+            result = self.hd_ca("check", restored, "--part-of", self.path)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(sorted(hd_ca_vault.read_manifest(restored)), sorted(hd_ca_vault.PAPER_FILES))
+        status, output = run_in_terminal([sys.executable, HD_CA, "vault", "restore",
+                                          os.path.join(self.dir, "wrong"), os.path.join(paper, "paper.age")],
+                                         "not the passphrase")
+        self.assertEqual(status, 1)
+        self.assertIn("could not decrypt", output)
+
+
+if __name__ == "__main__":
+    unittest.main()
