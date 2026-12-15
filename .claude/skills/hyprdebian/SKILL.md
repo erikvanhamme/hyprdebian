@@ -64,6 +64,8 @@ R is read-only, U user-level, O owner-only. The man page of each command has its
 | `hd-firmware` | Lists the firmware packages the hardware needs. | R; `--install` O |
 | `hd-harden` | Shows and hardens ssh, sysctl, modules, zfs and ufw; `--recpwd` sets the recovery password of the recovery rows, asked for on a terminal. | no options, `--json` R; the rest O |
 | `hd-zfs-passphrase` | Changes the passphrase of an encrypted ZFS pool; asks for it on a terminal. | O |
+| `hd-revocation-fetch` | Fetches the revocation lists of the Estate CA from `ca` and keeps only newer ones; its timer runs it every 15 minutes, once the anchors are in `/etc/hyprdebian/ca`. | `--status` R; the rest O |
+| `hd-cert-renew` | Renews the certificates of the Estate CA the system holds at two thirds of their lifetime; its timer runs it every 6 hours. | `--status` R; the rest O |
 | `hd-secboot` | The Secure Boot keys of the owner (`man 7 hd-secboot`). | `--status` R; the rest O |
 | `hd-issue` | Writes the login banner. | O |
 | `hd-sync-skel` | Brings the files of `/etc/skel` into the home directory. | O |

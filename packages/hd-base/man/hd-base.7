@@ -73,6 +73,11 @@ which hardens the SSH server, the kernel, the home directories and the firewall
 and sets the recovery password of the recovery rows of the boot menu,
 .BR hd-zfs-passphrase (8),
 which changes the passphrase of an encrypted ZFS pool,
+.BR hd-revocation-fetch (8)
+and
+.BR hd-cert-renew (8),
+which fetch the revocation lists and renew the certificates of the Estate CA
+on a system in an estate,
 .BR hd-mdview (1),
 which shows a markdown file readably in the terminal, and
 the files
@@ -192,6 +197,46 @@ every Tuesday at 04:30, or after the next boot when the system was off then,
 except on battery power; see
 .BR hd-up (1).
 The timer is enabled on its first installation.
+.TP
+.I /usr/lib/systemd/system/hd\-revocation\-fetch.timer
+.TQ
+.I /usr/lib/systemd/system/hd\-cert\-renew.timer
+Fetch the revocation lists of the Estate CA every 15 minutes, with
+.BR hd-revocation-fetch (8),
+and renew the certificates of the Estate CA the system holds at two thirds of
+their lifetime, with
+.BR hd-cert-renew (8),
+every 6 hours; each with a random delay.
+They are enabled on every system, on the installation that brings them, but
+their services do nothing until the anchors of the estate are installed:
+.I /etc/hyprdebian/ca/estate\-root.pem
+switches estate mode on, not the estate domain.
+.TP
+.I /etc/hyprdebian/ca
+The anchors of the estate, which enrolment from a manager installs, or
+.B hd-ca init
+on
+.BR ca :
+.I estate\-root.pem
+the X.509 root of the Estate CA,
+.I crl.pem
+the combined CRL file,
+.I host.krl
+and
+.I user.krl
+the KRLs,
+.I host\-ca.pub
+and
+.I user\-ca.pub
+the online and the standby ssh CA keys, and in
+.I machine/
+the machine key and certificate, root 0600.
+.BR hd-revocation-fetch (8)
+replaces the lists and puts the root in the store of the system with
+.BR update-ca-certificates (8);
+a purge of the package takes it out again.
+The server key and certificate of a role are in the folder of its service,
+readable by it alone.
 .TP
 .I /usr/lib/systemd/system/getty@.service.d/numlock.conf
 Turns Num Lock on for a console before its login prompt shows, with
@@ -603,6 +648,30 @@ The monthly scrub and trim of the ZFS pools, with their services.
 .I /usr/lib/systemd/system/hd\-up.service
 The weekly unattended upgrade.
 .TP
+.I /usr/sbin/hd\-revocation\-fetch
+.TQ
+.I /usr/lib/systemd/system/hd\-revocation\-fetch.timer
+.TQ
+.I /usr/lib/systemd/system/hd\-revocation\-fetch.service
+Fetch the revocation lists of the Estate CA every 15 minutes.
+.TP
+.I /usr/sbin/hd\-cert\-renew
+.TQ
+.I /usr/lib/systemd/system/hd\-cert\-renew.timer
+.TQ
+.I /usr/lib/systemd/system/hd\-cert\-renew.service
+Renew the certificates of the Estate CA the system holds.
+.TP
+.I /etc/hyprdebian/ca
+The anchors, the lists and the machine key and certificate of a system in
+an estate.
+.TP
+.I /usr/local/share/ca\-certificates/hyprdebian\-estate\-root.crt
+The estate root in the store of the system.
+.TP
+.I /var/lib/hd\-cert\-renew/state.json
+The certificates of the system and the result of their last renewal.
+.TP
 .I /usr/lib/hd\-base/hd\-rollback
 .TQ
 .I /usr/share/initramfs\-tools/hooks/hd\-base
@@ -665,6 +734,15 @@ which hd\-agent, hd\-dashboard and hd\-manager import as
 The work lock, which the commands that upgrade, back up and restore import as
 .BR hyprdebian.work .
 .TP
+.I /usr/lib/python3/dist\-packages/hyprdebian/estate.py
+The anchors of the estate on a system, the versions of the revocation lists
+and the connection to the issuer, which
+.BR hd-revocation-fetch (8)
+and
+.BR hd-cert-renew (8)
+import as
+.BR hyprdebian.estate .
+.TP
 .I /run/hd\-work.lock
 The work lock.
 .BR hd-up (1),
@@ -689,6 +767,8 @@ at boot; the installation of the package makes it too.
 .BR hd-harden (8),
 .BR hd-zfs-passphrase (8),
 .BR hd-rollback (8),
+.BR hd-revocation-fetch (8),
+.BR hd-cert-renew (8),
 .BR hd-config (7),
 .BR hd-network (7),
 .BR hd-secboot (7),

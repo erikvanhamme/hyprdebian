@@ -1,0 +1,40 @@
+# Renews the certificates of the Estate CA this system holds at two thirds of their lifetime, and
+# reloads the services that use them. Does nothing on a system without the estate root, which is
+# not in an estate. Installed by hd-base.
+[Unit]
+Description=Renew the Certificates of the Estate CA
+Documentation=man:hd-cert-renew(8)
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/hyprdebian/ca/estate-root.pem
+
+# Runs as root: it writes the machine key and certificate, the server key and certificate of the
+# role, the ssh host certificate and the upload certificate of the build server, keeps the result
+# of the renewals in /var/lib/hd-cert-renew, and reloads services. A new place of a server
+# certificate in SERVER_CERTIFICATES of hd-cert-renew goes into ReadWritePaths too.
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/hd-cert-renew
+TimeoutStartSec=10min
+UMask=0077
+StateDirectory=hd-cert-renew
+StateDirectoryMode=0755
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=-/etc/hyprdebian/ca/machine -/var/lib/hd-ca/server -/etc/ssh -/var/lib/hd-buildserver/.ssh
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native

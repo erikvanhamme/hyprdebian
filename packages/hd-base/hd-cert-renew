@@ -1,0 +1,377 @@
+#!/usr/bin/python3
+"""Renews the certificates of the Estate CA this system holds, at two thirds of their lifetime.
+
+    hd-cert-renew            renew the certificates that are due, as hd-cert-renew.service does
+    hd-cert-renew --status   show the certificates and the result of their last renewal
+
+The package hd-base installs this as /usr/sbin/hd-cert-renew. hd-cert-renew.timer runs it every
+6 hours, with a random delay of up to an hour (CRT-1); a renewal that fails is tried again at the
+next run. On a system without the estate root in /etc/hyprdebian/ca it does nothing: the system is
+not in an estate (DOM-3), and so it does without a machine certificate, before enrolment has
+installed one.
+
+The certificates it renews, when they are there:
+
+    machine   /etc/hyprdebian/ca/machine/certificate.pem and key.pem
+    server    the server certificate of a role, in the folder of the service that uses it, see
+              SERVER_CERTIFICATES; hd-ca.service of ca has /var/lib/hd-ca/server
+    host      /etc/ssh/ssh_host_ed25519_key-cert.pub, of ssh_host_ed25519_key.pub
+    upload    /var/lib/hd-buildserver/.ssh/id_ed25519-cert.pub, of id_ed25519.pub of the build
+              server
+
+A certificate is due at two thirds of its lifetime, from its start to its end: at 8 weeks of 12.
+It is renewed at https://ca.<domain>/renew over mTLS with the current machine certificate (CA-8),
+the machine certificate first, so the others go with the new one. An X.509 certificate gets a new
+key every time (CRT-3), an EC P-256 key made here; the host and the upload certificate keep their
+key. Every answer is checked before it is written: an X.509 certificate for the new key that the
+estate root verifies, an ssh certificate of the right kind for the same key by a CA key in
+host-ca.pub or user-ca.pub; each with the same name as before and valid now. The new files replace
+the old ones by an atomic rename, with their owner, group and mode, so a server key stays readable
+by its service alone (TLS-3). Then the service that uses the certificate is reloaded (CRT-5):
+the one of the server certificate, and ssh.service for the host certificate.
+
+A machine certificate that expired renews nothing (CRT-6): the system is enrolled again. It says so
+and ends with exit code 1, as it does when a renewal fails.
+
+The result of each certificate's last renewal is kept in STATE_FILE, with its serial, its end and
+when it is due, for the report (CRT-7).
+"""
+
+import argparse
+import datetime
+import http.client
+import json
+import os
+import ssl
+import sys
+import time
+
+sys.dont_write_bytecode = True
+from hyprdebian import estate  # noqa: E402
+
+# The server certificates of the roles, by the unit of the service that uses them: the folder
+# with key.pem and certificate.pem, which only the service can read.
+SERVER_CERTIFICATES = {
+    "hd-ca.service": "/var/lib/hd-ca/server",
+}
+HOST_KEY = "/etc/ssh/ssh_host_ed25519_key"
+HOST_UNIT = "ssh.service"
+UPLOAD_KEY = "/var/lib/hd-buildserver/.ssh/id_ed25519"
+STATE_FILE = "/var/lib/hd-cert-renew/state.json"
+# The share of the lifetime of a certificate after which it is renewed.
+RENEW_AT = 2 / 3
+
+
+def date(timestamp):
+    return datetime.datetime.fromtimestamp(timestamp, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def renew_at(not_before, not_after):
+    """When a certificate valid from not_before to not_after is due."""
+    return not_before + int((not_after - not_before) * RENEW_AT)
+
+
+class Held:
+    """A certificate the system holds: its type (machine, server, host or upload), the file of the
+    certificate, the file of its private key (X.509) or public key (ssh), and the unit to reload
+    after a renewal, or None."""
+
+    def __init__(self, type_, certificate, key, unit=None):
+        self.type = type_
+        self.certificate = certificate
+        self.key = key
+        self.unit = unit
+        self.x509 = type_ in ("machine", "server")
+
+    def info(self):
+        """serial, not_before, not_after and, for X.509, subject, or for ssh, key_id and
+        fingerprint, from the certificate file."""
+        with open(self.certificate) as f:
+            text = f.read()
+        if self.x509:
+            return estate.x509_info(text)
+        return estate.ssh_certificate_info(text.strip())
+
+
+class Renewal:
+    """One run, with the paths, the clock and the connection it uses, which the tests change."""
+
+    def __init__(self, anchors=None, config_file=estate.CONFIG_FILE, server_certificates=None,
+                 host_key=HOST_KEY, upload_key=UPLOAD_KEY, state_file=STATE_FILE, clock=time.time,
+                 address=None, port=estate.CA_PORT, reload=estate.reload_units, out=sys.stdout):
+        self.anchors = anchors or estate.Anchors()
+        self.config_file = config_file
+        self.server_certificates = (SERVER_CERTIFICATES if server_certificates is None
+                                    else server_certificates)
+        self.host_key = host_key
+        self.upload_key = upload_key
+        self.state_file = state_file
+        self.clock = clock
+        self.address = address
+        self.port = port
+        self.reload = reload
+        self.out = out
+
+    def say(self, line):
+        self.out.write(line + "\n")
+        self.out.flush()
+
+    def now(self):
+        return int(self.clock())
+
+    def held(self):
+        """The certificates the system holds, the machine certificate first."""
+        found = [Held("machine", self.anchors.machine_certificate(), self.anchors.machine_key())]
+        for unit, directory in self.server_certificates.items():
+            found.append(Held("server", os.path.join(directory, estate.CERTIFICATE),
+                              os.path.join(directory, estate.KEY), unit))
+        found.append(Held("host", self.host_key + "-cert.pub", self.host_key + ".pub", HOST_UNIT))
+        found.append(Held("upload", self.upload_key + "-cert.pub", self.upload_key + ".pub"))
+        return [held for held in found if os.path.exists(held.certificate)]
+
+    # The state file.
+
+    def load_state(self):
+        try:
+            with open(self.state_file, encoding="utf-8") as f:
+                state = json.load(f)
+        except (OSError, ValueError):
+            return {}
+        certificates = state.get("certificates") if isinstance(state, dict) else None
+        return certificates if isinstance(certificates, dict) else {}
+
+    def save_state(self, certificates):
+        os.makedirs(os.path.dirname(self.state_file), mode=0o755, exist_ok=True)
+        estate.replace_file(self.state_file, json.dumps({"certificates": certificates}, indent=4,
+                                                        sort_keys=True) + "\n", 0o644)
+
+    def record(self, state, held, last=None):
+        """Updates the entry of a certificate in the state from its file, and its last renewal
+        when given."""
+        entry = state.get(held.certificate)
+        if not isinstance(entry, dict):
+            entry = {}
+        entry["type"] = held.type
+        try:
+            info = held.info()
+        except (OSError, estate.EstateError) as error:
+            entry["error"] = str(error)
+        else:
+            entry.pop("error", None)
+            entry.update({"serial": info["serial"], "not_after": info["not_after"],
+                          "renew_at": renew_at(info["not_before"], info["not_after"])})
+            if "fingerprint" in info:
+                entry["fingerprint"] = info["fingerprint"]
+        if last is not None:
+            entry["last_renewal"] = last
+        state[held.certificate] = entry
+
+    # A run.
+
+    def run(self):
+        """Renews what is due. Returns the exit code."""
+        if not self.anchors.installed():
+            self.say(f"No estate root in {self.anchors.directory}: this system is not in an "
+                     "estate, so there is nothing to renew.")
+            return 0
+        held = self.held()
+        if not held or held[0].type != "machine":
+            self.say(f"There is no machine certificate {self.anchors.machine_certificate()}: this "
+                     "system is not enrolled yet, so there is nothing to renew.")
+            return 0
+        state = self.load_state()
+        # Certificates that are gone leave the state.
+        state = {path: entry for path, entry in state.items()
+                 if path in {h.certificate for h in held}}
+        try:
+            failed = self.renew_all(held, state)
+        finally:
+            self.save_state(state)
+        return 1 if failed else 0
+
+    def renew_all(self, held, state):
+        now = self.now()
+        machine = held[0]
+        try:
+            machine_info = machine.info()
+        except (OSError, estate.EstateError) as error:
+            self.say(f"The machine certificate {machine.certificate} cannot be read: {error}")
+            self.record(state, machine)
+            return True
+        if machine_info["not_after"] <= now:
+            self.say(f"The machine certificate {machine_info['serial']} expired on "
+                     f"{date(machine_info['not_after'])}: this system can renew nothing and is "
+                     "enrolled again from a manager (CRT-6).")
+            for certificate in held:
+                self.record(state, certificate)
+            return True
+
+        due = []
+        for certificate in held:
+            try:
+                info = certificate.info()
+            except (OSError, estate.EstateError) as error:
+                self.say(f"The {certificate.type} certificate {certificate.certificate} cannot be "
+                         f"read: {error}")
+                self.record(state, certificate)
+                continue
+            moment = renew_at(info["not_before"], info["not_after"])
+            if now < moment:
+                self.say(f"The {certificate.type} certificate {info['serial']}, valid until "
+                         f"{date(info['not_after'])}, is due on {date(moment)}.")
+                self.record(state, certificate)
+            else:
+                due.append((certificate, info))
+        if not due:
+            return False
+
+        try:
+            issuer_domain = estate.domain(self.config_file)
+        except estate.EstateError as error:
+            self.say(f"Cannot renew: {error}")
+            return True
+        failed = False
+        for certificate, info in due:
+            # The machine certificate as it is now: the new one after its own renewal.
+            try:
+                context = estate.tls_context(self.anchors.root(), self.anchors.machine_certificate(),
+                                             self.anchors.machine_key())
+            except (OSError, ssl.SSLError) as error:
+                self.say(f"Cannot renew: the machine certificate cannot be used: {error}")
+                return True
+            issuer = estate.Issuer(issuer_domain, context, self.address, self.port)
+            last = {"time": self.now()}
+            try:
+                serial = self.renew(issuer, certificate, info)
+            except (OSError, ssl.SSLError, http.client.HTTPException, estate.EstateError) as error:
+                last.update(result="failed", error=str(error))
+                self.say(f"The renewal of the {certificate.type} certificate {info['serial']}, "
+                         f"valid until {date(info['not_after'])}, failed: {error}")
+                failed = True
+            else:
+                last.update(result="renewed")
+                self.say(f"Renewed the {certificate.type} certificate {info['serial']}: the new one "
+                         f"is {serial}, in {certificate.certificate}.")
+                if certificate.unit is not None and self.reload is not None:
+                    try:
+                        reloaded = self.reload([certificate.unit])
+                    except estate.EstateError as error:
+                        self.say(f"The reload of {certificate.unit} failed: {error}")
+                        failed = True
+                    else:
+                        if reloaded:
+                            self.say(f"Reloaded {', '.join(reloaded)}.")
+            self.record(state, certificate, last)
+        return failed
+
+    def renew(self, issuer, held, info):
+        """Renews one certificate and writes it. Returns the serial of the new one."""
+        if held.x509:
+            return self.renew_x509(issuer, held, info)
+        return self.renew_ssh(issuer, held, info)
+
+    def renew_x509(self, issuer, held, info):
+        """A new key and a certificate for it. Both stay in memory until the answer checks out;
+        then the key replaces the old one, and the certificate right after it."""
+        key = estate.openssl(["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256"])
+        csr = estate.openssl(["req", "-new", "-key", "{key.pem}", "-subj", "/CN=hd-cert-renew"],
+                             files={"key.pem": key})
+        public = estate.openssl(["pkey", "-pubout"], input=key)
+        answer = issuer.post("renew", {"type": held.type, "csr": csr})
+        chain = answer.get("certificate")
+        if not isinstance(chain, str):
+            raise estate.EstateError("the answer of the issuer holds no certificate")
+        blocks = estate.pem_blocks(chain, "CERTIFICATE")
+        if not blocks:
+            raise estate.EstateError("the answer of the issuer holds no certificate in PEM")
+        if estate.openssl(["x509", "-noout", "-pubkey"], input=blocks[0]) != public:
+            raise estate.EstateError("the new certificate is not for the new key")
+        files = {"root.pem": estate.read_file(self.anchors.root()), "leaf.pem": blocks[0],
+                 "chain.pem": "".join(blocks[1:]) or blocks[0]}
+        estate.openssl(["verify", "-CAfile", "{root.pem}", "-untrusted", "{chain.pem}",
+                        "{leaf.pem}"], files=files)
+        new = estate.x509_info(blocks[0])
+        if new["subject"] != info["subject"]:
+            raise estate.EstateError(f"the new certificate is for {new['subject']}, not "
+                                     f"{info['subject']}")
+        if not new["not_before"] <= self.now() < new["not_after"]:
+            raise estate.EstateError("the new certificate is not valid now")
+        estate.replace_file(held.key, key, 0o600, like=held.key)
+        estate.replace_file(held.certificate, "".join(blocks), 0o644, like=held.certificate)
+        return new["serial"]
+
+    def renew_ssh(self, issuer, held, info):
+        """A new certificate for the same key."""
+        with open(held.key) as f:
+            public = estate.ssh_key_line(f.read().strip())
+        answer = issuer.post("renew", {"type": held.type, "public_key": public})
+        line = answer.get("certificate")
+        if not isinstance(line, str):
+            raise estate.EstateError("the answer of the issuer holds no certificate")
+        line = line.strip()
+        new = estate.ssh_certificate_info(line)
+        kind = "host" if held.type == "host" else "user"
+        if new["kind"] != kind:
+            raise estate.EstateError(f"the new certificate is a {new['kind']} certificate, not a "
+                                     f"{kind} certificate")
+        if new["public_key"] != public:
+            raise estate.EstateError("the new certificate is not for the key of the old one")
+        with open(self.anchors.path(estate.SSH_CA[kind])) as f:
+            cas = {estate.ssh_key_line(ca) for ca in f.read().splitlines() if ca.strip()}
+        if new["ca"] not in cas:
+            raise estate.EstateError(f"the new certificate is not signed by a CA key of "
+                                     f"{estate.SSH_CA[kind]}")
+        if (new["key_id"], new["principals"]) != (info["key_id"], info["principals"]):
+            raise estate.EstateError(f"the new certificate is for {new['key_id']}, not "
+                                     f"{info['key_id']}")
+        if not new["not_before"] <= self.now() < new["not_after"]:
+            raise estate.EstateError("the new certificate is not valid now")
+        estate.replace_file(held.certificate, line + "\n", 0o644, like=held.certificate)
+        return new["serial"]
+
+    # --status
+
+    def status(self):
+        """Shows the certificates of the state file. Returns the exit code."""
+        if not self.anchors.installed():
+            self.say(f"No estate root in {self.anchors.directory}: this system is not in an estate.")
+            return 0
+        state = self.load_state()
+        if not state:
+            self.say(f"No certificates in {self.state_file} yet.")
+            return 0
+        for path, entry in sorted(state.items(), key=lambda item: item[1].get("type", "")):
+            line = f"{entry.get('type', '?')}: {path}"
+            if "serial" in entry:
+                line += (f", serial {entry['serial']}, valid until {date(entry['not_after'])}, "
+                         f"due on {date(entry['renew_at'])}")
+            if "error" in entry:
+                line += f", cannot be read: {entry['error']}"
+            last = entry.get("last_renewal")
+            if isinstance(last, dict):
+                line += f"; last renewal {date(last.get('time', 0))}: {last.get('result')}"
+                if last.get("error"):
+                    line += f" ({last['error']})"
+            self.say(line)
+        return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Renews the certificates of the Estate CA this system holds, at two thirds "
+                    "of their lifetime.")
+    parser.add_argument("--status", action="store_true",
+                        help="show the certificates and the result of their last renewal, and "
+                             "renew nothing")
+    arguments = parser.parse_args()
+    renewal = Renewal()
+    if arguments.status:
+        return renewal.status()
+    if os.geteuid() != 0:
+        print("hd-cert-renew: run it as root", file=sys.stderr)
+        return 1
+    return renewal.run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

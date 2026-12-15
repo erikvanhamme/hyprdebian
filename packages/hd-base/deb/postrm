@@ -1,13 +1,15 @@
 #!/bin/sh
 # postrm of hd-base: a removal puts back 10-uname and /etc/issue of base-files, which the postinst
 # diverted, and masks the timers of hd-base, whose unit files are gone, so that they keep their
-# enabled state for a reinstall. A purge also unmasks the units that the postinst masked, and
-# forgets the state of the timers. Written for sh, as python3 may be gone by then.
+# enabled state for a reinstall. A purge also unmasks the units that the postinst masked, forgets
+# the state of the timers, and takes the estate root out of the store of the system. Written for
+# sh, as python3 may be gone by then.
 set -e
 
 UNAME=/etc/update-motd.d/10-uname
 ISSUE=/etc/issue
-TIMERS="hd-zfs-scrub.timer hd-zfs-trim.timer hd-up.timer"
+ESTATE_ROOT=/usr/local/share/ca-certificates/hyprdebian-estate-root.crt
+TIMERS="hd-zfs-scrub.timer hd-zfs-trim.timer hd-up.timer hd-revocation-fetch.timer hd-cert-renew.timer"
 
 if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
     if [ -d /run/systemd/system ]; then
@@ -34,6 +36,14 @@ fi
 
 if [ "$1" != "purge" ]; then
     exit 0
+fi
+
+# hd-revocation-fetch put the estate root in the store of the system.
+if [ -f "$ESTATE_ROOT" ]; then
+    rm -f "$ESTATE_ROOT"
+    if [ -x /usr/sbin/update-ca-certificates ]; then
+        update-ca-certificates > /dev/null || true
+    fi
 fi
 
 if [ -x /usr/bin/deb-systemd-helper ]; then

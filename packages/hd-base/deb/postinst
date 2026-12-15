@@ -3,8 +3,9 @@
 the name servers of systemd-resolved, leaves the message after a login to 00-hyprdebian, writes
 the login banner in /etc/issue, generates the Secure Boot keys, removes the files that dpkg leaves
 out on HyprDebian from the packages installed before, takes the group write permission off the
-conffiles of older versions, and enables the timers that scrub and trim the ZFS pools and upgrade
-the system every week. It also makes the lock file of the work lock, and moves the Debian sources
+conffiles of older versions, and enables the timers that scrub and trim the ZFS pools, upgrade
+the system every week, and fetch the revocation lists and renew the certificates of the Estate
+CA. It also makes the lock file of the work lock, and moves the Debian sources
 to https once.
 
 The units are masked on the first installation only, or on an upgrade from a version before
@@ -52,9 +53,12 @@ from a version before EXCLUDES_SINCE, which did not have it, the postinst remove
 the packages that are installed, with the rules of that file: the last rule that matches a path
 decides, as for dpkg. Directories that are left empty go too.
 
-hd-zfs-scrub.timer, hd-zfs-trim.timer and hd-up.timer get the steps that debhelper adds for a timer: they are
-enabled on the first installation, by their preset, and keep the enabled state that the admin gave
-them over upgrades. The unmask undoes the mask of a removal, see the postrm.
+hd-zfs-scrub.timer, hd-zfs-trim.timer, hd-up.timer, hd-revocation-fetch.timer and
+hd-cert-renew.timer get the steps that debhelper adds for a timer: they are enabled on the first
+installation, or on the upgrade that brings them, by their preset, and keep the enabled state that
+the admin gave them over upgrades. The unmask undoes the mask of a removal, see the postrm. The
+services of the last two do nothing until the estate root is installed, so they run on every
+system and start their work once enrolment or hd-ca init installs the anchors.
 
 Versions before 1.85 installed the files of etc/ with the mode of the checkout, which a umask
 of 002 left group-writable. They are conffiles, and dpkg leaves a conffile whose content did not
@@ -152,7 +156,8 @@ INITRDS_SINCE = "1.133"
 INITRDS_TRIGGER = "hd-base-initrds"
 
 # The timers of hd-base.
-TIMERS = ["hd-zfs-scrub.timer", "hd-zfs-trim.timer", "hd-up.timer"]
+TIMERS = ["hd-zfs-scrub.timer", "hd-zfs-trim.timer", "hd-up.timer", "hd-revocation-fetch.timer",
+          "hd-cert-renew.timer"]
 
 # The first version of hd-base with the estate domain in the settings of hd-network, the config
 # that holds them, and the command that sets it.

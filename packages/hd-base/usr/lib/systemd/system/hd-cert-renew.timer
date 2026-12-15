@@ -1,0 +1,14 @@
+# Runs hd-cert-renew.service every 6 hours, with a random delay of up to an hour, and after the next
+# boot when the system was off then: a renewal that failed is tried again at the next run.
+# Installed by hd-base.
+[Unit]
+Description=Renew the Certificates of the Estate CA Every 6 Hours
+Documentation=man:hd-cert-renew(8)
+
+[Timer]
+OnCalendar=*-*-* 00/6:00:00
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,36 @@
+# Fetches the revocation lists of the Estate CA from https://ca.<domain>/ and keeps only newer ones,
+# then reloads the services that check certificates against the CRL file. Does nothing on a system
+# without the estate root, which is not in an estate. Installed by hd-base.
+[Unit]
+Description=Fetch the Revocation Lists of the Estate CA
+Documentation=man:hd-revocation-fetch(8)
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/hyprdebian/ca/estate-root.pem
+
+# Runs as root: it replaces the lists in /etc/hyprdebian/ca, puts the estate root in the store of
+# the system and reloads services. It writes nothing else.
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/hd-revocation-fetch
+TimeoutStartSec=5min
+UMask=0022
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/hyprdebian/ca -/usr/local/share/ca-certificates -/etc/ssl/certs
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native

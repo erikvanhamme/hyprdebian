@@ -1,0 +1,173 @@
+#!/usr/bin/python3
+"""Fetches the revocation lists of the Estate CA from the issuer, and keeps only newer ones.
+
+    hd-revocation-fetch            fetch the lists, as hd-revocation-fetch.service does
+    hd-revocation-fetch --status   show the lists this system holds
+
+The package hd-base installs this as /usr/sbin/hd-revocation-fetch. hd-revocation-fetch.timer runs
+it every 15 minutes, with a random delay (REV-4). On a system without the estate root in
+/etc/hyprdebian/ca it does nothing: the system is not in an estate (DOM-3).
+
+It first puts the estate root in the store of the system with update-ca-certificates, when it is
+not there yet (TLS-5). Then it fetches the combined CRL file, crl.pem, and the KRLs, host.krl and
+user.krl, from https://ca.<domain>/, the domain of the key hd-network of the configuration,
+checking the server against the estate root alone and without a client certificate, so a system
+whose machine certificate expired still gets them. The TLS check authenticates the lists; the CRL
+of the root in the CRL file is also checked against the root.
+
+A list is kept only when it is newer than the one the system holds (REV-5): a CRL file when the
+CRL Number of the issuer, that of its intermediates' CRLs, is higher and that of the root's CRL is
+not lower, a KRL when its krl_version is higher. An older list, as a replay would be, is refused
+and the journal says so. Each list that is kept replaces the old one by an atomic rename. After a
+new CRL file it reloads nginx, hd-dashboard and hd-ca where they run and can reload, so they
+rebuild their TLS contexts (REV-6). sshd reads the KRLs at every login.
+
+When the issuer cannot be reached, it keeps the lists it has and says so (REV-7, RULE-6), and
+ends without an error. It ends with exit code 1 when the estate domain is not set or the issuer
+sent a list that is not one.
+"""
+
+import argparse
+import http.client
+import os
+import ssl
+import sys
+
+sys.dont_write_bytecode = True
+from hyprdebian import estate  # noqa: E402
+
+# The units that check certificates against the CRL file and rebuild their TLS context on a
+# reload.
+CRL_UNITS = ["nginx.service", "hd-dashboard.service", "hd-ca.service"]
+
+
+class Fetch:
+    """One run, with the paths and the connection it uses, which the tests change."""
+
+    def __init__(self, anchors=None, config_file=estate.CONFIG_FILE, store_file=estate.STORE_FILE,
+                 address=None, port=estate.CA_PORT, update=estate.UPDATE_CA_CERTIFICATES,
+                 reload=estate.reload_units, out=sys.stdout):
+        self.anchors = anchors or estate.Anchors()
+        self.config_file = config_file
+        self.store_file = store_file
+        self.address = address
+        self.port = port
+        self.update = update
+        self.reload = reload
+        self.out = out
+
+    def say(self, line):
+        self.out.write(line + "\n")
+        self.out.flush()
+
+    def held(self, name):
+        """The version of the list the system holds, or None. A list that cannot be read counts
+        as none, so a good one replaces it."""
+        data = estate.read_file(self.anchors.path(name))
+        if data is None:
+            return None
+        try:
+            return estate.list_version(name, data, self.root)
+        except estate.EstateError as error:
+            self.say(f"{name}: the list held cannot be read ({error}); a new one replaces it.")
+            return None
+
+    def run(self):
+        """Fetches the lists. Returns the exit code."""
+        if not self.anchors.installed():
+            self.say(f"No estate root in {self.anchors.directory}: this system is not in an "
+                     "estate, so there is nothing to fetch.")
+            return 0
+        self.root = estate.read_file(self.anchors.root())
+        if estate.install_root_in_store(self.anchors.root(), self.store_file, self.update):
+            self.say(f"Put the estate root in the store of the system, {self.store_file}.")
+        try:
+            issuer = estate.Issuer(estate.domain(self.config_file),
+                                   estate.tls_context(self.anchors.root()), self.address, self.port)
+        except (estate.EstateError, OSError, ssl.SSLError) as error:
+            self.say(f"Cannot fetch the lists: {error}")
+            return 1
+
+        fetched = {}
+        for name in estate.LISTS:
+            try:
+                fetched[name] = issuer.get(name)
+            except (OSError, ssl.SSLError, http.client.HTTPException, estate.EstateError) as error:
+                self.say(f"Kept the lists this system holds: {issuer.url(name)} cannot be "
+                         f"fetched: {error}")
+                return 0
+
+        failed = False
+        refused = False
+        replaced = []
+        for name in estate.LISTS:
+            try:
+                version = estate.list_version(name, fetched[name], self.root)
+            except estate.EstateError as error:
+                self.say(f"{name}: refused the list of {issuer.url(name)}: {error}")
+                failed = True
+                continue
+            old = self.held(name)
+            if old is not None and version == old:
+                continue
+            if not estate.newer(name, version, old):
+                self.say(f"{name}: refused {estate.describe(name, version)} of {issuer.url(name)}, "
+                         f"older than the {estate.describe(name, old)} held.")
+                refused = True
+                continue
+            estate.replace_file(self.anchors.path(name), fetched[name], 0o644)
+            replaced.append(name)
+            self.say(f"{name}: took {estate.describe(name, version)}, after "
+                     f"{estate.describe(name, old)}.")
+
+        if estate.CRL in replaced and self.reload is not None:
+            try:
+                reloaded = self.reload(CRL_UNITS)
+            except estate.EstateError as error:
+                self.say(f"A reload after the new CRL file failed: {error}")
+                return 1
+            if reloaded:
+                self.say(f"Reloaded {', '.join(reloaded)}.")
+        if not replaced and not failed and not refused:
+            self.say("The lists this system holds are the newest.")
+        return 1 if failed else 0
+
+    def status(self):
+        """Shows the lists the system holds. Returns the exit code."""
+        if not self.anchors.installed():
+            self.say(f"No estate root in {self.anchors.directory}: this system is not in an estate.")
+            return 0
+        self.root = estate.read_file(self.anchors.root())
+        for name in estate.LISTS:
+            path = self.anchors.path(name)
+            data = estate.read_file(path)
+            if data is None:
+                self.say(f"{path}: none")
+                continue
+            try:
+                version = estate.list_version(name, data, self.root)
+            except estate.EstateError as error:
+                self.say(f"{path}: cannot be read: {error}")
+                continue
+            self.say(f"{path}: {estate.describe(name, version)}")
+        return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Fetches the revocation lists of the Estate CA from the issuer, and keeps "
+                    "only newer ones.")
+    parser.add_argument("--status", action="store_true",
+                        help="show the lists this system holds, and fetch nothing")
+    arguments = parser.parse_args()
+    fetch = Fetch()
+    if arguments.status:
+        return fetch.status()
+    if os.geteuid() != 0:
+        print("hd-revocation-fetch: run it as root", file=sys.stderr)
+        return 1
+    return fetch.run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,119 @@
+.TH HD-REVOCATION-FETCH 8 "December 2026" "hd-base" "HyprDebian"
+.SH NAME
+hd-revocation-fetch \- fetch the revocation lists of the Estate CA
+.SH SYNOPSIS
+.B hd-revocation-fetch
+.br
+.B hd-revocation-fetch \-\-status
+.SH DESCRIPTION
+.B hd-revocation-fetch
+fetches the revocation lists of the Estate CA from the issuer and keeps only
+the ones that are newer than those the system holds.
+.B hd-revocation-fetch.timer
+runs it as root every 15 minutes, with a random delay of up to 5 minutes,
+from 2 minutes after the boot.
+.PP
+On a system without
+.IR /etc/hyprdebian/ca/estate-root.pem ,
+the estate root, it does nothing: the system is not in an estate.
+The anchors switch estate mode on, not the domain.
+The service has a
+.B ConditionPathExists
+on the root, so the timer runs on every system and the fetch starts once
+enrolment, or
+.B hd-ca init
+on
+.BR ca ,
+installs the anchors.
+.PP
+A run:
+.IP 1. 4
+puts the estate root in the store of the system, as
+.IR /usr/local/share/ca-certificates/hyprdebian-estate-root.crt ,
+with
+.BR update-ca-certificates (8),
+when it is not there yet or another one is;
+.IP 2. 4
+fetches
+.IR crl.pem ,
+the combined CRL file,
+.IR host.krl
+and
+.IR user.krl ,
+the KRLs of the host and the user certificates, from
+.BI https://ca. domain /\fR,
+where
+.I domain
+is the field
+.B domain
+of the key
+.B hd-network
+of
+.IR /etc/hyprdebian/config.json .
+The server is checked against the estate root alone, by its full name, over
+TLS 1.3, without a client certificate, so a system whose machine certificate
+expired still gets the lists.
+TLS authenticates the lists; the CRL of the root in the CRL file is also
+checked against the root;
+.IP 3. 4
+keeps a list only when it is newer than the one the system holds: a CRL file
+when the CRL Number of the issuer, which the CRLs of its intermediates carry,
+is higher and that of the CRL of the root is not lower, a KRL when its
+.B krl_version
+is higher.
+An older list, as one replayed by another server would be, is refused and the
+journal says so; the same list is left alone.
+A list that is kept replaces the old one by an atomic rename, with mode 0644;
+.IP 4. 4
+after a new CRL file, reloads
+.BR nginx.service ,
+.B hd-dashboard.service
+and
+.BR hd-ca.service ,
+each where it runs and can reload, so they check client certificates against
+the new CRLs.
+sshd reads the KRLs at every login.
+.PP
+When the issuer cannot be reached, or does not answer with a list, it keeps
+the lists it holds, says so, and ends without an error: a missing or stale
+list never rejects a valid certificate.
+.SH OPTIONS
+.TP
+.B \-\-status
+Shows the CRL Numbers and
+.B krl_version
+of the lists the system holds, and fetches nothing.
+Any user can run it.
+.SH EXIT STATUS
+0 when the lists were fetched, the system holds the newest already, the issuer
+could not be reached, or the system is not in an estate; 1 when the estate
+domain is not set, the issuer sent a list that is none, of this root, or a
+reload failed.
+.SH FILES
+.TP
+.I /etc/hyprdebian/ca/estate-root.pem
+The X.509 root of the Estate CA.
+.TP
+.I /etc/hyprdebian/ca/crl.pem
+.TQ
+.I /etc/hyprdebian/ca/host.krl
+.TQ
+.I /etc/hyprdebian/ca/user.krl
+The lists, which this command replaces.
+.TP
+.I /usr/local/share/ca-certificates/hyprdebian-estate-root.crt
+The estate root in the store of the system; a purge of hd-base removes it.
+.TP
+.I /usr/lib/systemd/system/hd-revocation-fetch.timer
+.TQ
+.I /usr/lib/systemd/system/hd-revocation-fetch.service
+The timer and its service; journalctl -u hd-revocation-fetch.service shows
+what each run did.
+.SH SEE ALSO
+.BR hd-cert-renew (8),
+.BR hd-base (7),
+.BR hd-ca (7),
+.BR ssh-keygen (1),
+.BR update-ca-certificates (8)
+.SH AUTHOR
+Erik Van Hamme <erik.vanhamme@gmail.com>

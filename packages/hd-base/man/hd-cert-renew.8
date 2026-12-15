@@ -1,0 +1,113 @@
+.TH HD-CERT-RENEW 8 "December 2026" "hd-base" "HyprDebian"
+.SH NAME
+hd-cert-renew \- renew the certificates of the Estate CA this system holds
+.SH SYNOPSIS
+.B hd-cert-renew
+.br
+.B hd-cert-renew \-\-status
+.SH DESCRIPTION
+.B hd-cert-renew
+renews the certificates of the Estate CA that the system holds, at two thirds
+of their lifetime: at 8 weeks of 12.
+.B hd-cert-renew.timer
+runs it as root every 6 hours, with a random delay of up to an hour, and after
+the boot when the system was off at that time; a renewal that fails is tried
+again at the next run, so with the issuer down for up to 4 weeks a
+certificate is still renewed in time.
+.PP
+On a system without
+.IR /etc/hyprdebian/ca/estate-root.pem ,
+the estate root, it does nothing: the system is not in an estate.
+With the root but without a machine certificate it does nothing either: the
+system is not enrolled yet.
+.PP
+It renews each of these that is there:
+.TP
+.B machine
+.I /etc/hyprdebian/ca/machine/certificate.pem
+and
+.IR key.pem ,
+root 0600.
+.TP
+.B server
+The server certificate of a role, in the folder of the service that uses it:
+.I /var/lib/hd-ca/server
+of
+.B hd-ca.service
+on
+.BR ca .
+Reloads the service after a renewal.
+.TP
+.B host
+.IR /etc/ssh/ssh_host_ed25519_key-cert.pub ,
+the certificate of
+.IR ssh_host_ed25519_key.pub .
+Reloads
+.B ssh.service
+after a renewal.
+.TP
+.B upload
+.IR /var/lib/hd-buildserver/.ssh/id_ed25519-cert.pub ,
+the upload certificate of the build server.
+.PP
+A certificate that is due is renewed at
+.BI https://ca. domain /renew
+over mTLS, with the current machine certificate as client certificate; the
+machine certificate is renewed first, so the others go with the new one.
+An X.509 certificate gets a new EC P-256 key, made on this system, at every
+renewal; the host and the upload certificate keep their key.
+Each answer is checked before it is written: an X.509 certificate for the new
+key that the estate root verifies, or an ssh certificate of the right kind for
+the same key, signed by a CA key of
+.I host-ca.pub
+or
+.IR user-ca.pub ;
+each with the same name as before and valid now.
+The new key and certificate replace the old ones by an atomic rename, with
+their owner, group and mode, so a server key stays readable by its service
+alone.
+.PP
+A machine certificate that expired renews nothing: the system is enrolled
+again from a manager.
+The command says so and ends with exit status 1.
+.PP
+The serial, the end, the moment of renewal and the result of the last renewal
+of each certificate are kept in
+.I /var/lib/hd-cert-renew/state.json
+for the report.
+.SH OPTIONS
+.TP
+.B \-\-status
+Shows the certificates of
+.I /var/lib/hd-cert-renew/state.json
+as the last run left them, with their serial, their end, when they are due
+and the result of their last renewal, and renews nothing.
+Any user can run it.
+.SH EXIT STATUS
+0 when every certificate that was due is renewed, or none was due, or the
+system is not in an estate or not enrolled; 1 when a renewal failed, the
+machine certificate expired, or the estate domain is not set.
+.SH FILES
+.TP
+.I /etc/hyprdebian/ca/estate-root.pem
+.TQ
+.I /etc/hyprdebian/ca/host-ca.pub
+.TQ
+.I /etc/hyprdebian/ca/user-ca.pub
+The anchors the answers are checked against.
+.TP
+.I /var/lib/hd-cert-renew/state.json
+The certificates and the result of their last renewal, mode 0644.
+.TP
+.I /usr/lib/systemd/system/hd-cert-renew.timer
+.TQ
+.I /usr/lib/systemd/system/hd-cert-renew.service
+The timer and its service; journalctl -u hd-cert-renew.service shows what each
+run did.
+.SH SEE ALSO
+.BR hd-revocation-fetch (8),
+.BR hd-base (7),
+.BR hd-ca (7),
+.BR ssh-keygen (1)
+.SH AUTHOR
+Erik Van Hamme <erik.vanhamme@gmail.com>

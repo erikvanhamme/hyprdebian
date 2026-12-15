@@ -66,6 +66,14 @@
 #                                             and the firewall
 #                 /usr/sbin/hd-zfs-passphrase changes the passphrase of an
 #                                             encrypted ZFS pool
+#                 /usr/sbin/hd-revocation-fetch
+#                                             fetches the revocation lists
+#                                             of the Estate CA, every 15
+#                                             minutes in an estate
+#                 /usr/sbin/hd-cert-renew     renews the certificates of
+#                                             the Estate CA the system
+#                                             holds, at two thirds of
+#                                             their lifetime
 #                 /usr/lib/hd-base/hd-rollback
 #                                             rolls the root back to a
 #                                             snapshot and writes the ESPs,
@@ -104,10 +112,13 @@
 #                                             the work lock, issuance.py,
 #                                             the format of the issuance
 #                                             log of hd-ca and the check
-#                                             of its chain, and
+#                                             of its chain,
 #                                             ca_request.py, the format of
 #                                             the manager requests to
-#                                             hd-ca and their signatures
+#                                             hd-ca and their signatures,
+#                                             and estate.py, the anchors
+#                                             of the estate, its lists and
+#                                             the issuer
 #                 /etc/...                    the files in etc/, at the
 #                                             same path, 0755 when they are
 #                                             executable, 0440 for the
@@ -132,7 +143,10 @@
 #                                             prompt, the timers
 #                                             that scrub and trim the ZFS
 #                                             pools and upgrade the
-#                                             system, the zram
+#                                             system, those that fetch
+#                                             the revocation lists and
+#                                             renew the certificates of
+#                                             the Estate CA, the zram
 #                                             swap, the sysctls for it,
 #                                             the resolved config, and the
 #                                             .link files that name network
@@ -169,9 +183,11 @@
 #               <suite>:build/<suite>/<package>.deb, relative to this
 #               directory, for the Makefile in the root, which puts each
 #               only in the repository of its suite
-#   make test   run the unittest tests in tests/, which need Python and
-#               ssh-keygen only, and busybox for those of the recovery
-#               password, which are skipped without it, then compile each tests/test_*.cpp with
+#   make test   run the unittest tests in tests/, which need Python,
+#               ssh-keygen and openssl, and busybox for those of the recovery
+#               password, which are skipped without it; those of
+#               hd-revocation-fetch and hd-cert-renew run the issuer of
+#               ../hd-ca/lib on a free port of localhost; then compile each tests/test_*.cpp with
 #               TEST_SOURCES into build/tests/, with make test-binaries in a
 #               container of hd-build:unstable, which it builds first, and
 #               run them on this computer, which needs libmd4c0 and the
@@ -213,7 +229,7 @@ BINARIES := hd-mdview
 # The commands for root, installed in /usr/sbin.
 SBIN_COMMANDS := hd-issue hd-link-repo hd-network-render \
 	hd-network-iface hd-network-bridge hd-network-domain hd-secboot hd-firmware hd-harden \
-	hd-zfs-passphrase
+	hd-zfs-passphrase hd-revocation-fetch hd-cert-renew
 # The command of the initrd, the initramfs-tools hook that puts it there, the script of init-top
 # that checks the recovery password, and the conf-hook that sets the umask of the initrds.
 LIB_DIR := /usr/lib/$(DEB_NAME)
@@ -238,7 +254,8 @@ MANPAGES := man/hd-base.7 man/hd-up.1 man/hd-reboot-check.1 man/hd-reboot.1 man/
 	man/hd-config.7 man/hd-config-update.1 man/hd-config-remove.1 \
 	man/hd-network.7 man/hd-network-render.8 man/hd-network-iface.8 man/hd-network-bridge.8 \
 	man/hd-network-domain.8 \
-	man/hd-secboot.7 man/hd-secboot.8
+	man/hd-secboot.7 man/hd-secboot.8 \
+	man/hd-revocation-fetch.8 man/hd-cert-renew.8
 
 # The C++ tests: each tests/test_<name>.cpp is a binary of its own, linked with TEST_SOURCES, the
 # sources of hd-mdview but main.cpp. They are compiled in the build image of unstable.

@@ -1,0 +1,13 @@
+# Runs hd-revocation-fetch.service every 15 minutes, with a random delay of up to 5 minutes, from
+# 2 minutes after the boot. Installed by hd-base.
+[Unit]
+Description=Fetch the Revocation Lists of the Estate CA Every 15 Minutes
+Documentation=man:hd-revocation-fetch(8)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target
