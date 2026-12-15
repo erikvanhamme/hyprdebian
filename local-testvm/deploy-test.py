@@ -60,12 +60,13 @@ def debs(directory, suite):
     return found
 
 
-def installed():
-    """The packages installed on the test system, with their versions."""
-    result = testvm.run_test("dpkg-query -W -f '${Package} ${Version} ${db:Status-Status}\\n'",
-                             timeout=60)
+def installed(target):
+    """The packages installed on the system of the target, a testvm.Target, with their
+    versions."""
+    result = target.run("dpkg-query -W -f '${Package} ${Version} ${db:Status-Status}\\n'",
+                        timeout=60)
     if result.returncode != 0:
-        sys.exit(f"Error: test does not answer: {testvm.tail(result.stderr)}")
+        sys.exit(f"Error: {target.host} does not answer: {testvm.tail(result.stderr)}")
     versions = {}
     for line in result.stdout.decode().splitlines():
         package, version, status = line.split(" ", 2)
@@ -74,14 +75,14 @@ def installed():
     return versions
 
 
-def local_deps(files, suite):
+def local_deps(files, suite, target):
     """The packages in build/ that the packages in files depend on, also through each other, and
-    that the test system does not have in that version."""
+    that the system of the target does not have in that version."""
     built = {}
     for folder in ("both", suite):
         for path in glob.glob(os.path.join(testvm.ROOT, "build", folder, "*.deb")):
             built[os.path.basename(path).split("_")[0]] = path
-    versions = installed()
+    versions = installed(target)
 
     seen = {field(path, "Package") for path in files}
     todo = list(files)
@@ -101,6 +102,53 @@ def local_deps(files, suite):
     return deps
 
 
+def deploy(target, packages, suite, build=True, deps=True, update=False):
+    """Builds the package directories of packages, unless build is false, and installs their
+    packages for the suite and the .debs of packages on the system of the target, a
+    testvm.Target, with the packages of build/ they depend on when deps is true; with update,
+    after apt-get update. Exits when something fails."""
+    files = []
+    for package in packages:
+        if package.endswith(".deb"):
+            files.append(os.path.abspath(package))
+            continue
+        if not os.path.isdir(os.path.join(testvm.ROOT, "packages", package)):
+            sys.exit(f"Error: {package} is no .deb and no directory in packages/.")
+        if build:
+            print(f"Building {package}.", flush=True)
+            run(["make", package], f"make-{package}")
+        files += debs(package, suite)
+    for path in files:
+        if not os.path.isfile(path):
+            sys.exit(f"Error: {path}: there is no such package.")
+    if deps:
+        files += local_deps(files, suite, target)
+
+    result = target.run(f"rm -rf {TARGET} && mkdir {TARGET}", timeout=60)
+    if result.returncode != 0:
+        sys.exit(f"Error: {target.host} does not answer: {testvm.tail(result.stderr)}")
+    target.scp(files, TARGET)
+
+    names = [field(path, "Package") for path in files]
+    remote = [f"{TARGET}/{os.path.basename(path)}" for path in files]
+    command = ("sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --reinstall "
+               + shlex.join(remote))
+    if update:
+        command = "sudo apt-get update -q && " + command
+    print(f"Installing {', '.join(names)} on {target.host}.", flush=True)
+    result = target.run(command, sudo=True)
+    output = (result.stdout + result.stderr).decode(errors="replace")
+    path = testvm.save_log(f"deploy-{target.host}", output)
+    if result.returncode != 0:
+        sys.exit(f"Error: apt-get failed on {target.host}, see {path}:\n{testvm.tail(output)}")
+
+    for line in output.splitlines():
+        if line.startswith(("W:", "E:", "dpkg: warning")):
+            print(line)
+    versions = target.run("dpkg-query -W " + shlex.join(names))
+    print(versions.stdout.decode(), end="")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Builds packages and installs them on the test "
                                                  "system.")
@@ -111,47 +159,8 @@ def main():
     parser.add_argument("--update", action="store_true", help="run apt-get update first")
     args = parser.parse_args()
 
-    suite = testvm.answers()["suite"]
-    files = []
-    for package in args.packages:
-        if package.endswith(".deb"):
-            files.append(os.path.abspath(package))
-            continue
-        if not os.path.isdir(os.path.join(testvm.ROOT, "packages", package)):
-            sys.exit(f"Error: {package} is no .deb and no directory in packages/.")
-        if not args.no_build:
-            print(f"Building {package}.", flush=True)
-            run(["make", package], f"make-{package}")
-        files += debs(package, suite)
-    for path in files:
-        if not os.path.isfile(path):
-            sys.exit(f"Error: {path}: there is no such package.")
-    if not args.no_deps:
-        files += local_deps(files, suite)
-
-    result = testvm.run_test(f"rm -rf {TARGET} && mkdir {TARGET}", timeout=60)
-    if result.returncode != 0:
-        sys.exit(f"Error: test does not answer: {testvm.tail(result.stderr)}")
-    testvm.scp_to_test(files, TARGET)
-
-    names = [field(path, "Package") for path in files]
-    remote = [f"{TARGET}/{os.path.basename(path)}" for path in files]
-    command = ("sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --reinstall "
-               + shlex.join(remote))
-    if args.update:
-        command = "sudo apt-get update -q && " + command
-    print(f"Installing {', '.join(names)}.", flush=True)
-    result = testvm.run_test(command, sudo=True)
-    output = (result.stdout + result.stderr).decode(errors="replace")
-    path = testvm.save_log("deploy", output)
-    if result.returncode != 0:
-        sys.exit(f"Error: apt-get failed, see {path}:\n{testvm.tail(output)}")
-
-    for line in output.splitlines():
-        if line.startswith(("W:", "E:", "dpkg: warning")):
-            print(line)
-    versions = testvm.run_test("dpkg-query -W " + shlex.join(names))
-    print(versions.stdout.decode(), end="")
+    deploy(testvm.TEST, args.packages, testvm.answers()["suite"], build=not args.no_build,
+           deps=not args.no_deps, update=args.update)
     return 0
 
 

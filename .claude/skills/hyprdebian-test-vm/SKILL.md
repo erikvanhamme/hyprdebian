@@ -1,6 +1,6 @@
 ---
 name: hyprdebian-test-vm
-description: How to test HyprDebian changes on the test vm - start from a clean install in seconds, install from scratch with hd-installer, deploy packages, save and roll back states, run commands and take screenshots in the Hyprland session, measure package sizes. Use when a change to a package, the installer or the desktop has to be tried on a real system.
+description: How to test HyprDebian changes on the test vm and on the test estate of six VMs (ca, repo, dash, build, mgr, client) - start from a clean install in seconds, install from scratch with hd-installer, deploy packages, save and roll back states, run commands and take screenshots in the Hyprland session, measure package sizes. Use when a change to a package, the installer or the desktop has to be tried on a real system, or a change of 2.0 on an estate.
 ---
 
 # Testing on the HyprDebian test vm
@@ -85,6 +85,61 @@ The brief gives:
 
 It reports each step, the first failure and the data word for word. Read the screenshots it names
 yourself, and decide yourself what the results mean and what comes next.
+
+## The test estate
+
+Six VMs on `qemu:///system` for the tickets of the Estate CA (2.0), apart from the live estate and
+from `debian13`, which stays as it is. `ca`, `repo`, `dash`, `build`, `mgr` (with hd-desktop) and
+`client`, each a libvirt domain `v2dot0-test-<name>` on a sparse zvol
+`rpool/vmdk/v2dot0-test-<name>`, host name `<name>.hdtest.internal`. 2 vCPUs, 20 GB, 4 GB RAM;
+`repo` 40 GB; `build` 14 vCPUs pinned to host cores 1–7 as 7 cores × 2 threads, 512 GB, 32 GB
+RAM. Every VM and its qemu threads stay off core 0 (host CPUs 0 and 8). The constants are in
+`local-testvm/testestate.py`.
+
+- **Network** `v2dot0-test-net`, NAT, `10.29.0.0/24`; its dnsmasq gives each VM a fixed address
+  and its name, answers the domain of the live estate with NXDOMAIN, forwards no plain names and
+  ignores the `/etc/hosts` of beast. The nwfilter `v2dot0-test-no-lan` drops what the VMs send to
+  the LAN of beast: they reach the internet, not the live `repo` or `dash`.
+- **beast does not resolve `hdtest.internal`.** The tools reach the VMs through
+  `local-testvm/estate/ssh_config`, which they write: `ssh -F local-testvm/estate/ssh_config repo`
+  works too. A page of a VM is reached from a VM, such as `curl` on `dash`, not from beast.
+- **Answers** in `local-testvm/estate.json` (in `.gitignore`; `estate.json.example` shows it):
+  `answers` for all VMs, and per VM in `vms` what differs. The user has sudo with the password.
+- **Installation:** each VM boots a clone of the installer disk of debian13, the snapshot
+  `rpool/vmdk/installer@v2dot0-test`, as its second disk, which gets the packages of
+  `local-testvm/estate/v1-debs` and installs with hd-installer; the clone is destroyed afterwards.
+  The five VMs install at the same time.
+- **The 1.x baseline**, snapshot `v1` of every VM but `ca`: the packages of `estate/v1-debs`, the
+  1.x packages that `estate.py freeze-v1` copied from `build/` (1.148, before any 2.0 build).
+  `repo` runs hd-repo with its own 1.x repository key and every VM is linked to it with
+  `hd-link-repo` (the user of each VM has a key of its own that `repo` takes); `dash` runs
+  hd-dashboard, every VM runs hd-agent reporting to it; `mgr` has hd-desktop and hd-manager
+  (`url` set, no manager key yet); `build` has hd-buildserver, its key in the `authorized_keys` of
+  `repo@repo`, its timer as installed. Every system shows `bad` on the dashboard: the VMs have no
+  Secure Boot. `clean` is the snapshot right after hd-installer.
+- **`ca`** has no system: the snapshot `empty` of its blank disk, and an empty CD drive (`sda`) that
+  boots after the disk, for the 2.0 ISO.
+- **Test vault:** `local-testvm/vault/` (in `.gitignore`) stands in for the LUKS sticks. Never the
+  real vault or a real stick.
+- **Permissions:** the owner gives them once; `estate.py` prints the commands when one is missing:
+  `zfs allow -u $USER create,clone,mount,volsize rpool/vmdk`, create-time
+  `zfs allow -c destroy,snapshot,rollback,mount rpool/vmdk` (so the tools destroy only what they
+  made), and the snapshot `rpool/vmdk/installer@v2dot0-test` with debian13 shut off.
+
+| `local-testvm/estate.py ...` | What it does |
+| --- | --- |
+| `install` | From scratch: network, zvols, domains, the five installs, `clean`, the baseline with its checks (`ssh` and `apt-get update` from `mgr` to `repo`, the systems on the dashboard), `v1`. About 9 minutes (5 the installs, 4 the baseline); run it in the background. Destroys the old snapshots of the VMs. |
+| `install client [--no-baseline]` | Only those VMs, and `clean`. |
+| `reset [--no-boot] [--destroy-newer]` | Every VM back to `v1`, `ca` to `empty`, and boots all but `ca`: about 20 seconds until ssh answers. |
+| `save\|rollback\|destroy <snapshot> [vm...]` | Snapshots of one VM or all, shut down first; `rollback` takes `--destroy-newer` and `--boot`. |
+| `list [vm...]`, `status` | The snapshots; the state, address and snapshots of each VM. |
+| `start\|stop [vm...]` | Boots and waits for ssh (without names, all but `ca`), or shuts down. |
+| `deploy <vm> <package dir\|.deb>... [--no-build] [--no-deps] [--update]` | As `deploy-test.py`, to a VM. |
+| `ssh [--sudo] [--user <user>] <vm> ['<command>']` | As `ssh-test`; `--user repo` for uploads. |
+| `setup`, `freeze-v1` | The network, zvols and domains alone; copying the 1.x packages again. |
+
+The ISO goes into `ca` with `virsh -c qemu:///system change-media v2dot0-test-ca sda <iso>
+--insert --config`; qemu runs as `libvirt-qemu` and must be able to read the file.
 
 ## Check a desktop
 

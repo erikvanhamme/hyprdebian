@@ -59,24 +59,27 @@ def update():
                  f"{testvm.tail(result.stdout + result.stderr)}")
 
 
-def install():
-    """Runs hd-installer on the installer system and waits for its end."""
-    with open(testvm.ANSWERS) as f:
-        check(on_installer("sudo sh -c 'umask 077; cat > /root/test.json'", f.read()),
-              "copying the answers")
+def install(on=on_installer, answers=None, name="test"):
+    """Runs hd-installer on an installer system and waits for its end. on runs a command there, as
+    on_installer does; answers is the text of the answers, by default that of test.json, and name
+    the host name of the new system, which hd-installer takes from the name of the file."""
+    if answers is None:
+        with open(testvm.ANSWERS) as f:
+            answers = f.read()
+    check(on(f"sudo sh -c 'umask 077; cat > /root/{name}.json'", answers), "copying the answers")
 
-    inner = f"hd-installer --answers /root/test.json > {LOG} 2>&1; echo EXIT=$? >> {LOG}"
+    inner = f"hd-installer --answers /root/{name}.json > {LOG} 2>&1; echo EXIT=$? >> {LOG}"
     start = (f"sudo systemctl reset-failed {UNIT} 2>/dev/null; "
              f"sudo rm -rf /tmp/hd-installer {LOG}; "
              f"sudo systemd-run --quiet --unit={UNIT} --property=StandardInput=null "
              f"--setenv=TERM=dumb bash -c {shlex.quote(inner)}")
-    check(on_installer(start), "starting hd-installer")
-    print("hd-installer runs.", flush=True)
+    check(on(start), "starting hd-installer")
+    print(f"hd-installer runs for {name}.", flush=True)
 
     begin = time.monotonic()
     while True:
         time.sleep(10)
-        result = on_installer(f"sudo sed -n 's/^EXIT=//p' {LOG}; "
+        result = on(f"sudo sed -n 's/^EXIT=//p' {LOG}; "
                               f"if systemctl is-active {UNIT} > /dev/null; then echo ACTIVE; fi")
         lines = result.stdout.split()
         if result.returncode == 0 and lines and lines[0] != "ACTIVE":
@@ -86,24 +89,26 @@ def install():
             code = "none, the unit stopped"
             break
         if time.monotonic() - begin > INSTALL_SECONDS:
-            sys.exit(f"Error: hd-installer did not end in {INSTALL_SECONDS} seconds.")
+            sys.exit(f"Error: hd-installer did not end in {INSTALL_SECONDS} seconds for {name}.")
 
-    log = on_installer(f"sudo cat {LOG}")
-    path = testvm.save_log("install", log.stdout)
+    log = on(f"sudo cat {LOG}")
+    path = testvm.save_log(f"install-{name}", log.stdout)
     minutes = (time.monotonic() - begin) / 60
     if code != "0":
-        sys.exit(f"Error: hd-installer failed with exit code {code}, see {path}:\n"
+        sys.exit(f"Error: hd-installer failed for {name} with exit code {code}, see {path}:\n"
                  f"{testvm.tail(log.stdout)}")
-    print(f"hd-installer is done after {minutes:.1f} minutes.", flush=True)
+    print(f"hd-installer is done for {name} after {minutes:.1f} minutes.", flush=True)
 
 
-def put_key(key):
+def put_key(key, target=testvm.TEST):
+    """Adds the public key to the authorized_keys of the user on the system of the target, a
+    testvm.Target, logging in with the password."""
     with open(key, "rb") as f:
-        result = testvm.run_test(
+        result = target.run(
             "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys", stdin=f.read(),
             timeout=60)
     if result.returncode != 0:
-        sys.exit(f"Error: putting the key on test failed: {testvm.tail(result.stderr)}")
+        sys.exit(f"Error: putting the key on {target.host} failed: {testvm.tail(result.stderr)}")
 
 
 def tool(*args):

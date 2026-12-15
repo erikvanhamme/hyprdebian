@@ -3,7 +3,8 @@
 The vm debian13 has the installer system on the disk with serial vmdk-installer, host
 test-installer, and the HyprDebian test system on the disk with serial vmdk-test, host test. This
 module starts and stops the vm, boots it into one of the two, waits until a system answers, and runs
-commands on the test system with ssh: with sudo, and in the Hyprland session.
+commands on the test system with ssh: with sudo, and in the Hyprland session. A Target runs them on
+another system as well, as a VM of the test estate (testestate.py).
 """
 
 import io
@@ -118,16 +119,66 @@ def boot(system, wait=None):
         wait_for(wait)
 
 
+class Target:
+    """A system that the tools reach with ssh: its host name, the options of ssh, the password of
+    the user, for sudo and for a login before the key is there, and the askpass script that prints
+    that password to ssh."""
+
+    def __init__(self, host, options, password, askpass):
+        self.host = host
+        self.options = list(options)
+        self._password = password
+        self.askpass = askpass
+
+    def password(self):
+        return self._password()
+
+    def env(self):
+        """The environment for ssh and scp: the password from the askpass script when the key is
+        not there yet."""
+        return dict(os.environ, SSH_ASKPASS=self.askpass, SSH_ASKPASS_REQUIRE="force")
+
+    def run(self, command, sudo=False, session=False, stdin=b"", capture=True, timeout=None,
+            options=()):
+        """Runs a command on the system and returns the CompletedProcess, with the output as bytes
+        when capture is true. With sudo, the password goes first on stdin."""
+        if sudo:
+            stdin = self.password().encode() + b"\n" + stdin
+        args = ["ssh", *self.options, *options, self.host, test_command(command, sudo, session)]
+        try:
+            return subprocess.run(args, input=stdin, capture_output=capture, env=self.env(),
+                                  timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(args, 255, b"", b"timed out")
+
+    def scp(self, files, target):
+        """Copies the files to the folder target on the system."""
+        result = subprocess.run(["scp", "-q", *self.options, *files, f"{self.host}:{target}"],
+                                env=self.env(), capture_output=True, text=True)
+        if result.returncode != 0:
+            sys.exit(f"Error: copying to {self.host}:{target} failed: {result.stderr.strip()}")
+
+    def answers_ssh(self, quick=("-o", "ConnectTimeout=3")):
+        """Whether the system answers ssh: a login, or before its key is there, a refused
+        password-less login."""
+        result = self.run("true", timeout=20, options=["-o", "BatchMode=yes", *quick])
+        return result.returncode == 0 or b"Permission denied" in result.stderr
+
+
+# The HyprDebian test system of the vm.
+TEST = Target(HOSTS["test"], TEST_SSH_OPTIONS, lambda: answers()["password"],
+              os.path.join(HERE, "askpass-test"))
+
+
 def test_env():
     """The environment for ssh and scp to the test system: the password from askpass-test when
     the key is not there yet."""
-    return dict(os.environ, SSH_ASKPASS=os.path.join(HERE, "askpass-test"),
-                SSH_ASKPASS_REQUIRE="force")
+    return TEST.env()
 
 
 def test_command(command, sudo=False, session=False):
-    """The command for the shell on the test system, with the function sudo and the environment of
-    the session when asked."""
+    """The command for the shell on a system, with the function sudo and the environment of the
+    session when asked."""
     prefix = ""
     if sudo:
         prefix += SUDO
@@ -138,25 +189,13 @@ def test_command(command, sudo=False, session=False):
 
 def run_test(command, sudo=False, session=False, stdin=b"", capture=True, timeout=None,
              options=()):
-    """Runs a command on the test system and returns the CompletedProcess, with the output as
-    bytes when capture is true. With sudo, the password goes first on stdin."""
-    if sudo:
-        stdin = answers()["password"].encode() + b"\n" + stdin
-    args = ["ssh", *TEST_SSH_OPTIONS, *options, HOSTS["test"],
-            test_command(command, sudo, session)]
-    try:
-        return subprocess.run(args, input=stdin, capture_output=capture, env=test_env(),
-                              timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return subprocess.CompletedProcess(args, 255, b"", b"timed out")
+    """Runs a command on the test system, see Target.run."""
+    return TEST.run(command, sudo, session, stdin, capture, timeout, options)
 
 
 def scp_to_test(files, target):
     """Copies the files to the folder target on the test system."""
-    result = subprocess.run(["scp", "-q", *TEST_SSH_OPTIONS, *files, f"{HOSTS['test']}:{target}"],
-                            env=test_env(), capture_output=True, text=True)
-    if result.returncode != 0:
-        sys.exit(f"Error: copying to {HOSTS['test']}:{target} failed: {result.stderr.strip()}")
+    TEST.scp(files, target)
 
 
 def ready(what):
@@ -168,9 +207,7 @@ def ready(what):
                                 capture_output=True)
         return result.returncode == 0
     if what == "test":
-        # Before its key is there, a refused password-less login also means that ssh runs.
-        result = run_test("true", timeout=20, options=["-o", "BatchMode=yes", *quick])
-        return result.returncode == 0 or b"Permission denied" in result.stderr
+        return TEST.answers_ssh(quick)
     result = run_test('test -n "$HYPRLAND_INSTANCE_SIGNATURE" && hyprctl -j monitors > /dev/null',
                       session=True, timeout=20, options=quick)
     return result.returncode == 0

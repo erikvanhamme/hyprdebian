@@ -5,3 +5,9 @@ log/
 __pycache__/
 # The images of usb-test.py.
 usb/
+# The answers of the VMs of the test estate, with the password of the test user.
+estate.json
+# The state of the test estate: the frozen 1.x packages and the ssh config.
+estate/
+# The test vault of the test estate, which stands in for the LUKS sticks.
+vault/
