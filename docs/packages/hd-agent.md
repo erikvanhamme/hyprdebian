@@ -1,12 +1,13 @@
 ## Introduction
-The package `hd-agent` sends the state of a hyprdebian system to the hyprdebian dashboard every 15 minutes, see [hd-dashboard](hd-dashboard.md). The system only makes outgoing connections, so it needs no open port for it. The reply of the dashboard has the jobs for the system, made by [hd-manager](hd-manager.md), which `hd-agent` accepts and runs at their time, see [Jobs](#jobs).
+The package `hd-agent` sends the state of a hyprdebian system to the hyprdebian dashboard every 15 minutes, see [hd-dashboard](hd-dashboard.md). The system only makes outgoing connections, so it needs no open port for it: HTTPS to `https://dash.<domain>/`, the dashboard of the estate domain, with the machine certificate of the system as client certificate, see [The dashboard](#the-dashboard). The reply of the dashboard has the jobs for the system, made by [hd-manager](hd-manager.md), which `hd-agent` accepts and runs at their time, see [Jobs](#jobs).
 
 Installing the package sets everything up:
-- the default settings, in the key `hd-agent` of `/etc/hyprdebian/config.json`, when there are none yet: the URL of the dashboard, `http://dash.rsq-online.ddns.net/`, and no `manager_keys`, so no job runs;
-- the token of the system in `/etc/hyprdebian/hd-agent/token`, when there is none yet;
+- the default settings, in the key `hd-agent` of `/etc/hyprdebian/config.json`, when there are none yet: no `manager_keys`, so no job runs, until the enrolment of the system writes them;
 - `hd-agent.timer`, which is enabled and started.
 
-The timer starts right away, and as the system has been up for more than 2 minutes, the first report goes out within a minute of the installation. Installed by the installer, without a running systemd, the first report goes out 2 minutes after the first boot.
+An upgrade from an agent that sent a token deletes `/etc/hyprdebian/hd-agent/token` and the `url` of the settings: the machine certificate and the estate domain took their place.
+
+The timer starts right away, but the agent sends nothing until the system is enrolled with `hd-manager enrol` and has its machine certificate; the first report goes out with the first run after that.
 
 It replaces `hd-report`, see [Switching from hd-report](#switching-from-hd-report).
 
@@ -19,12 +20,12 @@ cd packages/hd-agent
 make deb
 ```
 
-This builds `build/hd-agent_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `systemd`, `systemd-timesyncd` or another `time-daemon`, as the sequence numbers of the jobs are times, and `hd-base` 1.139 or later, whose module `hyprdebian.work` has the work lock and whose module `hyprdebian.job` checks the signatures of the jobs, see [hd-base](hd-base.md#jobs), and suggests `hd-dashboard`. On a system with `hd-base` before 1.1, which kept services from being enabled on their installation, enable `hd-agent.timer` by hand after installing it: `sudo systemctl enable --now hd-agent.timer`. Install it with:
+This builds `build/hd-agent_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `systemd`, `systemd-timesyncd` or another `time-daemon`, as the sequence numbers of the jobs are times, and `hd-base` 2.13 or later, whose module `hyprdebian.work` has the work lock, whose module `hyprdebian.job` checks the signatures of the jobs, see [hd-base](hd-base.md#jobs), and whose module `hyprdebian.estate` has the anchors, the estate domain and the TLS context, and suggests `hd-dashboard`. On a system with `hd-base` before 1.1, which kept services from being enabled on their installation, enable `hd-agent.timer` by hand after installing it: `sudo systemctl enable --now hd-agent.timer`. Install it with:
 ```
 sudo apt install ./build/hd-agent_<version>_all.deb
 ```
 
-Run from this repository, `hd-agent` takes the modules `hyprdebian.job` and `hyprdebian.work` from `packages/hd-base/lib`.
+Run from this repository, `hd-agent` takes the modules `hyprdebian.estate`, `hyprdebian.job` and `hyprdebian.work` from `packages/hd-base/lib`.
 
 The files involved are:
 ```
@@ -49,11 +50,10 @@ sudo apt install hd-agent
 ```
 
 On its first installation, it takes over what `hd-report` leaves behind:
-- the token in `/etc/hyprdebian/hd-report/token`, which moves to `/etc/hyprdebian/hd-agent/token`, so the dashboard keeps accepting the reports of the system;
 - the key `hd-report` of `/etc/hyprdebian/config.json`, which becomes the key `hd-agent`, unless that one is there already;
 - the enabled state of `hd-report.timer`: `hd-agent.timer` is only enabled when `hd-report.timer` was.
 
-The report stays the same, so the dashboard shows the system as before. It also accepts the reports of the systems that still run `hd-report`.
+The report stays the same, so the dashboard shows the system as before.
 
 ## The timer
 `hd-agent.timer` runs `hd-agent.service` 2 minutes after the boot and then every 15 minutes, with up to a minute of random delay. The service runs `hd-agent` as root, in a sandbox of systemd: `ProtectSystem=full`, `PrivateTmp=yes`, `NoNewPrivileges=yes` and `ProtectHome=read-only`, which keeps it from writing below `/home` but lets `hd-harden --json` see the `~/.ssh` of the users there for the state of ssh, see [hd-harden](hd-base.md#hd-harden). The jobs do not run in the service, but in transient units of their own, see [Jobs](#jobs), so stopping the timer leaves a running job alone. The timer is enabled on the first installation, as Debian enables services, by its preset, see [hd-base](hd-base.md#services); after that, it stays as the admin left it, also over upgrades. To stop sending reports:
@@ -61,7 +61,7 @@ The report stays the same, so the dashboard shows the system as before. It also 
 sudo systemctl disable --now hd-agent.timer
 ```
 
-When the dashboard cannot be reached or refuses the report, `hd-agent.service` fails, and the error is in the journal:
+When the dashboard cannot be reached, refuses the TLS connection or refuses the report, `hd-agent.service` fails, and the error is in the journal. When the agent sends nothing on purpose, see [The dashboard](#the-dashboard), the service does not fail, and the reason is in the journal too:
 ```
 journalctl -u hd-agent.service
 ```
@@ -71,27 +71,28 @@ The settings are the key `hd-agent` of `/etc/hyprdebian/config.json`. The instal
 
 | Key | Default | |
 | --- | --- | --- |
-| `url` | `"http://dash.rsq-online.ddns.net/"` | The URL of the dashboard, `http://` or `https://`. The report goes to `<url>/report`. |
 | `manager_keys` | `[]` | The public keys of the managers, as `hd-manager key` prints them: Ed25519 keys, one per string. A job must be signed by one of them. Without keys the agent sends its reports, but accepts no jobs. |
 | `read_seconds` | `30` | Every read and write of the exchange with the dashboard times out after this many seconds. `0` disables it. |
 | `connection_seconds` | `60` | The exchange with the dashboard, from the connect to the last byte of the reply, lasts at most this many seconds; then the agent closes the socket and stops with an error, whatever it is doing. `0` disables it. |
 
 ```
-sudo hd-config-update hd-agent '{"url": "http://dash.example/", "manager_keys": ["ssh-ed25519 AAAA... hd-manager@beast"]}'
+sudo hd-config-update hd-agent '{"manager_keys": ["ssh-ed25519 AAAA... hd-manager@beast"]}'
 sudo hd-config-update hd-agent '{"read_seconds": 30, "connection_seconds": 60}'
 ```
 
-`read_seconds` and `connection_seconds` are whole numbers from 0 up, and when both are above 0, `connection_seconds` is not below `read_seconds`. A wrong `url` or a wrong value of either stops `hd-agent` with an error that names the setting, exit status 1, before the report is sent; the stored jobs are brought up to date before that, so they still run.
+`read_seconds` and `connection_seconds` are whole numbers from 0 up, and when both are above 0, `connection_seconds` is not below `read_seconds`. A wrong value of either stops `hd-agent` with an error that names the setting, exit status 1, before the report is sent; the stored jobs are brought up to date before that, so they still run.
 
-`hd-agent run` reads `manager_keys` again when the turn of the job has come, so a job whose key is taken off the list no longer runs.
+`manager_keys` come from the enrolment of the system and from `hd-manager push-keys`, see [hd-manager](hd-manager.md). `hd-agent run` reads them again when the turn of the job has come, so a job whose key is taken off the list no longer runs.
 
-## The token
-The token of the system is in `/etc/hyprdebian/hd-agent/token`, 64 hexadecimal digits, readable by root only. It is not in `config.json`, which every user can read. The installation generates it when there is none, and never replaces it: the dashboard accepts the first token it sees for a host name, and only that token afterwards. A purge keeps it too, so a new installation takes it over.
+## The dashboard
+The dashboard is `https://dash.<domain>/`, with the estate domain of the key `hd-network` of `/etc/hyprdebian/config.json`. The agent connects with TLS 1.3 to port 443, sends the machine certificate of the system, `/etc/hyprdebian/ca/machine/certificate.pem` with its key, as client certificate, and takes the dashboard only when its certificate chains to the estate root, `/etc/hyprdebian/ca/estate-root.pem`, for the name `dash.<domain>`. The dashboard knows the system by the full name of its machine certificate.
 
-When the token is lost, as on a reinstalled system, the dashboard refuses the reports with 403. Forget the host on the dashboard, and the next report registers the new token:
-```
-sudo hd-dashboard forget <host>
-```
+The agent sends nothing, says why in the journal and ends with 0, so `hd-agent.service` does not fail, when:
+- the system has no estate root or no machine certificate, before its enrolment;
+- the machine certificate expired, or is not valid yet: the system was off longer than its lifetime, and comes back with `hd-manager enrol` from a manager;
+- the dashboard has a certificate that the estate root does not verify, or one for another name, such as whoever answers for the name on another network.
+
+The stored jobs keep running in each of these cases, as their timers are made before the agent looks at the dashboard. A dashboard that refuses the machine certificate, as after a cut-off of the system with `hd-manager cut-off`, ends the TLS handshake; that is an error.
 
 ## hd-agent
 ```
@@ -99,14 +100,14 @@ hd-agent [--print]
 hd-agent run <sequence>
 ```
 
-`hd-agent` brings the stored jobs up to date, collects the report and POSTs it as JSON to `<url>/report`, with the header `Authorization: Bearer <token>`, and accepts the jobs in the reply, see [Jobs](#jobs). Run it as root. With `--print`, it only prints the report, without sending it; that also works as a normal user, with some parts missing, the jobs among them:
+`hd-agent` brings the stored jobs up to date, collects the report and POSTs it as JSON to `https://dash.<domain>/report` with the machine certificate, see [The dashboard](#the-dashboard), and accepts the jobs in the reply, see [Jobs](#jobs). Run it as root. With `--print`, it only prints the report, without sending it; that also works as a normal user, with some parts missing, the jobs among them:
 ```
 sudo hd-agent --print
 ```
 
 It reads at most 256 KiB of the reply. A larger reply is an error, and no job of it is taken; when its `Content-Length` says so, before any of it is read. Every read and write times out after `read_seconds`, and the whole exchange lasts at most `connection_seconds`, see [Settings](#settings), so a dashboard that sends nothing, or one byte at a time, cannot keep the agent, and the lock of its jobs, waiting without end.
 
-It exits with 0 when the report was sent or printed, 1 on an error and 2 on wrong arguments. A job that is ignored is no error.
+It exits with 0 when the report was sent or printed, or when it sent nothing for one of the reasons in [The dashboard](#the-dashboard), 1 on an error and 2 on wrong arguments. A job that is ignored is no error.
 
 `hd-agent run <sequence>` runs a stored job; its timer does that, see [Jobs](#jobs). It exits with 0 when the job ended ok, and 1 when it did not run or did not end ok.
 
@@ -190,10 +191,10 @@ journalctl -u hd-agent-job-<sequence>.service
 The report has every stored job, see [What a report holds](#what-a-report-holds). The reply has in `open` the jobs the dashboard has no end for; an ended job is removed from the store once it is no longer in `open`, so the dashboard learns every end, also of a job that is accepted and ends between two reports.
 
 ## Removing the package
-Removing the package stops the timer and the timers of the jobs, and keeps the settings, the token and the stored jobs; a job that is running is left alone, and one that waits for its turn does not run. Purging it also removes the key `hd-agent` of `/etc/hyprdebian/config.json` and the stored jobs in `/var/lib/hd-agent`; the token stays.
+Removing the package stops the timer and the timers of the jobs, and keeps the settings and the stored jobs; a job that is running is left alone, and one that waits for its turn does not run. Purging it also removes the key `hd-agent` of `/etc/hyprdebian/config.json` and the stored jobs in `/var/lib/hd-agent`.
 
 ## Tests
-The tests are in `packages/hd-agent/tests`: parsing what the system tools print, the version and suite, the scrubs of the pools, the state of Secure Boot, the apt history with rotated logs, the settings, a report of the system the tests run on, which `hd-dashboard` must accept, and sending a report to a local test server, and the limits of the exchange against a local test server with small limits: a reply above the size limit, with and without `Content-Length`, a dashboard that sends nothing, a reply sent one byte at a time, `0` for each of the two times, and wrong times. For the jobs: accepting them and each refusal, the signature checked last, the cap on the jobs of a reply, also of a job more than 5 minutes ahead of the clock, the start of the sequence at the current time without a sequence file and only with a synchronised clock, cancelling, expiry, a job whose time passed, the timers made again after a reboot, a run that was broken off, running a job and checking it again, the jobs running one at a time in their order, the reboot job with each of its results, without rebooting anything, the jobs in the report and their removal, and the states the dashboard learns from the reports. They sign the jobs with test keys that they make in a temporary directory, keep the store in one too and fake the transient units, so they need nothing beyond Python and `ssh-keygen`, and run as a normal user:
+The tests are in `packages/hd-agent/tests`: parsing what the system tools print, the version and suite, the scrubs of the pools, the state of Secure Boot, the apt history with rotated logs, the settings, a report of the system the tests run on, which `hd-dashboard` must accept, sending a report over TLS with the machine certificate to a local test server, the refusals of the agent, each of which sends nothing, keeps the timers of the jobs and ends with 0: no anchors, no machine certificate, one that expired or is not valid yet, a dashboard of another root or with the certificate of another name; the `hd-dashboard` of this repository, which registers the system by its first report and refuses it after a new CRL revokes its certificate; and the limits of the exchange against a local test server with small limits: a reply above the size limit, with and without `Content-Length`, a dashboard that sends nothing, a reply sent one byte at a time, `0` for each of the two times, and wrong times. For the jobs: accepting them and each refusal, the signature checked last, the cap on the jobs of a reply, also of a job more than 5 minutes ahead of the clock, the start of the sequence at the current time without a sequence file and only with a synchronised clock, cancelling, expiry, a job whose time passed, the timers made again after a reboot, a run that was broken off, running a job and checking it again, the jobs running one at a time in their order, the reboot job with each of its results, without rebooting anything, the jobs in the report and their removal, and the states the dashboard learns from the reports. They make a test estate with `openssl`, root, intermediate, CRL and certificates, as `pki_fixture.py` of hd-base does, sign the jobs with test keys that they make in a temporary directory, keep the store in one too and fake the transient units, so they need nothing beyond Python, `openssl` and `ssh-keygen`, and run as a normal user:
 ```
 cd packages/hd-agent
 make test
@@ -209,7 +210,8 @@ make test
 | `/usr/lib/systemd/system/hd-agent.timer` | Runs the service every 15 minutes. |
 | `/usr/share/hd-agent/defaults.json` | The default settings. |
 | `/etc/hyprdebian/config.json` | The settings, in the key `hd-agent`. |
-| `/etc/hyprdebian/hd-agent/token` | The token of the system, mode 0600. |
+| `/etc/hyprdebian/ca/estate-root.pem` | The estate root, the only anchor for the dashboard. |
+| `/etc/hyprdebian/ca/machine/` | The machine key and certificate, the client certificate of the reports. |
 | `/var/lib/hd-agent/jobs/<sequence>.json` | A stored job, with its state; for a reboot that was started, also the ID of the boot. |
 | `/var/lib/hd-agent/jobs/<sequence>.lock` | Locked while the job runs or waits for its turn. |
 | `/var/lib/hd-agent/sequence` | The highest sequence number accepted. |

@@ -1,4 +1,4 @@
-.TH HD-DASHBOARD 7 "October 2026" "hd-dashboard" "HyprDebian"
+.TH HD-DASHBOARD 7 "December 2026" "hd-dashboard" "HyprDebian"
 .SH NAME
 hd-dashboard \- the hyprdebian dashboard
 .SH DESCRIPTION
@@ -9,16 +9,12 @@ of every hyprdebian system on one page.
 Each system with the package
 .B hd-agent
 sends a status report to the dashboard every 15 minutes, see
-.BR hd-agent (8).
-The dashboard also accepts the reports of
-.BR hd-report ,
-which
-.B hd-agent
-replaces, from the systems that are not switched to
-.B hd-agent
-yet.
-The systems only make outgoing connections, so no system needs an open port
-for it.
+.BR hd-agent (8),
+over HTTPS with its machine certificate, which tells the dashboard which
+system it is, see
+.BR TLS .
+The systems only make outgoing connections, so no system but the dashboard
+needs an open port for it.
 .PP
 The dashboard keeps the latest report of every system, and a history of the
 load, the memory and the fullest pool.
@@ -45,16 +41,22 @@ of
 when there are none yet;
 .IP \(bu 2
 .BR hd-dashboard.service ,
-which is enabled and started, and makes the database on its first start.
+which is enabled, starts once the system is enrolled with its server
+certificate, and makes the database on its first start.
 .PP
-The dashboard listens on port 80 by default.
-The installation does not open that port in the firewall; that is up to the
+The dashboard serves on
+.BI https://dash. <domain> /\fR,
+port 443, with the server certificate the enrolment gives the system of the
+role dash, see
+.BR hd-manager (1).
+The installation does not open the port in the firewall; that is up to the
 admin.
 .B hd-harden \-\-ufw
 lets the port of the settings in from the local IPv4 networks, as it does for
-ssh, and deletes the rules of
+ssh, deletes the rules of
 .BR ufw (8)
-that let it in from anywhere, see
+that let it in from anywhere and every rule for port 80, also one from a
+network, and never opens 80, see
 .BR hd-harden (8):
 .PP
 .RS
@@ -66,22 +68,31 @@ Its state of
 is
 .B off
 as long as a rule such as
-.B ufw allow 80/tcp
-lets the dashboard in from anywhere.
+.B ufw allow 443/tcp
+lets the dashboard in from anywhere, or any rule lets port 80 in.
 After changing the port, run it again; the rules of the old port stay until
 the admin deletes them.
-.PP
-Then the dashboard answers on
-.IR http://<host>/ .
 .SH THE SERVICE
 .B hd-dashboard.service
 runs
 .BR "hd-dashboard serve" ,
 see
 .BR hd-dashboard (8),
-as a user that systemd makes up, which may bind to port 80 without being root
+as a user that systemd makes up, which may bind to port 443 without being root
 and may only write
 .IR /var/lib/hd-dashboard .
+The server key and certificate in
+.IR /etc/hyprdebian/ca/server ,
+which only root can read, reach it as credentials of systemd
+.RB ( LoadCredential= ),
+which systemd hands over at the start of the service alone.
+The service starts only once the estate root and the server certificate are
+there: the enrolment restarts it after it installed them, and
+.BR hd-cert-renew (8)
+after it renewed the server certificate.
+.BR hd-revocation-fetch (8)
+reloads it after a new CRL, see
+.BR TLS .
 It is enabled on the first installation; after that, it stays as the admin
 left it.
 An upgrade restarts it when it is enabled.
@@ -94,9 +105,6 @@ gets none:
 .RS
 journalctl \-u hd-dashboard.service
 .RE
-.PP
-.B hd-repo
-also uses port 80; give the dashboard another port to have both on one system.
 .SH SETTINGS
 The settings are the key
 .B hd-dashboard
@@ -111,7 +119,7 @@ Restart the service after a change:
 .RS
 .nf
 sudo hd-config-update hd-dashboard \e
-    '{"listen": "0.0.0.0", "port": 8080, "stale_minutes": 45, "offline_days": 14,
+    '{"listen": "0.0.0.0", "port": 443, "stale_minutes": 45, "offline_days": 14,
       "history_days": 30, "read_seconds": 10, "connection_seconds": 30,
       "max_connections": 64, "hardening_exceptions": {"beast": ["sysctl"]},
       "manager_keys": ["ssh\-ed25519 AAAA..."]}'
@@ -124,7 +132,8 @@ The address to listen on, default
 .BR 0.0.0.0 .
 .TP
 .B port
-The port to listen on, default 80.
+The port to listen on, default 443.
+An upgrade from a dashboard on 80 moves it to 443.
 Allow it in the firewall.
 .TP
 .B stale_minutes
@@ -179,7 +188,8 @@ A job must be signed by one of them; without keys every job is refused.
 .SH PAGES
 .TP
 .B POST /report
-Stores a report.
+Stores a report, sent with a machine certificate, see
+.BR TLS .
 The reply has the jobs of the system, see
 .BR JOBS .
 .TP
@@ -202,13 +212,60 @@ of their last report, their jobs and issues as JSON.
 .B GET /api/jobs
 All jobs and their states as JSON.
 .PP
-The connection is plain HTTP, meant for the local network.
+Every path is served over HTTPS alone.
+Only
+.B POST /report
+needs a client certificate; the jobs prove themselves by their signatures,
+and the pages and
+.I /api
+are open to the local network.
+.SH TLS
+The dashboard serves TLS 1.3 alone, with its server certificate for
+.BI dash. <domain>\fR.
+It asks every client for a certificate, but lets a connection without one
+through; one that sends a certificate gets through the handshake only when
+the certificate chains through the intermediate to the estate root,
+.IR /etc/hyprdebian/ca/estate-root.pem ,
+is for client authentication, has a name below the estate domain, and has a
+serial that is not in the CRL,
+.IR /etc/hyprdebian/ca/crl.pem .
+A refused handshake gets a line in the journal.
+The handshake happens in the thread of the connection, within
+.B read_seconds
+and
+.BR connection_seconds .
+.PP
+A report is accepted only with a certificate.
+The host of the report is the full name of the certificate without the estate
+domain:
+.B beast.example.net
+reports as
+.BR beast .
+A certificate with more than one name, or with one outside the estate domain,
+is refused with 403, and so is a report whose
+.B host
+is another system than that of the certificate.
+A host the dashboard does not know is registered by its first report; nothing
+pins a key, so a system enrolled again with a new machine certificate keeps
+its place.
+The serial of the certificate is stored behind each report.
+.PP
+On
+.BR SIGHUP ,
+which
+.B systemctl reload hd-dashboard.service
+sends, the dashboard builds a new TLS context with the CRL file as it is
+then, so a system cut off with
+.B hd-manager cut-off
+sends no report after the next fetch of the CRL.
+When the new context cannot be built, the old one stays and the journal says
+so.
+Without a CRL file the dashboard checks no revocations.
 .SH REPORTS
 A system POSTs its report to
 .I /report
-as a JSON object, at most 256 KiB, with its token in the header
-.BR "Authorization: Bearer <token>" .
-The token is 16 to 128 letters and digits.
+as a JSON object, at most 256 KiB, with its machine certificate, see
+.BR TLS .
 The report has a
 .B format
 number: 1 from
@@ -259,14 +316,6 @@ and for an ended job
 .B started
 and
 .BR ended .
-.PP
-The first report of a host name registers its token.
-Later reports of that host name must have the same token, otherwise they are
-refused with 403.
-Only a hash of the token is stored.
-A reinstalled system has a new token: forget the old one with
-.BR "hd-dashboard forget" ,
-and the next report registers the new one.
 .SH JOBS
 A job is one command,
 .B upgrade
@@ -287,7 +336,7 @@ It refuses them with 400 when one is malformed or its sequence number is more
 than 5 minutes ahead of the clock of the dashboard, 403 when the signature of
 one does not verify against any of
 .BR manager_keys ,
-422 when one is for a host it has no token for, and 409 when the sequence
+422 when one is for a host it does not know, and 409 when the sequence
 number of one is taken: not above the highest it has seen, which the reply
 names.
 A sequence number is the time the manager signed the job, in microseconds
@@ -366,11 +415,24 @@ Hosts with an older version get a warning.
 .I /var/lib/hd-dashboard/dashboard.db
 The SQLite database, kept by systemd in
 .IR /var/lib/private/hd-dashboard .
+.TP
+.I /etc/hyprdebian/ca/server/key.pem
+.TQ
+.I /etc/hyprdebian/ca/server/certificate.pem
+The server key and certificate, root only; the service gets them as
+credentials.
+.TP
+.I /etc/hyprdebian/ca/estate-root.pem
+.TQ
+.I /etc/hyprdebian/ca/crl.pem
+The estate root and the CRL that the client certificates are checked against.
 .SH SEE ALSO
 .BR hd-dashboard (8),
 .BR hd-agent (8),
 .BR hd-manager (1),
 .BR hd-secboot (8),
+.BR hd-cert-renew (8),
+.BR hd-revocation-fetch (8),
 .BR hd-config (7),
 .BR hd-config-update (1),
 .BR ufw (8),

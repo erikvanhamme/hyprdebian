@@ -241,7 +241,7 @@ class FakeRoot:
         network = {"interfaces": {}}
         if domain is not None:
             network["domain"] = domain
-        self.write("etc/hyprdebian/config.json", json.dumps({"hd-network": network, "hd-agent": {"url": "x"}}))
+        self.write("etc/hyprdebian/config.json", json.dumps({"hd-network": network, "hd-agent": {"read_seconds": 5}}))
         self.write("etc/apt/sources.list.d/debian.sources", f"Types: deb\nURIs: https://deb.debian.org/debian/\n"
                    f"Suites: {suite}\nComponents: main\n")
         if sources:

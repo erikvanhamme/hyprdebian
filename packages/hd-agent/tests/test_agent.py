@@ -1,10 +1,14 @@
 # Tests for hd-agent, the agent of the package hd-agent: parsing what the system tools print for
-# the report, the settings, sending a report, the limits of the exchange with the dashboard (the size
-# of the reply, the read timeout and the deadline), and the jobs: accepting and refusing them, the cap on
-# the jobs of a reply, the start of the sequence from the clock,
-# cancelling, expiry, running them one at a time, the reboot job, and the jobs in the report, also
-# against the hd-dashboard of this repository. The jobs are signed with test keys made in a temporary directory, and the
-# store of the jobs is a temporary directory too; the transient units are faked, and so is the reboot.
+# the report, the settings, sending a report over TLS with the machine certificate, the refusals of
+# the agent (no machine certificate, one that expired, a dashboard of another root or name), the
+# limits of the exchange with the dashboard (the size of the reply, the read timeout and the
+# deadline), and the jobs: accepting and refusing them, the cap on the jobs of a reply, the start of
+# the sequence from the clock, cancelling, expiry, running them one at a time, the reboot job, and
+# the jobs in the report, also against the hd-dashboard of this repository, which registers the
+# system by its first report and refuses it once its certificate is revoked. The certificates come
+# from a test estate (pki_fixture of hd-base), and the jobs are signed with test keys, both made in
+# a temporary directory; the store of the jobs is a temporary directory too; the transient units
+# are faked, and so is the reboot.
 
 import contextlib
 import gzip
@@ -15,6 +19,7 @@ import io
 import json
 import os
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -26,6 +31,8 @@ import unittest.mock
 PACKAGES_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 # The modules of this repository, also when hd-base is installed.
 sys.path.insert(0, os.path.join(PACKAGES_DIR, 'hd-base', 'lib'))
+sys.path.insert(0, os.path.join(PACKAGES_DIR, 'hd-base', 'tests'))
+import pki_fixture  # noqa: E402
 HD_AGENT = os.path.join(PACKAGES_DIR, 'hd-agent', 'hd-agent')
 
 
@@ -41,6 +48,41 @@ def load_hd_agent():
 agent = load_hd_agent()
 job = agent.job
 work = agent.work
+estate = agent.estate
+
+# The test estate: the root, the server certificate of dash, the machine certificate of the system
+# box with its anchors, and the configuration with the estate domain.
+DOMAIN = pki_fixture.DOMAIN
+PKI_DIR = tempfile.TemporaryDirectory()
+PKI = pki_fixture.Pki(os.path.join(PKI_DIR.name, "ca"))
+SERVER_FILES = PKI.issue(f"dash.{DOMAIN}", "server").write(os.path.join(PKI_DIR.name, "server"))
+MACHINE = PKI.issue(f"box.{DOMAIN}")
+ANCHORS = estate.Anchors(PKI.anchors(os.path.join(PKI_DIR.name, "anchors"), MACHINE))
+CONFIG_FILE = os.path.join(PKI_DIR.name, "config.json")
+with open(CONFIG_FILE, "w") as f:
+    json.dump({"hd-network": {"domain": DOMAIN}}, f)
+
+
+def server_context(files=SERVER_FILES):
+    """The TLS context of a test dashboard: the server key and certificate of files, and a
+    machine certificate of the estate required of the client."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.load_cert_chain(files[1], files[0])
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.load_verify_locations(cafile=PKI.root_file())
+    return context
+
+
+def target(port):
+    """The dashboard of the test estate at 127.0.0.1, for agent.send."""
+    return agent.Dashboard(DOMAIN, agent.machine_context(ANCHORS, int(time.time())), "127.0.0.1", port)
+
+
+def peer(host="box", serial="1a"):
+    """A client certificate as getpeercert() gives it to hd-dashboard, for host."""
+    name = f"{host}.{DOMAIN}"
+    return {"subject": ((("commonName", name),),), "subjectAltName": (("DNS", name),), "serialNumber": serial}
 
 
 def load_hd_dashboard():
@@ -270,16 +312,14 @@ class TestSettings(unittest.TestCase):
 
         self.assertEqual(agent.read_settings(None, defaults), defaults)
         self.assertEqual(defaults["manager_keys"], [])
-        settings = agent.read_settings({"hd-agent": {"url": "http://dash.example/"}}, defaults)
-        self.assertEqual(agent.dashboard_url(settings), "http://dash.example/")
-        self.assertEqual(settings["manager_keys"], [])
+        # The URL of the dashboard comes from the estate domain, not from the settings (DOM-5).
+        self.assertNotIn("url", defaults)
+        settings = agent.read_settings({"hd-agent": {"read_seconds": 5}}, defaults)
+        self.assertEqual((settings["read_seconds"], settings["manager_keys"]), (5, []))
 
-    def test_a_wrong_url_is_refused(self):
-        for url in ["", "dash.example", "ftp://dash.example/", 5]:
-            with self.subTest(url=url):
-                self.assertIsNone(agent.dashboard_url(agent.read_settings({"hd-agent": {"url": url}}, {})))
-
-        self.assertIsNone(agent.dashboard_url(agent.read_settings(None, None)))
+    def test_the_dashboard_of_the_domain(self):
+        self.assertEqual(agent.Dashboard("example.net", None).url(), "https://dash.example.net/")
+        self.assertEqual(agent.Dashboard("example.net", None).port, 443)
 
     def test_the_times_of_the_exchange(self):
         with open(os.path.join(PACKAGES_DIR, 'hd-agent', 'defaults.json')) as f:
@@ -316,7 +356,7 @@ class TestCollect(unittest.TestCase):
 
         collected = agent.collect()
         db = dashboard.connect(":memory:")
-        reply = dashboard.accept_report(db, json.dumps(collected).encode(), "Bearer " + "a" * 64,
+        reply = dashboard.accept_report(db, json.dumps(collected).encode(), peer(collected["host"]), DOMAIN,
                                         "127.0.0.1", int(time.time()), 30)
 
         self.assertEqual(reply, {"jobs": [], "open": []})
@@ -326,13 +366,14 @@ class TestCollect(unittest.TestCase):
 
 
 class TestSend(unittest.TestCase):
-    def test_report_is_posted_with_the_token(self):
+    def test_report_is_posted_with_the_machine_certificate(self):
         received = {}
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 received["path"] = self.path
                 received["authorization"] = self.headers["Authorization"]
+                received["peer"] = self.connection.getpeercert()
                 received["body"] = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 self.send_response(200)
                 self.end_headers()
@@ -341,15 +382,64 @@ class TestSend(unittest.TestCase):
                 pass
 
         server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        server.socket = server_context().wrap_socket(server.socket, server_side=True)
         thread = threading.Thread(target=server.handle_request)
         thread.start()
 
-        reply = agent.send({"host": "box"}, f"http://127.0.0.1:{server.server_port}/", "abc")
+        reply = agent.send({"host": "box"}, target(server.server_port))
 
         thread.join()
         server.server_close()
-        self.assertEqual(received, {"path": "/report", "authorization": "Bearer abc", "body": {"host": "box"}})
+        self.assertEqual((received["path"], received["authorization"], received["body"]),
+                         ("/report", None, {"host": "box"}))
+        self.assertEqual(received["peer"]["subjectAltName"], (("DNS", f"box.{DOMAIN}"),))
+        self.assertEqual(int(received["peer"]["serialNumber"], 16), int(MACHINE.serial, 16))
         self.assertEqual(reply, b"")
+
+
+class TestMachineCertificate(unittest.TestCase):
+    """What the agent needs before it sends: the anchors and a valid machine certificate."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+
+    def refused(self, anchors, message, now=None):
+        with self.assertRaisesRegex(agent.NotSending, message):
+            agent.machine_context(anchors, int(time.time()) if now is None else now)
+
+    def test_the_context_checks_the_dashboard_against_the_root(self):
+        context = agent.machine_context(ANCHORS, int(time.time()))
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.minimum_version, ssl.TLSVersion.TLSv1_3)
+
+    def test_without_anchors(self):
+        self.refused(estate.Anchors(self.dir), "There is no estate root .*: this system is not enrolled")
+
+    def test_without_a_machine_certificate(self):
+        anchors = estate.Anchors(PKI.anchors(self.dir))
+        self.refused(anchors, "There is no machine certificate .*certificate.pem: this system is not enrolled")
+
+    def test_an_expired_machine_certificate(self):
+        info = estate.x509_info(MACHINE.chain)
+        self.refused(ANCHORS, f"The machine certificate {MACHINE.serial} expired on .*: this system sends no "
+                              "report until it is enrolled again", now=info["not_after"])
+        now = int(time.time())
+        expired = PKI.issue(f"box.{DOMAIN}", not_before=now - 7200, not_after=now - 60)
+        self.refused(estate.Anchors(PKI.anchors(self.dir, expired)), "expired on")
+
+    def test_a_machine_certificate_not_valid_yet(self):
+        info = estate.x509_info(MACHINE.chain)
+        self.refused(ANCHORS, "is not valid before", now=info["not_before"] - 1)
+
+    def test_a_machine_certificate_that_cannot_be_read(self):
+        anchors = estate.Anchors(PKI.anchors(self.dir))
+        os.makedirs(os.path.dirname(anchors.machine_certificate()))
+        with open(anchors.machine_certificate(), "w") as f:
+            f.write("no certificate\n")
+        self.refused(anchors, "cannot be read")
 
 
 def read_request(conn):
@@ -382,36 +472,36 @@ class TestExchange(unittest.TestCase):
         self.stop = threading.Event()
 
     def dashboard(self, serve):
-        """Starts a dashboard that reads one request and then calls serve with the socket.
-        Returns its URL."""
+        """Starts a dashboard that reads one request over TLS and then calls serve with the
+        socket. Returns where it is, for agent.send."""
         listener = socket.create_server(("127.0.0.1", 0))
         self.addCleanup(listener.close)
 
         def run():
             conn, _ = listener.accept()
-            with conn:
-                read_request(conn)
+            with conn, server_context().wrap_socket(conn, server_side=True) as tls:
+                read_request(tls)
                 with contextlib.suppress(OSError):
-                    serve(conn)
+                    serve(tls)
 
         thread = threading.Thread(target=run, daemon=True)
         thread.start()
         # The cleanups run in reverse: stop the dashboard, wait for it, and close its socket.
         self.addCleanup(thread.join, 10)
         self.addCleanup(self.stop.set)
-        return f"http://127.0.0.1:{listener.getsockname()[1]}/"
+        return target(listener.getsockname()[1])
 
     def send(self, url, read_seconds=5, connection_seconds=10):
         """Sends a report. Returns the reply and how long it took."""
         start = time.monotonic()
-        reply = agent.send({"host": "box"}, url, "abc", read_seconds, connection_seconds)
+        reply = agent.send({"host": "box"}, url, read_seconds, connection_seconds)
         return reply, time.monotonic() - start
 
     def refused(self, url, message, read_seconds=5, connection_seconds=10):
         """Sends a report that must fail with an ExchangeError. Returns how long it took."""
         start = time.monotonic()
         with self.assertRaisesRegex(agent.ExchangeError, message):
-            agent.send({"host": "box"}, url, "abc", read_seconds, connection_seconds)
+            agent.send({"host": "box"}, url, read_seconds, connection_seconds)
         return time.monotonic() - start
 
     def reply(self, body, length=True, status="200 OK"):
@@ -449,7 +539,7 @@ class TestExchange(unittest.TestCase):
 
         start = time.monotonic()
         with self.assertRaises(TimeoutError):
-            agent.send({"host": "box"}, url, "abc", 1, 0)
+            agent.send({"host": "box"}, url, 1, 0)
         self.assertLess(time.monotonic() - start, 3)
 
     def dribble(self, body, interval=0.2, length=False):
@@ -1485,9 +1575,13 @@ class TestReportAndTakeJobs(Jobs):
         self.enterContext(unittest.mock.patch.object(agent, "collect", side_effect=lambda jobs: {"host": HOST, "jobs": jobs}))
         self.enterContext(unittest.mock.patch.object(agent, "MAX_REPLY_SIZE", 2000))
         self.received = []
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
 
-    def dashboard(self, reply):
-        """A dashboard that answers one report with reply. Returns its URL."""
+    def dashboard(self, reply, files=SERVER_FILES):
+        """A dashboard with the server key and certificate of files that answers one report with
+        reply. Returns its port."""
         received = self.received
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -1503,18 +1597,31 @@ class TestReportAndTakeJobs(Jobs):
 
         server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
         self.addCleanup(server.server_close)
-        thread = threading.Thread(target=server.handle_request, daemon=True)
+        listener = server.socket
+        context = server_context(files)
+
+        def handle():
+            # The handshake fails when the agent refuses the dashboard.
+            with contextlib.suppress(OSError):
+                conn, address = listener.accept()
+                server.process_request(context.wrap_socket(conn, server_side=True), address)
+
+        thread = threading.Thread(target=handle, daemon=True)
         thread.start()
         self.addCleanup(thread.join, 10)
-        return f"http://127.0.0.1:{server.server_port}/"
+        return server.server_port
 
-    def settings(self, url, **settings):
-        return {"url": url, "manager_keys": [MANAGER_KEY], "read_seconds": 5, "connection_seconds": 10, **settings}
+    def settings(self, **settings):
+        return {"manager_keys": [MANAGER_KEY], "read_seconds": 5, "connection_seconds": 10, **settings}
+
+    def run_agent(self, port, anchors=ANCHORS, **settings):
+        return agent.report_and_take_jobs(self.store, self.units, self.settings(**settings), anchors, CONFIG_FILE,
+                                          "127.0.0.1", port)
 
     def test_the_jobs_of_the_reply_are_accepted(self):
         reply = json.dumps({"jobs": signed_jobs((5, NOW + 60, NOW + 3600)), "open": [5]}).encode()
 
-        self.assertEqual(agent.report_and_take_jobs(self.store, self.units, self.settings(self.dashboard(reply)), "abc"), 0)
+        self.assertEqual(self.run_agent(self.dashboard(reply)), 0)
 
         self.assertEqual(self.received, [{"host": HOST, "jobs": []}])
         self.assertEqual(self.states(), {5: "scheduled"})
@@ -1522,7 +1629,7 @@ class TestReportAndTakeJobs(Jobs):
     def test_a_reply_above_the_limit_takes_no_job(self):
         reply = json.dumps({"jobs": signed_jobs((5, NOW + 60, NOW + 3600)), "open": [5], "pad": "x" * 2000}).encode()
 
-        self.assertEqual(agent.report_and_take_jobs(self.store, self.units, self.settings(self.dashboard(reply)), "abc"), 1)
+        self.assertEqual(self.run_agent(self.dashboard(reply)), 1)
 
         self.assertEqual(self.states(), {})
         self.assertIn("is larger than 2000 bytes", self.log.getvalue())
@@ -1536,12 +1643,119 @@ class TestReportAndTakeJobs(Jobs):
                                   ({"read_seconds": 30, "connection_seconds": 20},
                                    "needs connection_seconds not below read_seconds when both are above 0")):
             with self.subTest(settings=settings):
-                self.assertEqual(agent.report_and_take_jobs(
-                    self.store, self.units, self.settings("http://127.0.0.1:9/", **settings), "abc"), 1)
+                self.assertEqual(self.run_agent(9, **settings), 1)
                 self.assertIn(f"Error: The key hd-agent in /etc/hyprdebian/config.json {message}.", self.log.getvalue())
 
         self.assertEqual(self.received, [])
         self.assertEqual(self.units.timers, {5: NOW + 60})
+
+    def sends_nothing(self, port, anchors=ANCHORS):
+        """A run that sends no report and ends with exit status 0, while the stored jobs keep
+        their timers (EST-2). Returns the log."""
+        self.take(signed_jobs((5, NOW + 60, NOW + 3600)))
+        self.units.timers.clear()
+
+        self.assertEqual(self.run_agent(port, anchors), 0)
+
+        self.assertEqual(self.received, [])
+        self.assertEqual(self.units.timers, {5: NOW + 60})
+        self.assertNotIn("Error", self.log.getvalue())
+        return self.log.getvalue()
+
+    def test_without_enrolment_nothing_is_sent(self):
+        self.assertIn("this system is not enrolled, so it sends no report",
+                      self.sends_nothing(9, estate.Anchors(self.dir)))
+
+    def test_without_a_machine_certificate_nothing_is_sent(self):
+        self.assertIn("There is no machine certificate", self.sends_nothing(9, estate.Anchors(PKI.anchors(self.dir))))
+
+    def test_with_an_expired_machine_certificate_nothing_is_sent(self):
+        now = int(time.time())
+        expired = PKI.issue(f"{HOST}.{DOMAIN}", not_before=now - 7200, not_after=now - 60)
+        self.assertIn("expired on", self.sends_nothing(9, estate.Anchors(PKI.anchors(self.dir, expired))))
+
+    def test_a_dashboard_of_another_root_gets_nothing(self):
+        files = pki_fixture.self_signed(f"dash.{DOMAIN}", self.dir)
+        log = self.sends_nothing(self.dashboard(b"{}", files))
+        self.assertIn(f"The dashboard at https://dash.{DOMAIN}/ has a certificate that the estate root does not "
+                      "verify", log)
+
+    def test_a_dashboard_with_the_certificate_of_another_name_gets_nothing(self):
+        files = PKI.issue(f"web.{DOMAIN}", "server").write(self.dir)
+        self.assertIn("does not verify", self.sends_nothing(self.dashboard(b"{}", files)))
+
+    def test_an_unreachable_dashboard_is_an_error(self):
+        listener = socket.create_server(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        listener.close()
+        self.assertEqual(self.run_agent(port), 1)
+        self.assertIn(f"Error: Unable to reach the dashboard at https://dash.{DOMAIN}/", self.log.getvalue())
+
+    def test_without_an_estate_domain_it_is_an_error(self):
+        config = os.path.join(self.dir, "config.json")
+        with open(config, "w") as f:
+            json.dump({}, f)
+        self.assertEqual(agent.report_and_take_jobs(self.store, self.units, self.settings(), ANCHORS, config,
+                                                    "127.0.0.1", 9), 1)
+        self.assertIn("the estate domain is not set", self.log.getvalue())
+
+
+class TestAgainstTheDashboard(Jobs):
+    """The agent against the hd-dashboard of this repository, over TLS with the test estate."""
+
+    def setUp(self):
+        super().setUp()
+        self.dashboard = load_hd_dashboard()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.database = os.path.join(tmp.name, "dashboard.db")
+        self.dashboard.connect(self.database).close()
+        self.dashboard.Handler.config = {"history_days": 30, "manager_keys": [MANAGER_KEY]}
+        self.dashboard.Handler.database_path = self.database
+        files = self.dashboard.TlsFiles(*SERVER_FILES, PKI.root_file(), PKI.crl_file())
+        self.server = self.dashboard.Server(("127.0.0.1", 0), self.dashboard.Handler, 5, 10, 8, files, DOMAIN)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.enterContext(unittest.mock.patch.object(agent, "collect", side_effect=lambda jobs: {
+            "format": agent.FORMAT, "host": HOST, "jobs": jobs}))
+
+    def run_agent(self, anchors):
+        return agent.report_and_take_jobs(self.store, self.units, {"manager_keys": [MANAGER_KEY], "read_seconds": 5,
+                                                                   "connection_seconds": 10},
+                                          anchors, CONFIG_FILE, "127.0.0.1", self.server.server_port)
+
+    def hosts(self):
+        db = self.dashboard.connect(self.database)
+        try:
+            return {row["name"]: row["serial"] for row in db.execute("SELECT name, serial FROM hosts")}
+        finally:
+            db.close()
+
+    def test_the_first_report_registers_the_system_and_a_revoked_one_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            machine = PKI.issue(f"{HOST}.{DOMAIN}")
+            anchors = estate.Anchors(PKI.anchors(tmp, machine))
+            self.assertEqual(self.run_agent(anchors), 0, self.log.getvalue())
+            self.assertEqual(self.hosts(), {HOST: machine.serial})
+
+            # A cut-off: the next fetch brings the new CRL file and reloads the dashboard.
+            PKI.revoke(machine.serial)
+            self.assertTrue(self.server.reload())
+            self.assertEqual(self.run_agent(anchors), 1)
+            self.assertIn("refused the TLS connection", self.log.getvalue())
+
+    def test_a_system_takes_the_jobs_of_a_manager(self):
+        self.assertEqual(self.run_agent(ANCHORS), 0, self.log.getvalue())
+        db = self.dashboard.connect(self.database)
+        try:
+            self.dashboard.accept_jobs(db, json.dumps(signed_jobs((5, NOW - 60, NOW + 3600))).encode(),
+                                       [MANAGER_KEY], NOW)
+        finally:
+            db.close()
+
+        self.assertEqual(self.run_agent(ANCHORS), 0, self.log.getvalue())
+        self.assertEqual(self.states(), {5: "scheduled"})
 
 
 class TestReportedJobs(Jobs):
@@ -1577,12 +1791,11 @@ class TestReportedJobs(Jobs):
     def test_the_dashboard_learns_the_states_of_the_jobs(self):
         dashboard = load_hd_dashboard()
         db = dashboard.connect(":memory:")
-        token = "Bearer " + "a" * 64
 
         def report():
             body = json.dumps({"format": agent.FORMAT, "host": HOST,
                                "jobs": agent.reported_jobs(self.store.jobs())}).encode()
-            reply = dashboard.accept_report(db, body, token, "127.0.0.1", int(time.time()), 30)
+            reply = dashboard.accept_report(db, body, peer(HOST), DOMAIN, "127.0.0.1", int(time.time()), 30)
             # As it goes over the wire.
             reply = json.loads(json.dumps(reply))
             self.take(reply["jobs"], open=reply["open"])

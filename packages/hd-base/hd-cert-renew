@@ -15,7 +15,8 @@ The certificates it renews, when they are there:
     machine   /etc/hyprdebian/ca/machine/certificate.pem and key.pem
     server    the server certificate of a role, in the folder of the service that uses it, see
               SERVER_CERTIFICATES; hd-ca.service of ca has /var/lib/hd-ca/server, the nginx of
-              hd-repo on repo and repo-dev /etc/hyprdebian/ca/server
+              hd-repo on repo and repo-dev and hd-dashboard.service on dash
+              /etc/hyprdebian/ca/server
     host      /etc/ssh/ssh_host_ed25519_key-cert.pub, of ssh_host_ed25519_key.pub
     upload    /var/lib/hd-buildserver/.ssh/id_ed25519-cert.pub, of id_ed25519.pub of the build
               server
@@ -29,7 +30,8 @@ estate root verifies, an ssh certificate of the right kind for the same key by a
 host-ca.pub or user-ca.pub; each with the same name as before and valid now. The new files replace
 the old ones by an atomic rename, with their owner, group and mode, so a server key stays readable
 by its service alone (TLS-3). Then the service that uses the certificate is reloaded (CRT-5):
-the one of the server certificate, and ssh.service for the host certificate.
+the one of the server certificate, and ssh.service for the host certificate. hd-dashboard.service
+is restarted instead, as systemd hands it its server key at its start alone (LoadCredential=).
 
 A machine certificate that expired renews nothing (CRT-6): the system is enrolled again. It says so
 and ends with exit code 1, as it does when a renewal fails.
@@ -50,12 +52,16 @@ import time
 sys.dont_write_bytecode = True
 from hyprdebian import estate  # noqa: E402
 
-# The server certificates of the roles, by the unit of the service that uses them: the folder
-# with key.pem and certificate.pem, which only the service can read. nginx reads its files as root.
+# The server certificates of the roles: the folder with key.pem and certificate.pem, which only
+# the service can read, and the units of the services that use them. nginx reads its files as root,
+# and hd-dashboard gets them from systemd as credentials.
 SERVER_CERTIFICATES = {
-    "hd-ca.service": "/var/lib/hd-ca/server",
-    "nginx.service": "/etc/hyprdebian/ca/server",
+    "/var/lib/hd-ca/server": ["hd-ca.service"],
+    "/etc/hyprdebian/ca/server": ["nginx.service", "hd-dashboard.service"],
 }
+# The units that read their server key at their start alone, as a credential of systemd: a new one
+# needs a restart, not a reload.
+RESTARTED_UNITS = ["hd-dashboard.service"]
 HOST_KEY = "/etc/ssh/ssh_host_ed25519_key"
 HOST_UNIT = "ssh.service"
 UPLOAD_KEY = "/var/lib/hd-buildserver/.ssh/id_ed25519"
@@ -75,14 +81,14 @@ def renew_at(not_before, not_after):
 
 class Held:
     """A certificate the system holds: its type (machine, server, host or upload), the file of the
-    certificate, the file of its private key (X.509) or public key (ssh), and the unit to reload
-    after a renewal, or None."""
+    certificate, the file of its private key (X.509) or public key (ssh), and the units to reload
+    or restart after a renewal."""
 
-    def __init__(self, type_, certificate, key, unit=None):
+    def __init__(self, type_, certificate, key, units=()):
         self.type = type_
         self.certificate = certificate
         self.key = key
-        self.unit = unit
+        self.units = list(units)
         self.x509 = type_ in ("machine", "server")
 
     def info(self):
@@ -100,7 +106,8 @@ class Renewal:
 
     def __init__(self, anchors=None, config_file=estate.CONFIG_FILE, server_certificates=None,
                  host_key=HOST_KEY, upload_key=UPLOAD_KEY, state_file=STATE_FILE, clock=time.time,
-                 address=None, port=estate.CA_PORT, reload=estate.reload_units, out=sys.stdout):
+                 address=None, port=estate.CA_PORT, reload=estate.reload_units,
+                 restart=estate.restart_units, out=sys.stdout):
         self.anchors = anchors or estate.Anchors()
         self.config_file = config_file
         self.server_certificates = (SERVER_CERTIFICATES if server_certificates is None
@@ -112,6 +119,7 @@ class Renewal:
         self.address = address
         self.port = port
         self.reload = reload
+        self.restart = restart
         self.out = out
 
     def say(self, line):
@@ -124,10 +132,10 @@ class Renewal:
     def held(self):
         """The certificates the system holds, the machine certificate first."""
         found = [Held("machine", self.anchors.machine_certificate(), self.anchors.machine_key())]
-        for unit, directory in self.server_certificates.items():
+        for directory, units in self.server_certificates.items():
             found.append(Held("server", os.path.join(directory, estate.CERTIFICATE),
-                              os.path.join(directory, estate.KEY), unit))
-        found.append(Held("host", self.host_key + "-cert.pub", self.host_key + ".pub", HOST_UNIT))
+                              os.path.join(directory, estate.KEY), units))
+        found.append(Held("host", self.host_key + "-cert.pub", self.host_key + ".pub", [HOST_UNIT]))
         found.append(Held("upload", self.upload_key + "-cert.pub", self.upload_key + ".pub"))
         return [held for held in found if os.path.exists(held.certificate)]
 
@@ -254,17 +262,29 @@ class Renewal:
                 last.update(result="renewed")
                 self.say(f"Renewed the {certificate.type} certificate {info['serial']}: the new one "
                          f"is {serial}, in {certificate.certificate}.")
-                if certificate.unit is not None and self.reload is not None:
-                    try:
-                        reloaded = self.reload([certificate.unit])
-                    except estate.EstateError as error:
-                        self.say(f"The reload of {certificate.unit} failed: {error}")
-                        failed = True
-                    else:
-                        if reloaded:
-                            self.say(f"Reloaded {', '.join(reloaded)}.")
+                if not self.refresh(certificate.units):
+                    failed = True
             self.record(state, certificate, last)
         return failed
+
+    def refresh(self, units):
+        """Reloads the units that run, or restarts those of RESTARTED_UNITS, after a renewal.
+        Returns False when one failed."""
+        ok = True
+        for action, function, chosen in (
+                ("reload", self.reload, [unit for unit in units if unit not in RESTARTED_UNITS]),
+                ("restart", self.restart, [unit for unit in units if unit in RESTARTED_UNITS])):
+            if not chosen or function is None:
+                continue
+            try:
+                done = function(chosen)
+            except estate.EstateError as error:
+                self.say(f"The {action} of {', '.join(chosen)} failed: {error}")
+                ok = False
+            else:
+                if done:
+                    self.say(f"{action.capitalize()}ed {', '.join(done)}.")
+        return ok
 
     def renew(self, issuer, held, info):
         """Renews one certificate and writes it. Returns the serial of the new one."""

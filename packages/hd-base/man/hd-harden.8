@@ -280,21 +280,21 @@ of the key
 .B hd-dashboard
 of
 .IR /etc/hyprdebian/config.json ,
-or else that of the defaults, 80.
+or else that of the defaults, 443.
 It adds a rule
 .B allow from
 .I network
-.B to any port 80 proto tcp
+.B to any port 443 proto tcp
 for each network, and deletes the rules that let the port in from anywhere,
 by the port, the port with
 .B /tcp
 or its service of
 .IR /etc/services ,
 such as
-.BR 80 ,
-.B 80/tcp
+.BR 443 ,
+.B 443/tcp
 or
-.BR http .
+.BR https .
 .IP
 When hd-ca is installed, as
 .I /usr/share/hd-ca/defaults.json
@@ -312,21 +312,27 @@ When hd-repo is installed, as
 .I /usr/bin/hd-repo-update
 shows, it does the same for 443 of the repository, which its nginx serves on.
 A port is let in once, also when two services share it.
-Port 80 is never opened for the issuer or the repository, and on a
-repository host the rules that let 80 in from anywhere are deleted, by
+Port 80 is never opened, also not for a dashboard whose
+.B port
+is still 80, and on a repository or dashboard host every rule that lets 80
+in is deleted: from anywhere, by
 .BR 80 ,
 .B 80/tcp
 or
 .BR http ,
-as a repository of 1.x served on it and nothing does now; that is left out
-when the dashboard of the same system serves on 80.
+and from a network, such as the
+.B allow from 10.29.0.0/24 to any port 80 proto tcp
+that
+.B \-\-ufw
+of 1.x added for a dashboard on 80; a repository or dashboard of 1.x served
+on it and nothing does now.
 .IP
 The state of
 .B \-\-ufw
 is
 .B off
 as long as a rule lets ssh, the dashboard, the issuer or the repository in
-from anywhere, or port 80 on a repository host, and
+from anywhere, or port 80 in at all on a repository or dashboard host, and
 names them;
 when it is
 .BR on ,

@@ -26,7 +26,9 @@
 #               print the path of the package that make deb builds,
 #               relative to this directory, for the Makefile in the root
 #   make test   run the unittest tests in tests/test_dashboard.py, which
-#               need Python only
+#               need Python, ssh-keygen and openssl; they make a test estate
+#               with ../hd-base/tests/pki_fixture.py and the helpers of
+#               ../hd-ca/lib, and take hyprdebian from ../hd-base/lib
 #   make clean  remove build/
 
 BUILD := build

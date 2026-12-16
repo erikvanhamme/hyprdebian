@@ -168,7 +168,7 @@ class TestInstall(Enrolment):
 
         # The settings, the store, apt and the timers.
         config = json.loads(root.read("etc/hyprdebian/config.json"))
-        self.assertEqual(config["hd-agent"], {"url": "x", "manager_keys": [self.manager_public]})
+        self.assertEqual(config["hd-agent"], {"read_seconds": 5, "manager_keys": [self.manager_public]})
         self.assertNotIn("hd-dashboard", config)
         self.assertEqual(config["hd-network"]["domain"], DOMAIN)
         self.assertEqual(root.read("usr/local/share/ca-certificates/hyprdebian-estate-root.crt"),
@@ -231,6 +231,15 @@ class TestInstall(Enrolment):
         for file_name in ("key.pem", "certificate.pem"):
             self.assertEqual(stat.S_IMODE(os.stat(root.path(f"etc/hyprdebian/ca/server/{file_name}")).st_mode), 0o600)
         self.assertIn(["/usr/bin/systemctl", "try-reload-or-restart", "nginx.service"], root.commands)
+
+    def test_the_server_certificate_of_the_dashboard(self):
+        # The dashboard gets its key from systemd at its start, and waits for its first certificate
+        # to start at all.
+        root, folder = self.new_root(name="dash", packages=["hd-base", "hd-dashboard"])
+        self.enrol_root(root, folder)
+        self.assertTrue(root.exists("etc/hyprdebian/ca/server/certificate.pem"))
+        self.assertIn(["/usr/bin/systemctl", "restart", "hd-dashboard.service"], root.commands)
+        self.assertNotIn(["/usr/bin/systemctl", "try-reload-or-restart", "nginx.service"], root.commands)
 
     def test_without_the_template_of_the_apt_settings(self):
         # A manager that pushes no apt template changes nothing on the system.

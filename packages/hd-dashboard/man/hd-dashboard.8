@@ -1,4 +1,4 @@
-.TH HD-DASHBOARD 8 "October 2026" "hd-dashboard" "HyprDebian"
+.TH HD-DASHBOARD 8 "December 2026" "hd-dashboard" "HyprDebian"
 .SH NAME
 hd-dashboard \- run the hyprdebian dashboard, list and forget its hosts
 .SH SYNOPSIS
@@ -31,7 +31,22 @@ is the hyprdebian dashboard, see
 .B serve
 Runs the dashboard, as
 .B hd-dashboard.service
-does, on the address and port in the settings.
+does, on the address and port in the settings, over TLS 1.3.
+It reads the server key and certificate,
+.B key.pem
+and
+.BR certificate.pem ,
+from
+.BR $CREDENTIALS_DIRECTORY ,
+which systemd sets, or else from
+.IR /etc/hyprdebian/ca/server ,
+and the estate root and the CRL from
+.IR /etc/hyprdebian/ca .
+It ends with an error when the estate domain is not set or the server key or
+certificate cannot be read.
+On
+.B SIGHUP
+it builds a new TLS context with the CRL file as it is then.
 It makes the database when it does not exist yet.
 .TP
 .B hosts
@@ -39,8 +54,8 @@ Lists the systems with their level, HyprDebian version and address, and when
 they last reported.
 .TP
 .B forget \fIhost\fR
-Removes a system, its token, its history and its jobs, so that its next
-report registers a new token.
+Removes a system, its history and its jobs; when it reports again, its next
+report registers it again.
 The highest sequence number seen stays.
 .PP
 Run
@@ -68,8 +83,9 @@ Use the database
 in place of
 .IR /var/lib/hd-dashboard/dashboard.db .
 .SH EXIT STATUS
-0 on success, 1 on an error, such as a setting of the wrong type, a missing
-database or an unknown host, 2 on wrong arguments.
+0 on success, 1 on an error, such as a setting of the wrong type, no estate
+domain, a server certificate that cannot be read, a missing database or an
+unknown host, 2 on wrong arguments.
 .SH FILES
 .TP
 .I /etc/hyprdebian/config.json
@@ -81,6 +97,14 @@ The default settings.
 .TP
 .I /var/lib/hd-dashboard/dashboard.db
 The database.
+.TP
+.I /etc/hyprdebian/ca/server/
+The server key and certificate.
+.TP
+.I /etc/hyprdebian/ca/estate-root.pem
+.TQ
+.I /etc/hyprdebian/ca/crl.pem
+The estate root and the CRL.
 .SH EXAMPLES
 List the systems:
 .PP
@@ -88,7 +112,7 @@ List the systems:
 sudo hd-dashboard hosts
 .RE
 .PP
-Let a reinstalled system register its new token:
+Remove a system that is gone for good:
 .PP
 .RS
 sudo hd-dashboard forget box
@@ -98,8 +122,10 @@ Try the dashboard without installing it:
 .PP
 .RS
 .nf
-echo '{"hd-dashboard": {"listen": "127.0.0.1", "port": 18080}}' > /tmp/dashboard.json
-hd-dashboard \-\-config /tmp/dashboard.json \-\-database /tmp/dashboard.db serve
+echo '{"hd-network": {"domain": "example.net"},
+      "hd-dashboard": {"listen": "127.0.0.1", "port": 18443}}' > /tmp/dashboard.json
+CREDENTIALS_DIRECTORY=/tmp/dash-server \e
+    hd-dashboard \-\-config /tmp/dashboard.json \-\-database /tmp/dashboard.db serve
 .fi
 .RE
 .SH SEE ALSO

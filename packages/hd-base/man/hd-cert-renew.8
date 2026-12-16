@@ -43,8 +43,15 @@ of
 on
 .B repo
 and
-.BR repo-dev .
-Reloads the service after a renewal.
+.B repo-dev
+and of
+.B hd-dashboard.service
+on
+.BR dash .
+Reloads the service after a renewal, where it runs;
+.B hd-dashboard.service
+is restarted instead, as systemd hands it the server key at its start
+alone.
 .TP
 .B host
 .IR /etc/ssh/ssh_host_ed25519_key-cert.pub ,

@@ -1,23 +1,20 @@
 #!/usr/bin/env bash
 # postinst of hd-agent: stores the default settings in the key hd-agent of
-# /etc/hyprdebian/config.json when there are none, generates the token of this system when there
-# is none, and enables and starts hd-agent.timer.
+# /etc/hyprdebian/config.json when there are none, drops the url of the settings of an older agent,
+# as the URL of the dashboard comes from the estate domain (DOM-5), deletes the token of an older
+# agent, as the machine certificate took its place (EST-1), and enables and starts hd-agent.timer.
 #
 # hd-agent replaces hd-report, which the owner switches the systems from by hand. When hd-report
-# was installed before, it takes over what hd-report leaves behind on its removal: the token, so
-# the dashboard keeps accepting the reports, the key hd-report of the settings, and the enabled
-# state of hd-report.timer.
+# was installed before, it takes over what hd-report leaves behind on its removal: the key
+# hd-report of the settings, and the enabled state of hd-report.timer.
 set -euo pipefail
 
 CONFIG_FILE="/etc/hyprdebian/config.json"
 CONFIG_KEY="hd-agent"
 DEFAULTS_FILE="/usr/share/hd-agent/defaults.json"
 TOKEN_DIR="/etc/hyprdebian/hd-agent"
-TOKEN_FILE="${TOKEN_DIR}/token"
 UNIT="hd-agent.timer"
 OLD_CONFIG_KEY="hd-report"
-OLD_TOKEN_DIR="/etc/hyprdebian/hd-report"
-OLD_TOKEN_FILE="${OLD_TOKEN_DIR}/token"
 OLD_UNIT="hd-report.timer"
 
 # configure is the only action that installs the package; the abort-* actions undo a failed
@@ -35,16 +32,33 @@ sys.exit(0 if isinstance(config, dict) and config_key in config else 1)
 PYTHON
 }
 
+# The settings of a key without url, which agents before the estate domain had.
 print_settings() {
     python3 - "${CONFIG_FILE}" "$1" <<'PYTHON'
 import json, sys
 config_file, config_key = sys.argv[1:]
-print(json.dumps(json.load(open(config_file))[config_key]))
+settings = json.load(open(config_file))[config_key]
+if isinstance(settings, dict):
+    settings.pop("url", None)
+print(json.dumps(settings))
+PYTHON
+}
+
+has_url() {
+    python3 - "${CONFIG_FILE}" "${CONFIG_KEY}" <<'PYTHON'
+import json, sys
+config_file, config_key = sys.argv[1:]
+settings = json.load(open(config_file))[config_key]
+sys.exit(0 if isinstance(settings, dict) and "url" in settings else 1)
 PYTHON
 }
 
 if has_settings "${CONFIG_KEY}"; then
     echo "Keeping the agent settings in ${CONFIG_FILE}."
+    if has_url; then
+        echo "Dropping the url of the agent settings: the dashboard is dash of the estate domain."
+        print_settings "${CONFIG_KEY}" | hd-config-update "${CONFIG_KEY}"
+    fi
 elif has_settings "${OLD_CONFIG_KEY}"; then
     echo "Moving the settings of hd-report to the key ${CONFIG_KEY} in ${CONFIG_FILE}."
     print_settings "${OLD_CONFIG_KEY}" | hd-config-update "${CONFIG_KEY}"
@@ -54,20 +68,14 @@ else
     hd-config-update "${CONFIG_KEY}" < "${DEFAULTS_FILE}"
 fi
 
-# The dashboard only accepts the first token it sees for a host name, so an existing token is
-# never replaced; a purge keeps it too. The token of hd-report is the one the dashboard knows.
-install -d -m 0700 "${TOKEN_DIR}"
-if [[ -s "${TOKEN_FILE}" ]]; then
-    echo "Keeping the token in ${TOKEN_FILE}."
-elif [[ -s "${OLD_TOKEN_FILE}" ]]; then
-    echo "Moving the token of hd-report to ${TOKEN_FILE}..."
-    mv "${OLD_TOKEN_FILE}" "${TOKEN_FILE}"
-    rmdir --ignore-fail-on-non-empty "${OLD_TOKEN_DIR}"
-else
-    echo "Generating the token in ${TOKEN_FILE}..."
-    (umask 077 && python3 -c 'import secrets; print(secrets.token_hex(32))' > "${TOKEN_FILE}")
+# The machine certificate proves the system to the dashboard; the token of an older agent goes.
+if [[ -e "${TOKEN_DIR}/token" ]]; then
+    echo "Deleting the token in ${TOKEN_DIR}: the machine certificate took its place."
+    rm -f "${TOKEN_DIR}/token"
 fi
-chmod 0600 "${TOKEN_FILE}"
+if [[ -d "${TOKEN_DIR}" ]]; then
+    rmdir --ignore-fail-on-non-empty "${TOKEN_DIR}"
+fi
 
 # The same steps as the ones debhelper adds for a timer: the timer is enabled on the first
 # installation, by its preset, and keeps the enabled state the admin gave it over upgrades and

@@ -39,7 +39,7 @@ def load_hd_harden():
 
 harden = load_hd_harden()
 SSH_NAMES = harden.SSH[2]
-DEFAULTS = {'listen': '0.0.0.0', 'port': 80, 'stale_minutes': 45}
+DEFAULTS = {'listen': '0.0.0.0', 'port': 443, 'stale_minutes': 45}
 ISSUER_DEFAULTS = {'listen': '0.0.0.0', 'port': 443, 'manager_keys': []}
 
 
@@ -611,14 +611,18 @@ class TestServices(unittest.TestCase):
 
     def test_dashboard_default(self):
         self.assertEqual(harden.services(None, DEFAULTS),
-                         [harden.SSH, ('dashboard', 80, ('80', '80/tcp', 'http'))])
+                         [harden.SSH, ('dashboard', 443, ('443', '443/tcp', 'https'))])
+
+    def test_dashboard_never_on_80(self):
+        # A dashboard still set to 80, as before 2.0, is not let in at all.
+        self.assertEqual(harden.services({'hd-dashboard': {'port': 80}}, DEFAULTS), [harden.SSH])
 
     def test_dashboard_port_of_config(self):
         config = {'hd-dashboard': {'port': 8080}, 'hd-network': {}}
         self.assertEqual(harden.service_port(config, DEFAULTS, 'hd-dashboard'), 8080)
 
     def test_config_without_dashboard(self):
-        self.assertEqual(harden.service_port({'hd-dashboard': None}, DEFAULTS, 'hd-dashboard'), 80)
+        self.assertEqual(harden.service_port({'hd-dashboard': None}, DEFAULTS, 'hd-dashboard'), 443)
 
     def test_wrong_port(self):
         for port in (0, 70000, '80', True, None):
@@ -641,9 +645,9 @@ class TestServices(unittest.TestCase):
         self.assertEqual(harden.services({'hd-ca': {'port': 443}}, None, None), [harden.SSH])
 
     def test_dashboard_and_issuer(self):
+        # Both on 443: one rule.
         self.assertEqual(harden.services(None, DEFAULTS, ISSUER_DEFAULTS),
-                         [harden.SSH, ('dashboard', 80, ('80', '80/tcp', 'http')),
-                          ('issuer', 443, ('443', '443/tcp', 'https'))])
+                         [harden.SSH, ('dashboard', 443, ('443', '443/tcp', 'https'))])
 
     def test_repository(self):
         # hd-repo installed: 443, and never 80.
@@ -652,9 +656,8 @@ class TestServices(unittest.TestCase):
         self.assertEqual(harden.services(None, None, None), [harden.SSH])
 
     def test_repository_and_dashboard_on_80(self):
-        self.assertEqual(harden.services(None, DEFAULTS, None, repository=True),
-                         [harden.SSH, ('dashboard', 80, ('80', '80/tcp', 'http')),
-                          ('repository', 443, ('443', '443/tcp', 'https'))])
+        self.assertEqual(harden.services({'hd-dashboard': {'port': 80}}, DEFAULTS, None, repository=True),
+                         [harden.SSH, ('repository', 443, ('443', '443/tcp', 'https'))])
 
     def test_installed_repository(self):
         with mock.patch.object(harden, 'read_json', return_value=None), \
@@ -663,10 +666,11 @@ class TestServices(unittest.TestCase):
             self.assertEqual([service[:2] for service in harden.installed_services()],
                              [('ssh', 22), ('repository', 443)])
 
-    def test_issuer_on_the_port_of_the_dashboard(self):
-        config = {'hd-dashboard': {'port': 443}}
+    def test_issuer_on_another_port_than_the_dashboard(self):
+        config = {'hd-ca': {'port': 8443}}
         self.assertEqual(harden.services(config, DEFAULTS, ISSUER_DEFAULTS),
-                         [harden.SSH, ('dashboard', 443, ('443', '443/tcp', 'https'))])
+                         [harden.SSH, ('dashboard', 443, ('443', '443/tcp', 'https')),
+                          ('issuer', 8443, ('8443', '8443/tcp'))])
 
 
 class TestOpenServices(unittest.TestCase):
@@ -699,15 +703,13 @@ class TestOpenServices(unittest.TestCase):
 
 class TestClosedServices(unittest.TestCase):
     def test_port_80_on_a_repository(self):
-        self.assertEqual(harden.closed_services([harden.SSH], True),
-                         [('http', 80, ('80', '80/tcp', 'http'))])
+        self.assertEqual(harden.closed_services(True), [('http', 80, ('80', '80/tcp', 'http'))])
 
-    def test_nothing_without_a_repository(self):
-        self.assertEqual(harden.closed_services([harden.SSH], False), [])
+    def test_port_80_on_a_dashboard(self):
+        self.assertEqual(harden.closed_services(False, True), [('http', 80, ('80', '80/tcp', 'http'))])
 
-    def test_not_when_the_dashboard_serves_on_80(self):
-        found = [harden.SSH, ('dashboard', 80, ('80', '80/tcp', 'http'))]
-        self.assertEqual(harden.closed_services(found, True), [])
+    def test_nothing_without_a_repository_or_dashboard(self):
+        self.assertEqual(harden.closed_services(False), [])
 
 
 class FakeUfw:
@@ -747,7 +749,7 @@ class TestUfwOnARepository(unittest.TestCase):
         rules, out = self.run_ufw(['allow 80/tcp', 'allow http', 'allow SSH'])
         self.assertEqual(rules, ['allow from 10.29.0.0/24 to any port 22 proto tcp',
                                  'allow from 10.29.0.0/24 to any port 443 proto tcp'])
-        self.assertIn('http (port 80) no longer comes in from anywhere', out)
+        self.assertIn('http (port 80) no longer comes in, from anywhere or from a network', out)
 
     def test_nothing_to_close(self):
         rules, out = self.run_ufw(['allow SSH'])
@@ -757,6 +759,43 @@ class TestUfwOnARepository(unittest.TestCase):
     def test_port_80_stays_without_a_repository(self):
         rules, _ = self.run_ufw(['allow 80/tcp'], repository=False)
         self.assertIn('allow 80/tcp', rules)
+
+    def test_port_80_from_a_network_goes(self):
+        # The rule --ufw of 1.x added for a dashboard on 80; one for another port stays.
+        rules, out = self.run_ufw(['allow from 10.29.0.0/24 to any port 80 proto tcp',
+                                   'allow from 10.29.0.0/24 to any port 8080 proto tcp', 'allow SSH'])
+        self.assertEqual(rules, ['allow from 10.29.0.0/24 to any port 8080 proto tcp',
+                                 'allow from 10.29.0.0/24 to any port 22 proto tcp',
+                                 'allow from 10.29.0.0/24 to any port 443 proto tcp'])
+        self.assertIn('http (port 80) no longer comes in, from anywhere or from a network', out)
+
+    def test_network_rules(self):
+        added = ("ufw allow from 10.29.0.0/24 to any port 80 proto tcp\n"
+                 "ufw allow in from 192.168.1.0/24 to any port 80\n"
+                 "ufw limit from 10.0.0.0/8 to any port 80 proto udp\n"
+                 "ufw allow from 10.29.0.0/24 to any port 8080 proto tcp\n"
+                 "ufw allow from 10.29.0.0/24 to 10.29.0.12 port 80 proto tcp\n"
+                 "ufw route allow from 10.29.0.0/24 to any port 80 proto tcp\n"
+                 "ufw allow 80/tcp\n")
+        self.assertEqual(harden.network_rules(added, 80),
+                         [['allow', 'from', '10.29.0.0/24', 'to', 'any', 'port', '80', 'proto', 'tcp'],
+                          ['allow', 'in', 'from', '192.168.1.0/24', 'to', 'any', 'port', '80'],
+                          ['limit', 'from', '10.0.0.0/8', 'to', 'any', 'port', '80', 'proto', 'udp']])
+
+    def test_port_80_from_anywhere_goes_on_a_dashboard(self):
+        # A dashboard host of 1.x, which served its reports on 80 (§18.7), with the rule its
+        # --ufw added for the local network too.
+        fake = FakeUfw(['allow 80/tcp', 'allow from 10.29.0.0/24 to any port 80 proto tcp', 'allow SSH'])
+        defaults = {harden.DASHBOARD_DEFAULTS: DEFAULTS}
+        with mock.patch.object(harden, 'read_json', side_effect=lambda path: defaults.get(path)), \
+                mock.patch.object(harden.os.path, 'exists', side_effect=lambda path: path in defaults), \
+                mock.patch.object(harden.subprocess, 'run', side_effect=fake), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            harden.harden_ufw(['10.29.0.0/24'])
+        self.assertEqual(fake.rules, ['allow from 10.29.0.0/24 to any port 22 proto tcp',
+                                      'allow from 10.29.0.0/24 to any port 443 proto tcp'])
+        self.assertIn('dashboard (port 443) comes in from 10.29.0.0/24 alone', out.getvalue())
+        self.assertIn('http (port 80) no longer comes in, from anywhere or from a network', out.getvalue())
 
     def test_state_is_off_while_80_is_open(self):
         fake = FakeUfw(['allow from 10.29.0.0/24 to any port 22 proto tcp',
@@ -768,6 +807,9 @@ class TestUfwOnARepository(unittest.TestCase):
                 mock.patch.object(harden.subprocess, 'run', side_effect=fake):
             self.assertEqual(harden.ufw_state(), ('off', 'http from anywhere'))
             fake.rules.remove('allow 80/tcp')
+            fake.rules.append('allow from 10.29.0.0/24 to any port 80 proto tcp')
+            self.assertEqual(harden.ufw_state(), ('off', 'http from a network'))
+            fake.rules.pop()
             self.assertEqual(harden.ufw_state(), ('on', 'ssh, repository'))
 
 

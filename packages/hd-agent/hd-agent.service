@@ -4,7 +4,7 @@ Documentation=man:hd-agent(8)
 Wants=network-online.target
 After=network-online.target
 
-# Runs as root: the token in /etc/hyprdebian/hd-agent is only readable by root, the report
+# Runs as root: the machine key in /etc/hyprdebian/ca/machine is only readable by root, the report
 # reads the state of ZFS, apt and systemd, and the jobs are stored in /var/lib/hd-agent and run
 # by transient units of systemd-run, outside of this service.
 [Service]

@@ -1,12 +1,19 @@
 # Tests for hd-dashboard, the hyprdebian dashboard: accepting reports, judging hosts, relaying jobs,
-# the pages and the settings. The jobs are signed with test keys made in a temporary directory.
+# the pages and the settings, and the server: TLS with the machine certificates of a test estate
+# (pki_fixture of hd-base), the checks of a report, the handshake inside the deadline and a new
+# CRL file. The jobs are signed with test keys made in a temporary directory.
 
 import importlib.machinery
 import importlib.util
+import contextlib
+import gc
+import http.client
 import io
 import json
 import os
 import socket
+import sqlite3
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -14,16 +21,17 @@ import threading
 import time
 import unittest
 import unittest.mock
-import urllib.error
-import urllib.request
 
 PACKAGES_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 # The modules of this repository, also when hd-base is installed.
 sys.path.insert(0, os.path.join(PACKAGES_DIR, 'hd-base', 'lib'))
+sys.path.insert(0, os.path.join(PACKAGES_DIR, 'hd-base', 'tests'))
+import pki_fixture  # noqa: E402
 HD_DASHBOARD = os.path.join(PACKAGES_DIR, 'hd-dashboard', 'hd-dashboard')
 
 NOW = 1_800_000_000
-TOKEN = "a" * 32
+DOMAIN = pki_fixture.DOMAIN
+SERIAL = "1a2b"
 
 
 def load_hd_dashboard():
@@ -38,7 +46,7 @@ def load_hd_dashboard():
 dash = load_hd_dashboard()
 job = dash.job
 
-DEFAULTS = {"listen": "0.0.0.0", "port": 80, "stale_minutes": 45, "offline_days": 14, "history_days": 30,
+DEFAULTS = {"listen": "0.0.0.0", "port": 443, "stale_minutes": 45, "offline_days": 14, "history_days": 30,
             "read_seconds": 10, "connection_seconds": 30, "max_connections": 64, "hardening_exceptions": {},
             "manager_keys": []}
 
@@ -88,8 +96,17 @@ def healthy(host="box", version="1.3"):
     }
 
 
-def post(db, report, token=TOKEN, now=NOW):
-    return dash.accept_report(db, json.dumps(report).encode(), "Bearer " + token, "10.0.0.2", now, 30)
+def peer(host="box", serial=SERIAL, name=None):
+    """A client certificate as getpeercert() gives it, for host in the estate domain."""
+    name = name or f"{host}.{DOMAIN}"
+    return {"subject": ((("commonName", name),),), "subjectAltName": (("DNS", name),),
+            "serialNumber": serial.upper()}
+
+
+def post(db, report, serial=SERIAL, now=NOW):
+    """Accepts a report, with the machine certificate of its host."""
+    return dash.accept_report(db, json.dumps(report).encode(), peer(report["host"], serial), DOMAIN,
+                              "10.0.0.2", now, 30)
 
 
 def agent_report(host="box", jobs=()):
@@ -111,51 +128,108 @@ class TestAccept(unittest.TestCase):
     def setUp(self):
         self.db = dash.connect(":memory:")
 
-    def test_first_report_registers_the_host_and_its_token(self):
+    def test_first_report_registers_the_host(self):
         self.assertEqual(post(self.db, healthy()), {"jobs": [], "open": []})
 
         row = self.db.execute("SELECT * FROM hosts").fetchone()
-        self.assertEqual((row["name"], row["address"], row["last_seen"]), ("box", "10.0.0.2", NOW))
-        self.assertEqual(row["token"], dash.hash_token(TOKEN))
+        self.assertEqual((row["name"], row["address"], row["last_seen"], row["serial"]),
+                         ("box", "10.0.0.2", NOW, SERIAL))
 
-    def test_later_reports_need_the_same_token(self):
+    def test_the_serial_of_each_report_is_recorded(self):
         post(self.db, healthy())
-        post(self.db, healthy(), now=NOW + 900)
+        # A renewed machine certificate, as hd-cert-renew makes one at 8 weeks.
+        post(self.db, healthy(), serial="00ff", now=NOW + 900)
 
+        self.assertEqual(self.db.execute("SELECT serial FROM hosts").fetchone()[0], "ff")
+        self.assertEqual([row[0] for row in self.db.execute("SELECT serial FROM history ORDER BY time")],
+                         [SERIAL, "ff"])
+        self.assertEqual(dash.load_hosts(self.db, NOW, 45, 14)[0]["serial"], "ff")
+
+    def test_a_report_for_another_host_is_refused(self):
+        post(self.db, healthy())
         with self.assertRaises(dash.Refused) as refused:
-            post(self.db, healthy(), token="b" * 32, now=NOW + 1800)
+            dash.accept_report(self.db, json.dumps(healthy("box")).encode(), peer("other"), DOMAIN, "10.0.0.2",
+                               NOW + 900, 30)
 
         self.assertEqual(refused.exception.status, 403)
-        self.assertEqual(self.db.execute("SELECT last_seen FROM hosts").fetchone()[0], NOW + 900)
+        self.assertIn("the report is for box, the machine certificate for other", str(refused.exception))
+        self.assertEqual(self.db.execute("SELECT last_seen FROM hosts").fetchone()[0], NOW)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hosts").fetchone()[0], 1)
+
+    def test_the_client_certificate_must_name_a_system_of_the_domain(self):
+        cases = [
+            (None, "needs the machine certificate"),
+            ({}, "needs the machine certificate"),
+            (peer(name="box.example.net"), "is for box.example.net, not for a system of hdtest.internal"),
+            (peer(name=DOMAIN), "not for a system of hdtest.internal"),
+            (peer(name=f"a.box.{DOMAIN}"), "not for a system of hdtest.internal"),
+            (peer(name=f"box.{DOMAIN}.evil"), "not for a system of hdtest.internal"),
+            (dict(peer(), subjectAltName=(("DNS", f"box.{DOMAIN}"), ("DNS", f"web.{DOMAIN}"))),
+             "does not name one system"),
+            (dict(peer(), subject=((("commonName", f"web.{DOMAIN}"),),)), "does not name one system"),
+            (dict(peer(), serialNumber="xyz"), "has no serial"),
+        ]
+        for certificate, message in cases:
+            with self.subTest(certificate=certificate):
+                with self.assertRaises(dash.Refused) as refused:
+                    dash.accept_report(self.db, json.dumps(healthy()).encode(), certificate, DOMAIN, "10.0.0.2",
+                                       NOW, 30)
+                self.assertEqual(refused.exception.status, 403)
+                self.assertIn(message, str(refused.exception))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hosts").fetchone()[0], 0)
+
+    def test_the_identity_of_a_certificate(self):
+        self.assertEqual(dash.report_identity(peer("web", "0A"), DOMAIN), ("web", "a"))
+        # The common name alone, without a subjectAltName.
+        self.assertEqual(dash.report_identity({"subject": ((("commonName", f"web.{DOMAIN}"),),),
+                                               "serialNumber": "01"}, DOMAIN), ("web", "1"))
 
     def test_malformed_reports_are_refused(self):
         cases = [
-            (b'{"format": 1, "host": "box"}', None, 401),
-            (b'{"format": 1, "host": "box"}', "Bearer short", 401),
-            (b'not json', "Bearer " + TOKEN, 400),
-            (b'[1, 2]', "Bearer " + TOKEN, 400),
-            (b'{"format": 1, "host": "../etc"}', "Bearer " + TOKEN, 400),
-            (b'{"format": 99, "host": "box"}', "Bearer " + TOKEN, 400),
-            (b'{"format": 2, "host": "box"}', "Bearer " + TOKEN, 400),
-            (b'{"format": 2, "host": "box", "jobs": [{"sequence": 1}]}', "Bearer " + TOKEN, 400),
-            (b'{"format": 2, "host": "box", "jobs": [{"sequence": 1, "state": "ok", "ended": "x"}]}',
-             "Bearer " + TOKEN, 400),
-            (b'{"format": 2, "host": "box", "jobs": [{"sequence": 9223372036854775808, "state": "ok"}]}',
-             "Bearer " + TOKEN, 400),
+            b'not json',
+            b'[1, 2]',
+            b'{"format": 1, "host": "../etc"}',
+            b'{"format": 99, "host": "box"}',
+            b'{"format": 2, "host": "box"}',
+            b'{"format": 2, "host": "box", "jobs": [{"sequence": 1}]}',
+            b'{"format": 2, "host": "box", "jobs": [{"sequence": 1, "state": "ok", "ended": "x"}]}',
+            b'{"format": 2, "host": "box", "jobs": [{"sequence": 9223372036854775808, "state": "ok"}]}',
         ]
 
-        for body, authorization, status in cases:
-            with self.subTest(body=body, authorization=authorization):
+        for body in cases:
+            with self.subTest(body=body):
                 with self.assertRaises(dash.Refused) as refused:
-                    dash.accept_report(self.db, body, authorization, "10.0.0.2", NOW, 30)
-                self.assertEqual(refused.exception.status, status)
+                    dash.accept_report(self.db, body, peer(), DOMAIN, "10.0.0.2", NOW, 30)
+                self.assertEqual(refused.exception.status, 400)
+
+    def test_a_database_with_tokens_loses_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "dashboard.db")
+            old = sqlite3.connect(path)
+            old.executescript("""
+                CREATE TABLE hosts (name TEXT PRIMARY KEY, token TEXT NOT NULL, first_seen INTEGER NOT NULL,
+                                    last_seen INTEGER NOT NULL, address TEXT NOT NULL, report TEXT NOT NULL);
+                CREATE TABLE history (host TEXT NOT NULL, time INTEGER NOT NULL, load REAL, memory REAL, pool REAL);
+                INSERT INTO hosts VALUES ('box', 'abc', 1, 2, '10.0.0.2', '{"format": 2, "host": "box"}');
+                INSERT INTO history VALUES ('box', 2, 0.1, 10, 20);
+            """)
+            old.commit()
+            old.close()
+
+            db = dash.connect(path)
+            self.assertEqual([row[1] for row in db.execute("PRAGMA table_info(hosts)")],
+                             ["name", "first_seen", "last_seen", "address", "report", "serial"])
+            self.assertEqual(db.execute("SELECT name, serial FROM hosts").fetchone()[:], ("box", None))
+            post(db, healthy())
+            self.assertEqual(db.execute("SELECT serial FROM hosts").fetchone()[0], SERIAL)
+            db.close()
 
     def test_reports_with_numbers_outside_json_are_refused(self):
         for body in [b'{"format": 1, "host": "box", "load": [NaN]}', b'{"format": 1, "host": "box", "cpus": Infinity}',
                      b'{"format": 1, "host": "box", "cpus": -Infinity}', b'{"format": 1, "host": "box", "cpus": 1e400}']:
             with self.subTest(body=body):
                 with self.assertRaises(dash.Refused) as refused:
-                    dash.accept_report(self.db, body, "Bearer " + TOKEN, "10.0.0.2", NOW, 30)
+                    dash.accept_report(self.db, body, peer(), DOMAIN, "10.0.0.2", NOW, 30)
                 self.assertEqual(refused.exception.status, 400)
 
     def test_deeply_nested_reports_are_refused(self):
@@ -163,7 +237,7 @@ class TestAccept(unittest.TestCase):
             body = b'{"format": 1, "host": "box", "x": ' + b"[" * levels + b"]" * levels + b"}"
             with self.subTest(levels=levels):
                 with self.assertRaises(dash.Refused) as refused:
-                    dash.accept_report(self.db, body, "Bearer " + TOKEN, "10.0.0.2", NOW, 30)
+                    dash.accept_report(self.db, body, peer(), DOMAIN, "10.0.0.2", NOW, 30)
                 self.assertEqual(refused.exception.status, 400)
 
         report = agent_report()
@@ -211,7 +285,7 @@ class TestMalformedReports(unittest.TestCase):
 
     def setUp(self):
         self.db = dash.connect(":memory:")
-        post(self.db, healthy("good"), token="b" * 32)
+        post(self.db, healthy("good"))
         version = unittest.mock.patch.object(dash, "hyprdebian_version", return_value="1.3")
         version.start()
         self.addCleanup(version.stop)
@@ -363,7 +437,7 @@ class TestAssess(unittest.TestCase):
             for host in ["beast", "box"]:
                 report = healthy(host)
                 report["hardening"]["sysctl"] = "off"
-                post(db, report, token=host * 8)
+                post(db, report)
             with unittest.mock.patch.object(dash, "hyprdebian_version", return_value=None):
                 issues = {host["name"]: host["issues"] for host in dash.load_hosts(db, NOW, 45, 14, {"beast": ["sysctl"]})}
             db.close()
@@ -392,8 +466,8 @@ class TestAssess(unittest.TestCase):
     def test_hosts_are_compared_to_the_dashboard_not_to_each_other(self):
         db = dash.connect(":memory:")
         post(db, healthy("alpha", version="1.2"))
-        post(db, healthy("beta", version="1.3"), token="b" * 32)
-        post(db, healthy("gamma", version="1.4"), token="c" * 32)
+        post(db, healthy("beta", version="1.3"))
+        post(db, healthy("gamma", version="1.4"))
 
         with unittest.mock.patch.object(dash, "hyprdebian_version", return_value="1.3"):
             issues = {host["name"]: host["issues"] for host in dash.load_hosts(db, NOW, 45, 14)}
@@ -423,7 +497,7 @@ class TestAssess(unittest.TestCase):
         post(db, healthy("alpha"))
         failing = healthy("beta")
         failing["units"]["failed"] = ["x.service"]
-        post(db, failing, token="b" * 32)
+        post(db, failing)
 
         with unittest.mock.patch.object(dash, "hyprdebian_version", return_value="1.3"):
             self.assertEqual([host["name"] for host in dash.load_hosts(db, NOW, 45, 14)], ["beta", "alpha"])
@@ -454,7 +528,7 @@ class TestJobs(unittest.TestCase):
     def test_a_changed_job_is_refused(self):
         changed = signed(1)
         changed["job"]["host"] = "other"
-        post(self.db, healthy("other"), token="b" * 32)
+        post(self.db, healthy("other"))
         self.assertEqual(self.refusal(changed), 403)
 
     def test_malformed_jobs_are_refused(self):
@@ -467,7 +541,7 @@ class TestJobs(unittest.TestCase):
                     dash.accept_jobs(self.db, body, [MANAGER_KEY], NOW)
                 self.assertEqual(refused.exception.status, 400)
 
-    def test_a_job_for_a_host_without_a_token_is_refused(self):
+    def test_a_job_for_an_unknown_host_is_refused(self):
         self.assertEqual(self.refusal(signed(1, host="nope")), 422)
 
     def test_a_taken_sequence_number_is_refused(self):
@@ -541,7 +615,7 @@ class TestJobs(unittest.TestCase):
         self.assertEqual([value["job"]["sequence"] for value in post(self.db, agent_report())["jobs"]], [1, 3])
 
     def test_each_host_gets_its_own_jobs(self):
-        post(self.db, healthy("other"), token="b" * 32)
+        post(self.db, healthy("other"))
         send_jobs(self.db, signed(1, host="other"))
         self.assertEqual(post(self.db, agent_report()), {"jobs": [], "open": []})
 
@@ -766,133 +840,271 @@ class TestConfig(unittest.TestCase):
                 self.assertEqual(dash.parse_config({"hd-dashboard": timings}, DEFAULTS), dict(DEFAULTS, **timings))
 
 
+# The test estate of the server tests: a root, an intermediate and the CRL file, the server
+# certificate of dash, and a machine certificate per system, made once.
+PKI_DIR = tempfile.TemporaryDirectory()
+PKI = pki_fixture.Pki(os.path.join(PKI_DIR.name, "ca"))
+SERVER_DIR = os.path.join(PKI_DIR.name, "server")
+PKI.issue(f"dash.{DOMAIN}", "server").write(SERVER_DIR)
+MACHINES = {}
+
+
+def machine(host):
+    """The paths of the key and the machine certificate of a system of the test estate, and its
+    serial."""
+    if host not in MACHINES:
+        issued = PKI.issue(f"{host}.{DOMAIN}")
+        MACHINES[host] = (*issued.write(os.path.join(PKI_DIR.name, "machines", host)), issued.serial)
+    return MACHINES[host]
+
+
+def tls_files():
+    return dash.TlsFiles(os.path.join(SERVER_DIR, "key.pem"), os.path.join(SERVER_DIR, "certificate.pem"),
+                         PKI.root_file(), PKI.crl_file())
+
+
+def client_context(host=None, files=None):
+    """The TLS context of a client of the dashboard: the estate root, and the machine certificate of
+    host, or the key and certificate of files, when given."""
+    if files is None and host is not None:
+        files = machine(host)[:2]
+    if files is None:
+        return dash.estate.tls_context(PKI.root_file())
+    key, certificate = files[:2]
+    return dash.estate.tls_context(PKI.root_file(), certificate, key)
+
+
+def start_server(test, read_seconds=10, connection_seconds=30, max_connections=64, files=None):
+    """Starts a dashboard on a free port of localhost with a new database. Returns the server."""
+    tmp = tempfile.TemporaryDirectory()
+    test.addCleanup(tmp.cleanup)
+    database = f"{tmp.name}/dashboard.db"
+    dash.connect(database).close()
+    dash.Handler.config = dict(DEFAULTS)
+    dash.Handler.database_path = database
+    server = dash.Server(("127.0.0.1", 0), dash.Handler, read_seconds, connection_seconds, max_connections,
+                         files or tls_files(), DOMAIN)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    test.addCleanup(server.server_close)
+    test.addCleanup(server.shutdown)
+    return server
+
+
+def https(port, context):
+    """A connection to the dashboard at 127.0.0.1, checked by its name dash.<domain>."""
+    connection = http.client.HTTPSConnection(f"dash.{DOMAIN}", port, timeout=10, context=context)
+    connection._create_connection = lambda address, *args: socket.create_connection(("127.0.0.1", port), *args)
+    return connection
+
+
 class TestServer(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        database = f"{self.tmp.name}/dashboard.db"
-        dash.connect(database).close()
-        dash.Handler.config = dict(DEFAULTS)
-        dash.Handler.database_path = database
-        self.server = dash.Server(("127.0.0.1", 0), dash.Handler, 10, 30, 64)
-        self.url = f"http://127.0.0.1:{self.server.server_port}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        # The databases other tests left open warn when they are collected, which would show in the
+        # journal.
+        gc.collect()
+        self.journal = io.StringIO()
+        self.enterContext(unittest.mock.patch("sys.stderr", self.journal))
+        self.server = start_server(self)
 
-    def tearDown(self):
-        self.server.shutdown()
-        self.server.server_close()
-        self.tmp.cleanup()
-
-    def request(self, path, data=None, headers=None):
-        request = urllib.request.Request(self.url + path, data=data, headers=headers or {})
+    def request(self, path, data=None, host="box", files=None):
+        """A request with the machine certificate of host, or the key and certificate of files, or
+        none with host None. Returns the status and the body, or raises the error of the
+        connection."""
+        connection = https(self.server.server_port, client_context(host, files))
         try:
-            with urllib.request.urlopen(request, timeout=10) as response:
-                return response.status, response.read().decode()
-        except urllib.error.HTTPError as error:
-            with error:
-                return error.code, error.read().decode()
+            connection.request("POST" if data is not None else "GET", path, data)
+            response = connection.getresponse()
+            return response.status, response.read().decode()
+        finally:
+            connection.close()
 
-    def test_report_shows_up_on_the_pages(self):
-        status, _ = self.request("/report", json.dumps(healthy()).encode(), {"Authorization": "Bearer " + TOKEN})
+    def hosts(self):
+        db = dash.connect(dash.Handler.database_path)
+        try:
+            return {row["name"]: row["serial"] for row in db.execute("SELECT name, serial FROM hosts")}
+        finally:
+            db.close()
+
+    def test_a_report_registers_its_host_and_shows_up_on_the_pages(self):
+        status, _ = self.request("/report", json.dumps(healthy()).encode())
         self.assertEqual(status, 200)
+        self.assertEqual(self.hosts(), {"box": machine("box")[2]})
 
-        status, body = self.request("/")
+        # The pages need no client certificate.
+        status, body = self.request("/", host=None)
         self.assertEqual(status, 200)
         self.assertIn('href="/host/box"', body)
 
-        status, body = self.request("/api/hosts")
+        status, body = self.request("/api/hosts", host=None)
         self.assertEqual(json.loads(body)[0]["name"], "box")
-        self.assertNotIn(TOKEN, body)
-        self.assertNotIn(dash.hash_token(TOKEN), body)
+        self.assertEqual(json.loads(body)[0]["serial"], machine("box")[2])
 
-        self.assertEqual(self.request("/host/box")[0], 200)
-        self.assertEqual(self.request("/host/other")[0], 404)
+        self.assertEqual(self.request("/host/box", host=None)[0], 200)
+        self.assertEqual(self.request("/host/other", host=None)[0], 404)
 
-    def test_wrong_token_and_large_reports_are_refused(self):
-        self.request("/report", json.dumps(healthy()).encode(), {"Authorization": "Bearer " + TOKEN})
-
-        status, body = self.request("/report", json.dumps(healthy()).encode(), {"Authorization": "Bearer " + "b" * 32})
+    def test_a_report_without_a_machine_certificate_is_refused(self):
+        status, body = self.request("/report", json.dumps(healthy()).encode(), host=None)
         self.assertEqual(status, 403)
-        self.assertIn("hd-dashboard forget", body)
+        self.assertIn("needs the machine certificate", body)
+        self.assertEqual(self.hosts(), {})
 
-        status, _ = self.request("/report", b"x" * (dash.MAX_REPORT_SIZE + 1), {"Authorization": "Bearer " + TOKEN})
+    def test_a_report_for_another_host_is_refused(self):
+        status, body = self.request("/report", json.dumps(healthy("web")).encode(), host="box")
+        self.assertEqual((status, body), (403, "the report is for web, the machine certificate for box\n"))
+        self.assertEqual(self.hosts(), {})
+
+    def test_large_reports_and_other_paths_are_refused(self):
+        status, _ = self.request("/report", b"x" * (dash.MAX_REPORT_SIZE + 1))
         self.assertEqual(status, 413)
-
         self.assertEqual(self.request("/elsewhere", b"{}")[0], 404)
+
+    def refused_handshake(self, files, hosts=None):
+        """A report with the key and certificate of files that the dashboard refuses in the
+        handshake, which leaves the hosts as they are, none unless given. Returns the line of the
+        journal."""
+        with self.assertRaises((ssl.SSLError, ConnectionError)):
+            self.request("/report", json.dumps(healthy()).encode(), files=files)
+        time.sleep(0.2)
+        self.assertEqual(self.hosts(), hosts or {})
+        lines = self.journal.getvalue().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("TLS handshake failed", lines[0])
+        return lines[0]
+
+    def test_a_certificate_of_another_root_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            other = pki_fixture.Pki(tmp)
+            files = other.issue(f"box.{DOMAIN}").write(os.path.join(tmp, "box"))
+            self.refused_handshake(files)
+
+    def test_a_certificate_for_a_name_outside_the_domain_is_refused(self):
+        # The name constraint of the root refuses it in the handshake already.
+        with tempfile.TemporaryDirectory() as tmp:
+            files = PKI.issue("box.example.net").write(tmp)
+            self.refused_handshake(files)
+
+    def test_a_certificate_without_client_auth_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            files = PKI.issue(f"box.{DOMAIN}", "server").write(tmp)
+            self.refused_handshake(files)
+
+    def test_an_expired_certificate_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            now = int(time.time())
+            files = PKI.issue(f"box.{DOMAIN}", not_before=now - 7200, not_after=now - 3600).write(tmp)
+            self.assertIn("expired", self.refused_handshake(files))
+
+    def test_a_revoked_certificate_is_refused_after_the_new_crl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            issued = PKI.issue(f"box.{DOMAIN}")
+            files = issued.write(tmp)
+            self.assertEqual(self.request("/report", json.dumps(healthy()).encode(), files=files)[0], 200)
+
+            PKI.revoke(issued.serial)
+            # The context the dashboard has still knows the CRL of before.
+            self.assertEqual(self.request("/report", json.dumps(healthy()).encode(), files=files)[0], 200)
+
+            self.assertTrue(self.server.reload())
+            self.assertIn("revoked", self.refused_handshake(files, {"box": issued.serial}))
+            # Other systems still report, and the pages stay open.
+            self.assertEqual(self.request("/report", json.dumps(healthy("web")).encode(), host="web")[0], 200)
+            self.assertEqual(self.request("/", host=None)[0], 200)
+
+    def test_a_failed_reload_keeps_the_context(self):
+        files = tls_files()
+        broken = dash.TlsFiles(files.key, files.certificate, os.path.join(SERVER_DIR, "missing.pem"), files.crl)
+        self.server.files = broken
+        self.assertFalse(self.server.reload())
+        self.assertIn("kept the TLS context", self.journal.getvalue())
+        self.assertEqual(self.request("/report", json.dumps(healthy()).encode())[0], 200)
+
+    def test_without_the_crl_file_no_crl_is_checked(self):
+        files = tls_files()
+        context = dash.make_context(dash.TlsFiles(files.key, files.certificate, files.root,
+                                                  os.path.join(SERVER_DIR, "missing.pem")))
+        self.assertFalse(context.verify_flags & ssl.VERIFY_CRL_CHECK_CHAIN)
+        self.assertTrue(dash.make_context(files).verify_flags & ssl.VERIFY_CRL_CHECK_CHAIN)
+        self.assertEqual(dash.make_context(files).minimum_version, ssl.TLSVersion.TLSv1_3)
 
     def test_jobs_go_from_the_manager_to_the_agent(self):
         dash.Handler.config["manager_keys"] = [MANAGER_KEY]
-        authorization = {"Authorization": "Bearer " + TOKEN}
-        status, body = self.request("/report", json.dumps(agent_report()).encode(), authorization)
+        status, body = self.request("/report", json.dumps(agent_report()).encode())
         self.assertEqual((status, json.loads(body)), (200, {"jobs": [], "open": []}))
 
+        # A manager sends its jobs without a client certificate (EST-7).
         first = signed(1)
-        self.assertEqual(self.request("/jobs", json.dumps([first]).encode()), (200, "stored jobs 1\n"))
-        self.assertEqual(self.request("/jobs", json.dumps([first]).encode())[0], 409)
-        self.assertEqual(self.request("/jobs", json.dumps([signed(2, key=OTHER)]).encode())[0], 403)
-        self.assertEqual(self.request("/jobs", b"[")[0], 400)
-        self.assertEqual(self.request("/jobs", json.dumps([signed(2, host="nope")]).encode())[0], 422)
-        self.assertEqual(self.request("/jobs", json.dumps([signed(job.sequence_at(int(time.time()) + 600))]).encode())[0], 400)
-        self.assertEqual(self.request("/sequence")[0], 404)
+        self.assertEqual(self.request("/jobs", json.dumps([first]).encode(), host=None), (200, "stored jobs 1\n"))
+        self.assertEqual(self.request("/jobs", json.dumps([first]).encode(), host=None)[0], 409)
+        self.assertEqual(self.request("/jobs", json.dumps([signed(2, key=OTHER)]).encode(), host=None)[0], 403)
+        self.assertEqual(self.request("/jobs", b"[", host=None)[0], 400)
+        self.assertEqual(self.request("/jobs", json.dumps([signed(2, host="nope")]).encode(), host=None)[0], 422)
+        self.assertEqual(self.request("/jobs", json.dumps([signed(job.sequence_at(int(time.time()) + 600))]).encode(),
+                                      host=None)[0], 400)
+        self.assertEqual(self.request("/sequence", host=None)[0], 404)
 
-        status, body = self.request("/report", json.dumps(agent_report()).encode(), authorization)
+        status, body = self.request("/report", json.dumps(agent_report()).encode())
         self.assertEqual(json.loads(body), {"jobs": [first], "open": [1]})
 
-        jobs = json.loads(self.request("/api/jobs")[1])
+        jobs = json.loads(self.request("/api/jobs", host=None)[1])
         self.assertEqual([(value["sequence"], value["host"], value["state"]) for value in jobs], [(1, "box", "waiting")])
-        self.assertEqual(json.loads(self.request("/api/hosts")[1])[0]["format"], 2)
+        self.assertEqual(json.loads(self.request("/api/hosts", host=None)[1])[0]["format"], 2)
 
     def test_a_malformed_report_leaves_the_pages_working(self):
-        good = healthy("good")
-        self.request("/report", json.dumps(good).encode(), {"Authorization": "Bearer " + "b" * 32})
+        self.request("/report", json.dumps(healthy("good")).encode(), host="good")
         report = healthy()
         report.update(pools=[1], hyprdebian="x", os={"boot_time": 1e20})
-        self.assertEqual(self.request("/report", json.dumps(report).encode(), {"Authorization": "Bearer " + TOKEN})[0], 200)
+        self.assertEqual(self.request("/report", json.dumps(report).encode())[0], 200)
 
-        status, body = self.request("/")
+        status, body = self.request("/", host=None)
         self.assertEqual(status, 200)
         self.assertIn('href="/host/good"', body)
-        self.assertEqual(self.request("/host/box")[0], 200)
+        self.assertEqual(self.request("/host/box", host=None)[0], 200)
 
-        status, body = self.request("/api/hosts")
+        status, body = self.request("/api/hosts", host=None)
         self.assertEqual(status, 200)
         self.assertEqual(sorted(host["name"] for host in json.loads(body)), ["box", "good"])
 
         nan = b'{"format": 1, "host": "box", "load": [NaN]}'
-        self.assertEqual(self.request("/report", nan, {"Authorization": "Bearer " + TOKEN})[0], 400)
+        self.assertEqual(self.request("/report", nan)[0], 400)
+
+    def test_plain_http_gets_no_answer(self):
+        connection = socket.create_connection(("127.0.0.1", self.server.server_port), timeout=10)
+        with connection:
+            connection.sendall(b"GET / HTTP/1.0\r\n\r\n")
+            data = b""
+            with contextlib.suppress(ConnectionResetError):
+                while chunk := connection.recv(65536):
+                    data += chunk
+        self.assertNotIn(b"HTTP/", data)
 
 
 class TestConnections(unittest.TestCase):
-    """The read timeout, the deadline and the cap on connections, with small values. The journal
-    is the standard error of the server, which is captured."""
+    """The read timeout, the deadline and the cap on connections, with small values, over TLS. The
+    journal is the standard error of the server, which is captured."""
 
     def start(self, read_seconds, connection_seconds, max_connections=64):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        database = f"{self.tmp.name}/dashboard.db"
-        dash.connect(database).close()
-        dash.Handler.config = dict(DEFAULTS)
-        dash.Handler.database_path = database
-
+        gc.collect()
         self.journal = io.StringIO()
         stderr = unittest.mock.patch("sys.stderr", self.journal)
         stderr.start()
         self.addCleanup(stderr.stop)
+        self.server = start_server(self, read_seconds, connection_seconds, max_connections)
 
-        self.server = dash.Server(("127.0.0.1", 0), dash.Handler, read_seconds, connection_seconds, max_connections)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(self.server.shutdown)
+    def connect_plain(self):
+        connection = socket.create_connection(("127.0.0.1", self.server.server_port), timeout=10)
+        self.addCleanup(connection.close)
+        return connection
 
     def connect(self):
-        connection = socket.create_connection(("127.0.0.1", self.server.server_port), timeout=10)
+        """A connection with the machine certificate of box, after the handshake."""
+        connection = client_context("box").wrap_socket(self.connect_plain(), server_hostname=f"dash.{DOMAIN}")
         self.addCleanup(connection.close)
         return connection
 
     def request(self, body=None):
         """A report of a host as an HTTP request, whole."""
         body = json.dumps(healthy()).encode() if body is None else body
-        return (f"POST /report HTTP/1.0\r\nAuthorization: Bearer {TOKEN}\r\n"
-                f"Content-Length: {len(body)}\r\n\r\n").encode() + body
+        return f"POST /report HTTP/1.0\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body
 
     def reply(self, connection):
         """Everything the server sends until it closes the connection: b"" when it closes it
@@ -901,7 +1113,7 @@ class TestConnections(unittest.TestCase):
         try:
             while chunk := connection.recv(65536):
                 data += chunk
-        except ConnectionResetError:
+        except (ConnectionResetError, ssl.SSLError):
             pass
 
         return data
@@ -934,6 +1146,56 @@ class TestConnections(unittest.TestCase):
         self.assertIn("after 1 s without data", lines[0])
         self.report_arrives()
 
+    def test_a_handshake_that_never_comes_is_cut_off_at_the_deadline(self):
+        # Without a read timeout, only the deadline ends the handshake (EST-8).
+        self.start(0, 2)
+        data, seconds = self.closed_after(self.connect_plain())
+
+        self.assertEqual(data, b"")
+        self.assertTrue(1.8 < seconds < 4, seconds)
+        lines = self.journal_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("deadline of 2 s", lines[0])
+        self.assertNotIn("Traceback", self.journal.getvalue())
+        self.report_arrives()
+
+    def test_a_handshake_sent_one_byte_at_a_time_is_cut_off_at_the_deadline(self):
+        # ssl gives the whole handshake one read timeout; without one, the deadline ends it.
+        self.start(0, 2)
+        hello = ssl.MemoryBIO()
+        client = client_context("box").wrap_bio(ssl.MemoryBIO(), hello, server_hostname=f"dash.{DOMAIN}")
+        with contextlib.suppress(ssl.SSLWantReadError):
+            client.do_handshake()
+        data = hello.read()
+
+        connection = self.connect_plain()
+        start = time.monotonic()
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            for byte in data:
+                connection.sendall(bytes([byte]))
+                time.sleep(0.2)
+                if time.monotonic() - start > 10:
+                    break
+
+        self.assertTrue(time.monotonic() - start < 4)
+        self.assertEqual(self.reply(connection), b"")
+        lines = self.journal_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("deadline of 2 s", lines[0])
+        self.report_arrives()
+
+    def test_a_handshake_that_stops_hits_the_read_timeout(self):
+        self.start(1, 30)
+        connection = self.connect_plain()
+        connection.sendall(b"\x16\x03\x01")
+        data, seconds = self.closed_after(connection)
+
+        self.assertEqual(data, b"")
+        self.assertTrue(0.8 < seconds < 3, seconds)
+        lines = self.journal_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("TLS handshake failed", lines[0])
+
     def test_a_body_sent_one_byte_at_a_time_is_cut_off_at_the_deadline(self):
         self.start(1, 2)
         connection = self.connect()
@@ -945,7 +1207,7 @@ class TestConnections(unittest.TestCase):
                 time.sleep(0.2)
                 if time.monotonic() - start > 10:
                     break
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
             pass
 
         seconds = time.monotonic() - start
@@ -971,7 +1233,7 @@ class TestConnections(unittest.TestCase):
             while time.monotonic() - start < 10:
                 connection.sendall(b"X")
                 time.sleep(0.2)
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
             pass
 
         self.assertTrue(time.monotonic() - start < 4)
@@ -1007,7 +1269,7 @@ class TestConnections(unittest.TestCase):
         self.start(5, 10, max_connections=2)
         held = [self.connect(), self.connect()]
 
-        data, seconds = self.closed_after(self.connect())
+        data, seconds = self.closed_after(self.connect_plain())
         self.assertEqual(data, b"")
         self.assertTrue(seconds < 1, seconds)
 

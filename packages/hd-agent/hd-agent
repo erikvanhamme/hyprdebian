@@ -3,9 +3,13 @@
 jobs the dashboard hands out in its reply.
 
 The package hd-agent installs this as /usr/sbin/hd-agent, and hd-agent.timer runs it as root
-every 15 minutes. The system only makes outgoing connections: it POSTs a JSON report to the URL in
-the key hd-agent of /etc/hyprdebian/config.json, with the token of this system from
-/etc/hyprdebian/hd-agent/token.
+every 15 minutes. The system only makes outgoing connections: it POSTs a JSON report to
+https://dash.<domain>/, the dashboard of the estate domain in the key hd-network of
+/etc/hyprdebian/config.json (DOM-5), over TLS 1.3 with the machine certificate of this system as
+client certificate, and trusts only the estate root of /etc/hyprdebian/ca for the dashboard (EST-1).
+With no machine certificate, before enrolment, with one that expired or is not valid yet, or with a
+dashboard whose certificate the estate root does not verify, it sends nothing, says why and ends
+with exit status 0 (EST-2): the jobs it has keep running.
 
 The reply has the jobs for this system. The agent reads at most MAX_REPLY_SIZE bytes of it and
 looks at no more than the first MAX_REPLY_JOBS jobs; every read and write times out after
@@ -34,25 +38,27 @@ import json
 import os
 import re
 import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
-import urllib.parse
 
 # The format of the jobs and their signatures, from hd-base, or from the repository when the
 # agent runs from there.
 sys.dont_write_bytecode = True
 try:
-    from hyprdebian import job, work
+    from hyprdebian import estate, job, work
 except ImportError:
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hd-base", "lib"))
-    from hyprdebian import job, work
+    from hyprdebian import estate, job, work
 
 CONFIG_FILE = "/etc/hyprdebian/config.json"
 CONFIG_KEY = "hd-agent"
 DEFAULTS_FILE = "/usr/share/hd-agent/defaults.json"
-TOKEN_FILE = "/etc/hyprdebian/hd-agent/token"
+# The dashboard of the estate: https://dash.<domain>/ (DOM-4).
+DASHBOARD_HOST = "dash"
+DASHBOARD_PORT = 443
 VERSION_FILE = "/etc/hyprdebian/version.json"
 SOURCES_FILE = "/etc/apt/sources.list.d/hyprdebian.sources"
 APT_HISTORY = "/var/log/apt/history.log"
@@ -569,13 +575,55 @@ def read_settings(config, defaults):
     return settings
 
 
-def dashboard_url(settings):
-    """The URL of the dashboard in the settings, or None when it is missing or wrong."""
-    url = settings.get("url")
-    if not isinstance(url, str) or not re.match(r"^https?://\S+$", url):
-        return None
+class Dashboard:
+    """The dashboard at https://dash.<domain>/, over a TLS context. address and port are for the
+    tests: the address connected to instead of the name, which TLS still checks."""
 
-    return url
+    def __init__(self, domain, context, address=None, port=DASHBOARD_PORT):
+        self.host = f"{DASHBOARD_HOST}.{domain}"
+        self.context = context
+        self.address = address
+        self.port = port
+
+    def url(self):
+        return f"https://{self.host}/"
+
+
+class NotSending(Exception):
+    """The agent sends no report, and that is no failure of the unit (EST-2): the message says
+    why."""
+
+
+def machine_context(anchors, now):
+    """The TLS context of the agent: TLS 1.3, the dashboard checked against the estate root alone,
+    by its full name, and the machine certificate as client certificate. Raises NotSending when
+    the system has no estate root or no machine certificate, as before its enrolment, or one that
+    expired or is not valid yet."""
+    if not anchors.installed():
+        raise NotSending(f"There is no estate root in {anchors.directory}: this system is not enrolled, "
+                         "so it sends no report.")
+
+    path = anchors.machine_certificate()
+    try:
+        with open(path) as f:
+            info = estate.x509_info(f.read())
+    except FileNotFoundError:
+        raise NotSending(f"There is no machine certificate {path}: this system is not enrolled, so it sends "
+                         "no report.") from None
+    except (OSError, ValueError, estate.EstateError) as error:
+        raise NotSending(f"The machine certificate {path} cannot be read: {error}; sending no report.") from None
+
+    if info["not_after"] <= now:
+        raise NotSending(f"The machine certificate {info['serial']} expired on {show_time(info['not_after'])}: "
+                         "this system sends no report until it is enrolled again from a manager.")
+    if now < info["not_before"]:
+        raise NotSending(f"The machine certificate {info['serial']} is not valid before "
+                         f"{show_time(info['not_before'])}; sending no report.")
+
+    try:
+        return estate.tls_context(anchors.root(), path, anchors.machine_key())
+    except (OSError, ssl.SSLError) as error:
+        raise NotSending(f"The machine certificate {path} cannot be used: {error}; sending no report.") from None
 
 
 class SettingsError(Exception):
@@ -625,24 +673,26 @@ def read_reply(response, url):
     return bytes(body)
 
 
-def send(report, url, token, read_seconds=30, connection_seconds=60):
-    """POSTs the report to the dashboard. Returns the body of the reply. Every read and write
-    times out after read_seconds, and the socket is shut down connection_seconds after the
-    connect started, whatever the exchange is doing; 0 disables each. Raises ExchangeError on a
-    refusal, a reply that is too large or the deadline, and OSError or
-    http.client.HTTPException when the dashboard cannot be reached."""
-    parts = urllib.parse.urlsplit(url)
-    path = parts.path.rstrip("/") + "/report"
+def send(report, dashboard, read_seconds=30, connection_seconds=60):
+    """POSTs the report to the dashboard, a Dashboard. Returns the body of the reply. Every read
+    and write times out after read_seconds, and the socket is shut down connection_seconds after
+    the connect started, whatever the exchange is doing; 0 disables each. Raises ExchangeError on
+    a refusal, a reply that is too large or the deadline, ssl.SSLCertVerificationError when the
+    estate root does not verify the certificate of the dashboard, and OSError, ssl.SSLError or
+    http.client.HTTPException when the dashboard cannot be reached or refuses the connection."""
+    url = dashboard.url()
     body = json.dumps(report).encode()
-    headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token}
-    # The connect has no socket yet that the deadline could shut down, so it gets the shorter
-    # of the two.
+    headers = {"Content-Type": "application/json"}
+    # The connect and the TLS handshake have no socket yet that the deadline could shut down, so
+    # they get the shorter of the two.
     connect_seconds = min([value for value in (read_seconds, connection_seconds) if value], default=None)
 
-    if parts.scheme == "https":
-        connection = http.client.HTTPSConnection(parts.netloc, timeout=connect_seconds)
-    else:
-        connection = http.client.HTTPConnection(parts.netloc, timeout=connect_seconds)
+    connection = http.client.HTTPSConnection(dashboard.host, dashboard.port, timeout=connect_seconds,
+                                             context=dashboard.context)
+    if dashboard.address is not None:
+        def create_connection(address, *args):
+            return socket.create_connection((dashboard.address, address[1]), *args)
+        connection._create_connection = create_connection
 
     expired = threading.Event()
 
@@ -666,7 +716,7 @@ def send(report, url, token, read_seconds=30, connection_seconds=60):
             if expired.is_set():
                 raise ExchangeError("deadline")
             connection.sock.settimeout(read_seconds or None)
-            connection.request("POST", path, body, headers)
+            connection.request("POST", "/report", body, headers)
             response = connection.getresponse()
             if not 200 <= response.status < 300:
                 raise ExchangeError(f"The dashboard at {url} refused the report: {response.status} {response.reason}")
@@ -1171,18 +1221,17 @@ def run_job(store, units, sequence, read_manager_keys):
     return 0 if state == "ok" else 1
 
 
-def report_and_take_jobs(store, units, settings, token):
-    """Brings the stored jobs up to date, sends the report and takes the jobs of the reply.
-    Returns the exit status."""
+def report_and_take_jobs(store, units, settings, anchors=None, config_file=CONFIG_FILE, address=None,
+                         port=DASHBOARD_PORT):
+    """Brings the stored jobs up to date, sends the report to the dashboard of the estate domain
+    in config_file with the machine certificate of anchors, and takes the jobs of the reply.
+    address and port are for the tests, see Dashboard. Returns the exit status: 0 also when it
+    sends nothing for want of a valid machine certificate or a dashboard the estate root
+    verifies (EST-2)."""
+    anchors = anchors or estate.Anchors()
     with store.lock():
         # Before anything can fail, so the jobs run without the dashboard too.
         schedule(store, units, int(time.time()))
-
-        url = dashboard_url(settings)
-        if url is None:
-            print(f"Error: The key {CONFIG_KEY} in {CONFIG_FILE} needs a url, http:// or https://.",
-                  file=sys.stderr)
-            return 1
 
         try:
             read_seconds, connection_seconds = exchange_times(settings)
@@ -1190,21 +1239,43 @@ def report_and_take_jobs(store, units, settings, token):
             print(f"Error: The key {CONFIG_KEY} in {CONFIG_FILE} {error}.", file=sys.stderr)
             return 1
 
+        try:
+            context = machine_context(anchors, int(time.time()))
+        except NotSending as reason:
+            print(reason, file=sys.stderr)
+            return 0
+
+        try:
+            domain = estate.domain(config_file)
+        except estate.EstateError as error:
+            print(f"Error: {error}.", file=sys.stderr)
+            return 1
+
+        dashboard = Dashboard(domain, context, address, port)
         report = collect(reported_jobs(store.jobs()))
 
         try:
-            body = send(report, url, token, read_seconds, connection_seconds)
+            body = send(report, dashboard, read_seconds, connection_seconds)
         except ExchangeError as error:
             print(f"Error: {error}", file=sys.stderr)
             return 1
+        except ssl.SSLCertVerificationError as error:
+            # Away from home, whoever answers for the name gets nothing.
+            print(f"The dashboard at {dashboard.url()} has a certificate that the estate root does not verify: "
+                  f"{error.verify_message or error}. Sending no report.", file=sys.stderr)
+            return 0
+        except ssl.SSLError as error:
+            print(f"Error: The dashboard at {dashboard.url()} refused the TLS connection, maybe the machine "
+                  f"certificate: {error}", file=sys.stderr)
+            return 1
         except (OSError, http.client.HTTPException) as error:
-            print(f"Error: Unable to reach the dashboard at {url}: {error}", file=sys.stderr)
+            print(f"Error: Unable to reach the dashboard at {dashboard.url()}: {error}", file=sys.stderr)
             return 1
 
         try:
             reply = json.loads(body)
         except (ValueError, UnicodeDecodeError):
-            print(f"Error: The reply of the dashboard at {url} is not JSON.", file=sys.stderr)
+            print(f"Error: The reply of the dashboard at {dashboard.url()} is not JSON.", file=sys.stderr)
             return 1
 
         if not take_reply(store, units, reply, settings.get("manager_keys"), report["host"], int(time.time())):
@@ -1235,12 +1306,11 @@ def main():
         print(json.dumps(collect(reported_jobs(store.jobs())), indent=2))
         return 0
 
-    token = (read_file(TOKEN_FILE) or "").strip()
-    if not token:
-        print(f"Error: Cannot read the token in {TOKEN_FILE}. Run this as root.", file=sys.stderr)
+    if os.geteuid() != 0:
+        print("Error: Run this as root: the machine key and the jobs are only readable by root.", file=sys.stderr)
         return 1
 
-    return report_and_take_jobs(store, Units(), settings, token)
+    return report_and_take_jobs(store, Units(), settings)
 
 
 if __name__ == "__main__":

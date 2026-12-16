@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # postinst of hd-dashboard: stores the default settings in the key hd-dashboard of
-# /etc/hyprdebian/config.json when there are none, and enables and (re)starts
-# hd-dashboard.service. The firewall is left to the admin.
+# /etc/hyprdebian/config.json when there are none, moves settings of a dashboard before TLS from
+# port 80 to 443, and enables and (re)starts hd-dashboard.service, which starts once enrolment has
+# installed the server certificate of dash. The firewall is left to the admin.
 set -euo pipefail
 
 CONFIG_FILE="/etc/hyprdebian/config.json"
@@ -24,8 +25,26 @@ sys.exit(0 if isinstance(config, dict) and config_key in config else 1)
 PYTHON
 }
 
+# The settings of a dashboard before TLS hold port 80, the default of then; the dashboard serves
+# HTTPS on 443 alone, and nothing in the estate listens on 80 (TLS-1).
+settings_on_port_80() {
+    python3 - "${CONFIG_FILE}" "${CONFIG_KEY}" <<'PYTHON'
+import json, sys
+config_file, config_key = sys.argv[1:]
+settings = json.load(open(config_file))[config_key]
+if not isinstance(settings, dict) or settings.get("port") != 80:
+    sys.exit(1)
+settings["port"] = 443
+print(json.dumps(settings))
+PYTHON
+}
+
 if has_settings; then
     echo "Keeping the dashboard settings in ${CONFIG_FILE}."
+    if settings=$(settings_on_port_80); then
+        echo "Moving the dashboard from port 80 to port 443, as it serves HTTPS alone."
+        hd-config-update "${CONFIG_KEY}" <<< "${settings}"
+    fi
 else
     echo "Storing the default dashboard settings in ${CONFIG_FILE}."
     hd-config-update "${CONFIG_KEY}" < "${DEFAULTS_FILE}"

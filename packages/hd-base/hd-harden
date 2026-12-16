@@ -42,9 +42,10 @@ nodev those of them that are mounted without, as ZFS only does that for the data
 on. --ufw adds a rule of ufw
 that lets ssh in from each IPv4 network of the interfaces that systemd-networkd configures, or
 from the networks given with --network, and then deletes the rules that let ssh in from
-anywhere; the same for the port of hd-dashboard, when that is installed, for that of the
+anywhere; the same for the port of hd-dashboard, 443, when that is installed, for that of the
 issuer of hd-ca, 443, when that is, and for 443 of the repository of hd-repo, when that is; port
-80 is never opened, and on a repository host the rules that let it in from anywhere are deleted. --recpwd asks for a
+80 is never opened, and on a repository or dashboard host the rules that let it in, from anywhere
+or from a network, are deleted. --recpwd asks for a
 password of at least 16 characters twice, writes its yescrypt hash, with cost 11 in place of
 the 5 of libxcrypt, to /etc/hyprdebian/hd-base/recovery-password with mode
 0600 and rebuilds the initrds of all kernels, into which the initramfs-tools hook of hd-base copies
@@ -114,12 +115,17 @@ ISSUER_DEFAULTS = "/usr/share/hd-ca/defaults.json"
 # hd-repo, whose nginx serves the repository on 443 alone (TLS-1, TLS-2); it has no settings.
 REPOSITORY_COMMAND = "/usr/bin/hd-repo-update"
 REPOSITORY_PORT = 443
-# The port that --ufw closes on a repository host, which served on it before 2.0: a rule that lets it
-# in from anywhere goes, and no rule for the local networks takes its place (TLS-1).
-REPOSITORY_CLOSED = ("http", 80)
+# The port that --ufw never opens, and closes on a repository or dashboard host, which served on it
+# before 2.0: a rule that lets it in from anywhere goes, and no rule for the local networks takes
+# its place (TLS-1, §18.7).
+CLOSED_SERVICE = ("http", 80)
 # An added rule that lets a service in from anywhere, as `ufw show added` prints it, such as
 # "ufw allow SSH": allow or limit, maybe with in, and nothing but the name.
 OPEN_RULE = re.compile(r"ufw ((?:allow|limit)(?: in)? (\S+))")
+# An added rule that lets a port in from a network, as `ufw show added` prints it, such as
+# "ufw allow from 10.29.0.0/24 to any port 80 proto tcp", which --ufw of 1.x added for a dashboard
+# on 80: allow or limit, maybe with in, from one source, to any address, the port, maybe a protocol.
+NETWORK_RULE = re.compile(r"ufw ((?:allow|limit)(?: in)? from \S+ to any port (\d+)(?: proto (?:tcp|udp))?)")
 # The hash of the recovery password, which the initramfs-tools hook of hd-base copies into every
 # initrd, and the command that rebuilds those.
 RECOVERY_PASSWORD = "/etc/hyprdebian/hd-base/recovery-password"
@@ -556,7 +562,7 @@ def services(config, defaults, issuer_defaults=None, repository=False):
     """The services that --ufw lets in from the local networks alone: ssh, the dashboard when
     hd-dashboard is installed, the issuer when hd-ca is, from the configuration and the defaults
     of hd-dashboard and of hd-ca, and the repository on 443 when hd-repo is. A port is let in
-    once."""
+    once, and 80 never."""
     found = [SSH]
     ports = [(name, service_port(config, package_defaults, key))
              for name, key, package_defaults in (("dashboard", DASHBOARD_KEY, defaults),
@@ -564,7 +570,7 @@ def services(config, defaults, issuer_defaults=None, repository=False):
     if repository:
         ports.append(("repository", REPOSITORY_PORT))
     for name, port in ports:
-        if port is not None and port not in [service[1] for service in found]:
+        if port is not None and port != CLOSED_SERVICE[1] and port not in [service[1] for service in found]:
             found.append((name, port, service_names(port)))
     return found
 
@@ -575,18 +581,18 @@ def installed_services():
                     read_json(ISSUER_DEFAULTS), os.path.exists(REPOSITORY_COMMAND))
 
 
-def closed_services(found, repository):
+def closed_services(repository, dashboard=False):
     """The ports whose rules from anywhere --ufw deletes without letting them in from the local
-    networks: 80 on a repository host, unless a service of found uses it."""
-    name, port = REPOSITORY_CLOSED
-    if not repository or port in [service[1] for service in found]:
+    networks: 80 on a repository or dashboard host."""
+    name, port = CLOSED_SERVICE
+    if not repository and not dashboard:
         return []
     return [(name, port, service_names(port))]
 
 
-def installed_closed_services(found):
+def installed_closed_services():
     """The ports of this system that --ufw closes."""
-    return closed_services(found, os.path.exists(REPOSITORY_COMMAND))
+    return closed_services(os.path.exists(REPOSITORY_COMMAND), os.path.exists(DASHBOARD_DEFAULTS))
 
 
 def open_rules(added, names):
@@ -600,6 +606,25 @@ def open_rules(added, names):
             if rule not in rules:
                 rules.append(rule)
     return rules
+
+
+def network_rules(added, port):
+    """The rules of `ufw show added` that let the port in from a network, as the arguments that
+    follow `ufw delete`."""
+    rules = []
+    for line in added.splitlines():
+        match = NETWORK_RULE.fullmatch(line.strip())
+        if match and int(match.group(2)) == port:
+            rule = match.group(1).split()
+            if rule not in rules:
+                rules.append(rule)
+    return rules
+
+
+def closed_rules(added, port, names):
+    """The rules of `ufw show added` that let a port that --ufw closes in: from anywhere, by one
+    of the names, or from a network."""
+    return open_rules(added, names) + network_rules(added, port)
 
 
 def ufw(*args):
@@ -629,12 +654,13 @@ def harden_ufw(networks):
         for rule in open_rules(ufw("show", "added"), names):
             ufw("delete", *rule)
         print(f"ufw: {name} (port {port}) comes in from {', '.join(networks)} alone.")
-    for name, port, names in installed_closed_services(found):
-        rules = open_rules(ufw("show", "added"), names)
+    for name, port, names in installed_closed_services():
+        rules = closed_rules(ufw("show", "added"), port, names)
         for rule in rules:
             ufw("delete", *rule)
         if rules:
-            print(f"ufw: {name} (port {port}) no longer comes in from anywhere: nothing serves on it.")
+            print(f"ufw: {name} (port {port}) no longer comes in, from anywhere or from a network: "
+                  "nothing serves on it.")
 
 
 def yescrypt(password, cost=RECOVERY_COST):
@@ -731,8 +757,8 @@ def open_services(added, found):
 
 def ufw_state():
     """The state of --ufw: on when no rule lets ssh, the dashboard, the issuer or the repository in
-    from anywhere, nor port 80 on a repository host, off with the services that one does. Only root
-    can read it."""
+    from anywhere, nor port 80 in at all on a repository or dashboard host, off with the services
+    that one does. Only root can read it."""
     if os.geteuid() != 0:
         return "unknown", "only root can read the rules"
     result = subprocess.run(["ufw", "show", "added"], capture_output=True, text=True,
@@ -740,9 +766,14 @@ def ufw_state():
     if result.returncode != 0:
         return "unknown", "ufw show added failed"
     found = installed_services()
-    opened = open_services(result.stdout, found + installed_closed_services(found))
+    opened = [f"{name} from anywhere" for name in open_services(result.stdout, found)]
+    for name, port, names in installed_closed_services():
+        if open_rules(result.stdout, names):
+            opened.append(f"{name} from anywhere")
+        elif network_rules(result.stdout, port):
+            opened.append(f"{name} from a network")
     if opened:
-        return "off", f"{', '.join(opened)} from anywhere"
+        return "off", ", ".join(opened)
     return "on", ", ".join(name for name, _, _ in found)
 
 

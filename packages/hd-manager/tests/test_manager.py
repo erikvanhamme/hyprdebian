@@ -15,6 +15,7 @@ import base64
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -26,10 +27,12 @@ import unittest.mock
 PACKAGES_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 # The modules of this repository, also when hd-base is installed.
 sys.path.insert(0, os.path.join(PACKAGES_DIR, 'hd-base', 'lib'))
+sys.path.insert(0, os.path.join(PACKAGES_DIR, 'hd-base', 'tests'))
+import pki_fixture  # noqa: E402
 HD_MANAGER = os.path.join(PACKAGES_DIR, 'hd-manager', 'hd-manager')
 HD_DASHBOARD = os.path.join(PACKAGES_DIR, 'hd-dashboard', 'hd-dashboard')
 
-TOKEN = "a" * 32
+DOMAIN = pki_fixture.DOMAIN
 
 
 def load(name, path):
@@ -64,8 +67,22 @@ SIGN_ALL = job.sign_all
 CLOCK = manager.clock
 OTHER, OTHER_KEY = make_key("other")
 
-DASHBOARD_DEFAULTS = {"listen": "127.0.0.1", "port": 80, "stale_minutes": 45, "offline_days": 14,
+DASHBOARD_DEFAULTS = {"listen": "127.0.0.1", "port": 443, "stale_minutes": 45, "offline_days": 14,
                       "history_days": 30, "hardening_exceptions": {}, "manager_keys": [MANAGER_KEY, OTHER_KEY]}
+
+
+# The test estate: the root, the server certificate of dash, and the files of the TLS context of
+# the test dashboard.
+PKI_DIR = tempfile.TemporaryDirectory()
+PKI = pki_fixture.Pki(os.path.join(PKI_DIR.name, "ca"))
+SERVER_KEY, SERVER_CERTIFICATE = PKI.issue(f"dash.{DOMAIN}", "server").write(os.path.join(PKI_DIR.name, "server"))
+TLS_FILES = dash.TlsFiles(SERVER_KEY, SERVER_CERTIFICATE, PKI.root_file(), PKI.crl_file())
+
+
+def peer(host):
+    """The machine certificate of host, as getpeercert() gives it to the dashboard."""
+    name = f"{host}.{DOMAIN}"
+    return {"subject": ((("commonName", name),),), "subjectAltName": (("DNS", name),), "serialNumber": "1A"}
 
 
 def report(host, format=2):
@@ -95,19 +112,29 @@ class Home(unittest.TestCase):
 class TestSettings(Home):
     def test_defaults(self):
         self.assertEqual(manager.load_config(),
-                         {"url": "http://dash.rsq-online.ddns.net/", "key": f"{self.home.name}/.ssh/hd-manager",
-                          "manager_keys": [], "anchors": "/etc/hyprdebian/ca", "key_handles": []})
+                         {"key": f"{self.home.name}/.ssh/hd-manager", "manager_keys": [], "anchors": "/etc/hyprdebian/ca",
+                          "key_handles": []})
 
     def test_settings_of_the_user(self):
+        # A url of older settings is left alone: the dashboard comes from the estate domain.
         self.write_config({"url": "http://dash.example/", "key": "~/keys/manager", "manager_keys": [MANAGER_KEY],
                            "anchors": "~/anchors", "key_handles": ["~/.ssh/id_ed25519_sk"]})
-        self.assertEqual(manager.load_config(), {"url": "http://dash.example/", "key": f"{self.home.name}/keys/manager",
+        self.assertEqual(manager.load_config(), {"key": f"{self.home.name}/keys/manager",
                                                  "manager_keys": [MANAGER_KEY], "anchors": f"{self.home.name}/anchors",
                                                  "key_handles": [f"{self.home.name}/.ssh/id_ed25519_sk"]})
 
+    def test_the_dashboard_of_the_domain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pki_fixture.Pki(tmp)
+            target = manager.dashboard({"anchors": tmp}, "example.net")
+            self.assertEqual((target.url(), target.port), ("https://dash.example.net/", 443))
+            self.assertEqual(target.context.minimum_version, manager.ssl.TLSVersion.TLSv1_3)
+            with self.assertRaisesRegex(manager.Failure, "has no estate-root.pem"):
+                manager.dashboard({"anchors": os.path.join(tmp, "missing")}, "example.net")
+
     def test_wrong_settings(self):
-        defaults = {"url": "http://dash.example/", "key": "~/.ssh/hd-manager"}
-        for config in [{"hd-manager": []}, {"hd-manager": {"url": "dash.example"}}, {"hd-manager": {"key": ""}},
+        defaults = {"key": "~/.ssh/hd-manager"}
+        for config in [{"hd-manager": []}, {"hd-manager": {"key": ""}},
                        {"hd-manager": {"key": None}}, {"hd-manager": {"manager_keys": "x"}},
                        {"hd-manager": {"manager_keys": ["ssh-rsa AAAA"]}}, {"hd-manager": {"anchors": ""}},
                        {"hd-manager": {"key_handles": "x"}}, {"hd-manager": {"key_handles": [""]}}]:
@@ -164,7 +191,8 @@ class TestScheduling(Home):
         self.database = os.path.join(self.home.name, "dashboard.db")
         db = dash.connect(self.database)
         for value in [report("box"), report("web"), report("old", format=1)]:
-            dash.accept_report(db, json.dumps(value).encode(), "Bearer " + TOKEN, "127.0.0.1", int(time.time()), 30)
+            dash.accept_report(db, json.dumps(value).encode(), peer(value["host"]), DOMAIN, "127.0.0.1",
+                               int(time.time()), 30)
         db.close()
 
         dash.Handler.config = dict(DASHBOARD_DEFAULTS)
@@ -174,11 +202,18 @@ class TestScheduling(Home):
         patcher.start()
         self.addCleanup(patcher.stop)
         # The read timeout, the deadline and the most connections of the defaults of hd-dashboard.
-        server = dash.Server(("127.0.0.1", 0), dash.Handler, 10, 30, 64)
+        server = dash.Server(("127.0.0.1", 0), dash.Handler, 10, 30, 64, TLS_FILES, DOMAIN)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        self.settings = {"url": f"http://127.0.0.1:{server.server_port}/", "key": MANAGER}
+        self.port = server.server_port
+        self.settings = {"key": MANAGER, "anchors": PKI.directory}
+        # The dashboard of the estate domain, at 127.0.0.1, checked by its name against the root.
+        self.target = manager.dashboard(self.settings, DOMAIN)
+        self.target.address, self.target.port = "127.0.0.1", self.port
+        patcher = unittest.mock.patch.object(manager, "dashboard", lambda settings, domain=None: self.target)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         # The clock of the manager, in microseconds, stands still unless a test moves it.
         self.now = job.sequence_at(int(time.time()))
         patcher = unittest.mock.patch.object(manager, "clock", lambda: self.now)
@@ -343,6 +378,21 @@ class TestScheduling(Home):
         with self.assertRaisesRegex(manager.Failure, "403"):
             manager.schedule(self.settings, "upgrade", ["box"])
 
+    def test_a_dashboard_of_another_root_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            other = pki_fixture.Pki(tmp)
+            self.target = manager.Dashboard(DOMAIN, manager.estate.tls_context(other.root_file()), "127.0.0.1", self.port)
+            with self.assertRaisesRegex(manager.Failure, "has a certificate that the estate root does not verify"):
+                manager.schedule(self.settings, "upgrade", ["box"])
+        self.assertEqual(self.stored(), [])
+
+    def test_an_unreachable_dashboard(self):
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.target.port = listener.getsockname()[1]
+        listener.close()
+        with self.assertRaisesRegex(manager.Failure, f"Unable to reach the dashboard at https://dash.{DOMAIN}/"):
+            manager.list_jobs(self.settings)
+
     def test_jobs_are_listed(self):
         manager.schedule(self.settings, "upgrade", ["all"])
 
@@ -358,7 +408,7 @@ class TestScheduling(Home):
         self.assertEqual(out.getvalue(), "No jobs.\n")
 
     def test_commands(self):
-        self.write_config({"url": self.settings["url"], "key": MANAGER})
+        self.write_config({"key": MANAGER, "anchors": PKI.directory})
 
         def run_main(*args):
             with unittest.mock.patch.object(sys, "argv", ["hd-manager"] + list(args)), \

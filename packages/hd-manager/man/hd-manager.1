@@ -35,7 +35,11 @@ hd-manager \- make and sign the jobs of the hyprdebian estate, and enrol and cut
 .SH DESCRIPTION
 .B hd-manager
 makes the jobs of the estate, signs them with the manager key and sends them
-to the hyprdebian dashboard, see
+to the hyprdebian dashboard,
+.BI https://dash. domain /\fR,
+over TLS 1.3, checked against the estate root of
+.BR anchors ,
+see
 .BR hd-dashboard (7).
 The dashboard hands them out to the agents of
 .BR hd-agent (8),
@@ -315,14 +319,6 @@ see
 A setting that is missing has its default value, from
 .IR /usr/share/hd-manager/defaults.json .
 .TP
-.B url
-The URL of the dashboard, with
-.B http://
-or
-.BR https:// .
-The default is
-.BR http://dash.rsq\-online.ddns.net/ .
-.TP
 .B key
 The private manager key; the default is
 .IR ~/.ssh/hd-manager .
@@ -342,7 +338,8 @@ pushes,
 .I host-ca.pub
 and
 .IR user-ca.pub ;
-the default is
+the estate root also checks the issuer and the dashboard.
+The default is
 .IR /etc/hyprdebian/ca .
 It may hold the keyrings of the repositories,
 .I hyprdebian-archive-keyring.pgp
@@ -368,7 +365,7 @@ the default is none.
 For example, without sudo:
 .PP
 .RS
-hd-config-update hd-manager '{"url": "http://dash.example/"}'
+hd-config-update hd-manager '{"key": "~/.ssh/hd-manager", "anchors": "/etc/hyprdebian/ca"}'
 .RE
 .SH EXIT STATUS
 0 on success, 1 on an error, 2 on wrong arguments.

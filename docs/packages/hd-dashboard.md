@@ -1,5 +1,5 @@
 ## Introduction
-The package `hd-dashboard` turns a hyprdebian system into the hyprdebian dashboard, which shows the state of every hyprdebian system on one page. Each system with the package `hd-agent` sends a status report to the dashboard every 15 minutes, see [hd-agent](hd-agent.md). The dashboard also accepts the reports of `hd-report`, which `hd-agent` replaces, from the systems that are not switched to `hd-agent` yet. The systems only make outgoing connections, so no system needs an open port for it.
+The package `hd-dashboard` turns a hyprdebian system into the hyprdebian dashboard, which shows the state of every hyprdebian system on one page. Each system with the package `hd-agent` sends a status report to the dashboard every 15 minutes, see [hd-agent](hd-agent.md), over HTTPS with its machine certificate, which tells the dashboard which system it is, see [TLS](#tls). The systems only make outgoing connections, so no system but the dashboard needs an open port for it.
 
 The dashboard keeps the latest report of every system, and a history of the load, the memory and the fullest pool, 30 days by default. It judges each system on its last report and colors its card by its worst issue.
 
@@ -7,9 +7,9 @@ It also relays the jobs of the estate, see [Jobs](#jobs): a manager sends the jo
 
 Installing the package sets everything up:
 - the default settings, in the key `hd-dashboard` of `/etc/hyprdebian/config.json`, when there are none yet;
-- `hd-dashboard.service`, which is enabled and started, and makes the database `/var/lib/hd-dashboard/dashboard.db` on its first start.
+- `hd-dashboard.service`, which is enabled, starts once the system is enrolled with its server certificate, and makes the database `/var/lib/hd-dashboard/dashboard.db` on its first start.
 
-The installation does not open the port of the dashboard, 80 by default, in the firewall; that is up to the admin, see [Firewall](#firewall). Once it is open, the dashboard answers on `http://<host>/`.
+The dashboard serves on `https://dash.<domain>/`, port 443, with the server certificate the enrolment gives the system of the role `dash`, see [hd-manager](hd-manager.md). The installation does not open the port in the firewall; that is up to the admin, see [Firewall](#firewall).
 
 The package comes with two man pages: `man 7 hd-dashboard` describes the dashboard, its settings and the reports, `man 8 hd-dashboard` the command.
 
@@ -20,7 +20,7 @@ cd packages/hd-dashboard
 make deb
 ```
 
-This builds `build/hd-dashboard_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `systemd`, `systemd-timesyncd` or another `time-daemon`, as the sequence numbers of the jobs are times, and `hd-base` 1.139 or later, whose module `hyprdebian.job` checks the signatures of the jobs, see [hd-base](hd-base.md#jobs); the dashboard needs nothing beyond Python itself. Run from this repository, it takes that module from `packages/hd-base/lib`. On a system with `hd-base` before 1.1, which kept services from being enabled on their installation, enable `hd-dashboard.service` by hand after installing it: `sudo systemctl enable --now hd-dashboard.service`. Install it with:
+This builds `build/hd-dashboard_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `systemd`, `systemd-timesyncd` or another `time-daemon`, as the sequence numbers of the jobs are times, and `hd-base` 2.13 or later, whose module `hyprdebian.job` checks the signatures of the jobs, see [hd-base](hd-base.md#jobs), whose module `hyprdebian.estate` has the anchors and the estate domain, and which installs and renews the server certificate; the dashboard needs nothing beyond Python itself. Run from this repository, it takes those modules from `packages/hd-base/lib`. On a system with `hd-base` before 1.1, which kept services from being enabled on their installation, enable `hd-dashboard.service` by hand after installing it: `sudo systemctl enable --now hd-dashboard.service`. Install it with:
 ```
 sudo apt install ./build/hd-dashboard_<version>_all.deb
 ```
@@ -42,26 +42,28 @@ packages/hd-dashboard/tests/test_dashboard.py
 ```
 
 ## The service
-`hd-dashboard.service` runs `hd-dashboard serve`. It runs as a user that systemd makes up (`DynamicUser`), which may bind to port 80 without being root, and may only write its state directory, `/var/lib/hd-dashboard`. systemd keeps that directory in `/var/lib/private/hd-dashboard`, which only root can open.
+`hd-dashboard.service` runs `hd-dashboard serve`. It runs as a user that systemd makes up (`DynamicUser`), which may bind to port 443 without being root, and may only write its state directory, `/var/lib/hd-dashboard`. systemd keeps that directory in `/var/lib/private/hd-dashboard`, which only root can open. The server key and certificate in `/etc/hyprdebian/ca/server`, which only root can read, reach it as credentials of systemd (`LoadCredential=`), which systemd hands over at the start of the service alone.
+
+The service starts only once `/etc/hyprdebian/ca/estate-root.pem` and the server certificate are there: the enrolment of the system restarts it after it installed them, and `hd-cert-renew` of hd-base restarts it after it renewed the server certificate. `hd-revocation-fetch` reloads it after a new CRL, see [TLS](#tls).
 
 The service is enabled on the first installation, as Debian enables services, by its preset, see [hd-base](hd-base.md#services); after that, it stays as the admin left it, also over upgrades. An upgrade restarts it when it is enabled. Its log is in the journal; only refused reports and jobs, the jobs it stores, connections that time out and errors get a line there:
 ```
 journalctl -u hd-dashboard.service
 ```
 
-`hd-dashboard` listens on port 80 by default, the same port as `hd-repo`. To have both on one system, give the dashboard another port, see [Settings](#settings).
+`hd-dashboard` listens on port 443 by default, the same port as the repository of `hd-repo` and the issuer of `hd-ca`; each role has a system of its own.
 
 ## Settings
 The settings are the key `hd-dashboard` of `/etc/hyprdebian/config.json`. The installation stores the defaults there, from `/usr/share/hd-dashboard/defaults.json`, when the key is missing; a setting that is missing from the key has its default value. Change them with `hd-config-update`, which replaces the key as a whole, and restart the service:
 ```
-sudo hd-config-update hd-dashboard '{"listen": "0.0.0.0", "port": 8080, "stale_minutes": 45, "offline_days": 14, "history_days": 30, "read_seconds": 10, "connection_seconds": 30, "max_connections": 64, "hardening_exceptions": {"beast": ["sysctl"]}, "manager_keys": ["ssh-ed25519 AAAA..."]}'
+sudo hd-config-update hd-dashboard '{"listen": "0.0.0.0", "port": 443, "stale_minutes": 45, "offline_days": 14, "history_days": 30, "read_seconds": 10, "connection_seconds": 30, "max_connections": 64, "hardening_exceptions": {"beast": ["sysctl"]}, "manager_keys": ["ssh-ed25519 AAAA..."]}'
 sudo systemctl restart hd-dashboard.service
 ```
 
 | Key | Default | |
 | --- | --- | --- |
 | `listen` | `"0.0.0.0"` | The address to listen on. |
-| `port` | `80` | The port to listen on. |
+| `port` | `443` | The port to listen on. An upgrade from a dashboard on 80 moves it to 443. |
 | `stale_minutes` | `45` | A system that did not report for this long is offline, which is a note. Systems report every 15 minutes. |
 | `offline_days` | `14` | A system that did not report for this many days is an error, so a laptop that is off for a while does not turn red. |
 | `history_days` | `30` | How long the history and the ended jobs are kept. |
@@ -76,27 +78,40 @@ The service does not start when a setting has the wrong type; the journal says w
 `hd-agent` and `hd-manager` give up after 30 s and send at most 256 KiB, so on the LAN the defaults of these three settings leave their reports and jobs untouched. A connection that times out or passes its deadline gets one line in the journal, a connection beyond `max_connections` none, so a flood of connections does not flood the journal.
 
 ## Firewall
-The package leaves the firewall alone: the systems can only reach the dashboard once the admin allows its port. `hd-harden --ufw` of hd-base lets the port of the settings in from the local IPv4 networks, as it does for ssh, and deletes the rules that let it in from anywhere, see [hd-harden](hd-base.md#hd-harden):
+The package leaves the firewall alone: the systems can only reach the dashboard once the admin allows its port. `hd-harden --ufw` of hd-base lets the port of the settings, 443, in from the local IPv4 networks, as it does for ssh, and deletes the rules that let it in from anywhere and every rule for port 80, also one from a network that `--ufw` of 1.x added for a dashboard on 80; it never opens 80, see [hd-harden](hd-base.md#hd-harden):
 ```
 sudo hd-harden --ufw
 ```
 
-Its state of `ufw` is `off`, a warning on the dashboard, as long as a rule such as `ufw allow 80/tcp` lets the dashboard in from anywhere. After changing the port in the settings, run it again; the rules of the old port stay until the admin deletes them.
+Its state of `ufw` is `off`, a warning on the dashboard, as long as a rule such as `ufw allow 443/tcp` lets the dashboard in from anywhere, or any rule lets port 80 in. After changing the port in the settings, run it again; the rules of the old port stay until the admin deletes them.
 
 ## The pages
 | Path | |
 | --- | --- |
-| `POST /report` | Stores a report. The reply has the jobs of the system, see [Jobs](#jobs). |
+| `POST /report` | Stores a report, sent with a machine certificate, see [TLS](#tls). The reply has the jobs of the system, see [Jobs](#jobs). |
 | `POST /jobs` | Stores signed jobs from a manager, see [Jobs](#jobs). |
 | `GET /` | The overview: a card per system, the worst first. Refreshes every minute. |
 | `GET /host/<name>` | One system, with the charts of its history, its jobs and its last report. |
 | `GET /api/hosts` | The systems, their reports, the `format` of their last report, their jobs and issues as JSON. |
 | `GET /api/jobs` | All jobs and their states as JSON, for `hd-manager jobs`. |
 
-The connection is plain HTTP, meant for the local network.
+Every path is served over HTTPS alone. Only `POST /report` needs a client certificate; the jobs prove themselves by their signatures, and the pages and `/api` are open to the local network, as `hd-manager` reads them.
+
+## TLS
+The dashboard serves TLS 1.3 alone, on port 443, with its server certificate for `dash.<domain>`. It asks every client for a certificate, but lets a connection without one through; one that sends a certificate gets through the handshake only when the certificate:
+- chains through the intermediate to the estate root, `/etc/hyprdebian/ca/estate-root.pem`;
+- is for client authentication (`clientAuth`), as a machine certificate is;
+- has a name below the estate domain, as the name constraints of the root allow;
+- has a serial that is not in the CRL, `/etc/hyprdebian/ca/crl.pem`, of the root and the intermediate.
+
+A refused handshake gets a line in the journal, such as `TLS handshake failed: ... certificate revoked`. The handshake happens in the thread of the connection, within `read_seconds` and `connection_seconds`, so a client that never finishes it holds no other connection up.
+
+A report is accepted only with a certificate. The host of the report is the full name of the certificate, from its `subjectAltName` and `commonName`, without the estate domain: `beast.example.net` reports as `beast`. A certificate with more than one name, or with one outside the estate domain, is refused with 403, and so is a report whose `host` is another system than that of the certificate. A host the dashboard does not know is registered by its first report; there is nothing to register beforehand, and nothing pins a key: a system that is enrolled again with a new machine certificate keeps its place. The dashboard stores the serial of the certificate behind each report, in the host and in its history.
+
+`hd-revocation-fetch` of hd-base reloads the service after it fetched a new CRL: the dashboard reads the CRL anew and builds a new TLS context, which the next connections get, so a system cut off with `hd-manager cut-off` sends no report after the next fetch. When the new context cannot be built, the dashboard keeps the old one and says so in the journal. Without a CRL file, as before the first fetch, it checks no revocations.
 
 ## Reports
-`hd-agent` POSTs the report of a system to `http://<dashboard>/report` as a JSON object, with its token in the header `Authorization: Bearer <token>`. The token is 16 to 128 letters and digits, generated once on the system and kept there. A report is at most 256 KiB.
+`hd-agent` POSTs the report of a system to `https://dash.<domain>/report` as a JSON object, with its machine certificate, see [TLS](#tls). A report is at most 256 KiB.
 
 | Part | Content |
 | --- | --- |
@@ -115,17 +130,10 @@ The connection is plain HTTP, meant for the local network.
 | `hardening` | The state of each part that `hd-harden` of hd-base hardens, as `hd-harden --json` prints it: `ssh`, `sysctl`, `modules`, `zfs`, `ufw` and `recpwd`, each `on`, `off`, `changed` or, for `ufw` without root, `unknown`, see [hd-harden](hd-base.md#hd-harden); `null` when it cannot be read. The card shows each part: a part that is on by its name in green, one that is off or changed with its state in orange, one that is unknown with its state in grey. A part in `hardening_exceptions` is grey, with `exception`. |
 | `jobs` | Format 2 only, and there always a list: the state of every job the agent has scheduled, and the end of every job in `open` of the last reply that has ended, each with `sequence` and `state`, `scheduled`, `ok`, `failed`, `expired` or `cancelled`, and for an ended job `started` and `ended`, see [Jobs](#jobs). A report whose `jobs` is malformed is refused with 400. |
 
-Times are Unix timestamps. Parts that are missing are left out of the pages. A report that is not valid JSON, has `NaN`, `Infinity` or a number too large for a float, or is nested more than 16 levels deep, is refused with 400. A part of another type than in this table, such as a pool that is not an object or a number above 2^63 − 1, is stored, but the pages and the issues treat it as not reported, so one malformed report never breaks the pages or `GET /api/hosts` of the other systems; the page of the system shows the report as it came in. A time out of the range of a date shows as `?`. The reports of `hd-report`, of format 1, are still accepted, from the systems that are not switched to `hd-agent` yet; `hd-report` ignores the reply. Raise `FORMAT` in both `hd-dashboard` and `hd-agent` when the layout changes in a way the dashboard must know about, and update the dashboard before the systems.
+Times are Unix timestamps. Parts that are missing are left out of the pages. A report that is not valid JSON, has `NaN`, `Infinity` or a number too large for a float, or is nested more than 16 levels deep, is refused with 400. A part of another type than in this table, such as a pool that is not an object or a number above 2^63 − 1, is stored, but the pages and the issues treat it as not reported, so one malformed report never breaks the pages or `GET /api/hosts` of the other systems; the page of the system shows the report as it came in. A time out of the range of a date shows as `?`. Raise `FORMAT` in both `hd-dashboard` and `hd-agent` when the layout changes in a way the dashboard must know about, and update the dashboard before the systems.
 
-### Tokens
-The first report of a host name registers its token. Later reports of that host name must have the same token, otherwise they are refused with 403. The dashboard only stores a hash of the token.
-
-A reinstalled system has a new token. Forget the old one, and the next report registers the new one:
-```
-sudo hd-dashboard forget <host>
-```
-
-`sudo hd-dashboard hosts` lists the systems and when they last reported.
+### Hosts
+`sudo hd-dashboard hosts` lists the systems and when they last reported. A system that is gone for good is removed with `sudo hd-dashboard forget <host>`; when it reports again, its next report registers it again.
 
 ### Issues
 Each system is judged on its last report. The card gets the color of its worst issue.
@@ -161,7 +169,7 @@ A manager POSTs a JSON array of one or more signed jobs to `/jobs`. The dashboar
 | --- | --- |
 | 400 | The body is not a JSON array of signed jobs, a job is malformed, or the sequence number of a job is more than 5 minutes ahead of the clock of the dashboard. |
 | 403 | The signature of a job does not verify against any of `manager_keys`, also when there are none. |
-| 422 | A job is for a host the dashboard has no token for. |
+| 422 | A job is for a host the dashboard does not know, as it has not reported yet. |
 | 409 | The sequence number of a job is taken: not above the highest the dashboard has seen, which the reply names. The manager takes new numbers from its clock and signs again. |
 
 The sequence is one for the estate, shared by all managers: a sequence number is the time the manager signed the job, in microseconds since the Unix epoch. The dashboard counts as seen only the sequence numbers of the jobs it stores, and remembers the highest even when the jobs are removed. The sequence numbers in the reports change only the states of the jobs it stored, so no report can raise the sequence. As no job more than 5 minutes ahead of the clock is stored, the highest seen stays near the present.
@@ -191,13 +199,15 @@ hd-dashboard [--config <file>] [--database <file>] hosts
 hd-dashboard [--config <file>] [--database <file>] forget <host>
 ```
 
-`serve` runs the dashboard, as the service does. `hosts` lists the systems with their level, version and address, and when they last reported. `forget` removes a system, its token, its history and its jobs; the highest sequence number seen stays. Run `hosts` and `forget` as root: the database is in `/var/lib/private`. They do not make the database; the service makes it on its first start.
+`serve` runs the dashboard, as the service does. `hosts` lists the systems with their level, version and address, and when they last reported. `forget` removes a system, its history and its jobs; the highest sequence number seen stays. Run `hosts` and `forget` as root: the database is in `/var/lib/private`. They do not make the database; the service makes it on its first start.
 
 `--config` reads the settings from another file than `/etc/hyprdebian/config.json`, and `--database` uses another database than `/var/lib/hd-dashboard/dashboard.db`. With both, the dashboard can be tried from this repository, without installing it:
 ```
-echo '{"hd-dashboard": {"listen": "127.0.0.1", "port": 18080}}' > /tmp/dashboard.json
-packages/hd-dashboard/hd-dashboard --config /tmp/dashboard.json --database /tmp/dashboard.db serve
+echo '{"hd-network": {"domain": "example.net"}, "hd-dashboard": {"listen": "127.0.0.1", "port": 18443}}' > /tmp/dashboard.json
+CREDENTIALS_DIRECTORY=/tmp/dash-server packages/hd-dashboard/hd-dashboard --config /tmp/dashboard.json --database /tmp/dashboard.db serve
 ```
+
+`serve` reads the server key and certificate, `key.pem` and `certificate.pem`, from `$CREDENTIALS_DIRECTORY`, which systemd sets, or else from `/etc/hyprdebian/ca/server`, and the estate root and the CRL from `/etc/hyprdebian/ca`. It ends with an error when the estate domain is not set or the server key or certificate cannot be read. On `SIGHUP`, which `systemctl reload` sends, it builds a new TLS context with the CRL file as it is then, see [TLS](#tls).
 
 It exits with 0 on success, 1 on an error and 2 on wrong arguments.
 
@@ -205,7 +215,7 @@ It exits with 0 on success, 1 on an error and 2 on wrong arguments.
 Removing the package stops the service and keeps the settings and the database, so a new installation takes them over. Purging it also removes the key `hd-dashboard` of `/etc/hyprdebian/config.json` and the database. Firewall rules for the dashboard stay; remove them by hand.
 
 ## Tests
-The tests are in `packages/hd-dashboard/tests`: accepting and refusing reports and tokens, the pages and `GET /api/hosts` with every part of a report of a wrong type, with times out of range and with a stored report with `NaN`, the history, judging the systems, accepting and refusing jobs, also those more than 5 minutes ahead of the clock, a highest sequence number that no report raises, handing them out until they are scheduled, their expiry, judging and removal, escaping report values in the pages, the settings, the server on a free local port, and `hd-dashboard forget`. They sign the jobs with test keys that they make in a temporary directory, and need nothing beyond Python and `ssh-keygen`:
+The tests are in `packages/hd-dashboard/tests`: accepting and refusing reports by the name of the client certificate, registration by the first report, the serial behind each report, a report for another host, a name outside the estate domain, the migration of a database with tokens, the pages and `GET /api/hosts` with every part of a report of a wrong type, with times out of range and with a stored report with `NaN`, the history, judging the systems, accepting and refusing jobs, also those more than 5 minutes ahead of the clock, a highest sequence number that no report raises, handing them out until they are scheduled, their expiry, judging and removal, escaping report values in the pages, the settings, the server over TLS on a free local port with a test estate: a report without a certificate, with one of another root, outside the domain, for servers alone, expired, or revoked after a reload, a reload that fails and keeps the context, the jobs from a manager to an agent, plain HTTP, and the handshake and the reads within the read timeout and the deadline, also a handshake that never comes or comes one byte at a time; and `hd-dashboard forget`. They make the test estate with `openssl`, as `pki_fixture.py` of hd-base does, sign the jobs with test keys that they make in a temporary directory, and need nothing beyond Python, `openssl` and `ssh-keygen`:
 ```
 cd packages/hd-dashboard
 make test
@@ -221,3 +231,5 @@ make test
 | `/usr/share/hd-dashboard/defaults.json` | The default settings. |
 | `/etc/hyprdebian/config.json` | The settings, in the key `hd-dashboard`. |
 | `/var/lib/hd-dashboard/dashboard.db` | The SQLite database, in `/var/lib/private/hd-dashboard`. |
+| `/etc/hyprdebian/ca/server/` | The server key and certificate, root only; the service gets them as credentials. |
+| `/etc/hyprdebian/ca/estate-root.pem`, `/etc/hyprdebian/ca/crl.pem` | The estate root and the CRL that the client certificates are checked against. |

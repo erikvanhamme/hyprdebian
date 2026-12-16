@@ -376,6 +376,21 @@ def reload_units(units, systemctl=SYSTEMCTL):
     return reloaded
 
 
+def restart_units(units, systemctl=SYSTEMCTL):
+    """Restarts each of the units that runs; one that does not run is left alone. For a service
+    that reads its files at its start alone. Returns the units it restarted; raises EstateError
+    when a restart failed."""
+    restarted = []
+    for unit in units:
+        result = subprocess.run([systemctl, "show", "--property=ActiveState", unit],
+                                capture_output=True, text=True)
+        if result.stdout.strip() != "ActiveState=active":
+            continue
+        run([systemctl, "restart", unit])
+        restarted.append(unit)
+    return restarted
+
+
 # The issuer.
 
 def tls_context(root_file, certificate=None, key=None):

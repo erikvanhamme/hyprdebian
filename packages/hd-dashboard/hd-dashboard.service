@@ -2,14 +2,25 @@
 Description=HyprDebian Dashboard
 Documentation=man:hd-dashboard(7) man:hd-dashboard(8)
 After=network.target
+# Enrolment of dash installs the estate root and the server certificate; until then there is
+# nothing to serve, and enrolment starts the service once they are there.
+ConditionPathExists=/etc/hyprdebian/ca/estate-root.pem
+ConditionPathExists=/etc/hyprdebian/ca/server/certificate.pem
 
 # hd-dashboard runs as a user of its own that systemd makes up, with the database in its state
-# directory /var/lib/hd-dashboard. It may bind to port 80 without being root.
+# directory /var/lib/hd-dashboard. It may bind to port 443 without being root. The server key, root
+# 0600 in /etc/hyprdebian/ca/server, reaches it as a credential of systemd, which only its user
+# can read; systemd reads the credentials at the start alone, so a new server certificate needs a
+# restart, which hd-cert-renew of hd-base does. A reload, which hd-revocation-fetch does after a
+# new CRL file, makes a new TLS context with that file (EST-9).
 [Service]
 ExecStart=/usr/sbin/hd-dashboard serve
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 DynamicUser=yes
 StateDirectory=hd-dashboard
+LoadCredential=key.pem:/etc/hyprdebian/ca/server/key.pem
+LoadCredential=certificate.pem:/etc/hyprdebian/ca/server/certificate.pem
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 ProtectSystem=strict

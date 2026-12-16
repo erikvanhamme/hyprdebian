@@ -12,7 +12,8 @@ hd-agent \- send the state of the system to the hyprdebian dashboard and run its
 collects the state of the system and POSTs it as a JSON report to the
 hyprdebian dashboard, see
 .BR hd-dashboard (7).
-The system only makes outgoing connections.
+The system only makes outgoing connections, see
+.BR DASHBOARD .
 The reply has the jobs for the system, made by
 .BR hd-manager (1),
 which
@@ -27,14 +28,17 @@ runs it through
 random delay.
 The package enables the timer on its first installation; after that, it stays
 as the admin left it.
-When the dashboard cannot be reached or refuses the report, the service fails
-and the error is in its journal:
+When the dashboard cannot be reached, refuses the TLS connection or refuses the
+report, the service fails and the error is in its journal; when the agent sends
+nothing on purpose, see
+.BR DASHBOARD ,
+the service does not fail, and the reason is in the journal too:
 .PP
 .RS
 journalctl \-u hd-agent.service
 .RE
 .PP
-Run it as root: the token is only readable by root.
+Run it as root: the machine key is only readable by root.
 The service has
 .BR ProtectHome=read-only ,
 so it cannot write below
@@ -49,15 +53,17 @@ The package replaces
 .BR hd-report :
 installing it removes
 .BR hd-report ,
-and takes over its token from
-.IR /etc/hyprdebian/hd-report/token ,
-its settings, the key
+and takes over its settings, the key
 .BR hd-report ,
 which becomes the key
 .BR hd-agent ,
 and the enabled state of
 .BR hd-report.timer .
-The dashboard keeps accepting the reports of the system.
+An upgrade from an agent that sent a token deletes
+.I /etc/hyprdebian/hd-agent/token
+and the
+.B url
+of the settings.
 .SH OPTIONS
 .TP
 .BR \-h ,\  \-\-help
@@ -82,16 +88,6 @@ see
 A setting that is missing has its default value, from
 .IR /usr/share/hd-agent/defaults.json .
 .TP
-.B url
-The URL of the dashboard, with
-.B http://
-or
-.BR https:// ;
-the report goes to
-.IR <url>/report .
-The default is
-.BR http://dash.rsq\-online.ddns.net/ .
-.TP
 .B manager_keys
 The public keys of the managers, as
 .B hd-manager key
@@ -100,6 +96,9 @@ A job must be signed by one of them.
 The default is
 .BR [] :
 without keys the agent sends its reports, but accepts no jobs.
+The enrolment of the system and
+.B hd-manager push-keys
+write them.
 .B hd-agent run
 reads them again when the turn of the job has come, so a job whose key is taken off the list no longer runs.
 .TP
@@ -127,9 +126,7 @@ are whole numbers from 0 up, and when both are above 0,
 .B connection_seconds
 is not below
 .BR read_seconds .
-A wrong
-.B url
-or a wrong value of either stops
+A wrong value of either stops
 .B hd-agent
 with an error that names the setting, before the report is sent; the stored
 jobs are brought up to date before that.
@@ -137,22 +134,45 @@ jobs are brought up to date before that.
 For example:
 .PP
 .RS
-sudo hd-config-update hd-agent '{"url": "http://dash.example/", "manager_keys": ["ssh-ed25519 AAAA... hd-manager@beast"]}'
+sudo hd-config-update hd-agent '{"manager_keys": ["ssh-ed25519 AAAA... hd-manager@beast"]}'
 .br
 sudo hd-config-update hd-agent '{"read_seconds": 30, "connection_seconds": 60}'
 .RE
-.SH TOKEN
-The token of the system is in
-.IR /etc/hyprdebian/hd-agent/token ,
-mode 0600.
-The installation generates it when there is none, and never replaces it:
-the dashboard accepts the first token it sees for a host name, and only that
-token afterwards.
-A purge of the package keeps it too.
-When the token is lost, as on a reinstalled system, forget the host on the
-dashboard with
-.BR "hd-dashboard forget" ,
-and the next report registers the new token.
+.SH DASHBOARD
+The dashboard is
+.BI https://dash. <domain> /\fR,
+with the estate domain of the key
+.B hd-network
+of
+.IR /etc/hyprdebian/config.json .
+The agent connects with TLS 1.3 to port 443 and POSTs the report to
+.IR /report ,
+with the machine certificate of the system,
+.IR /etc/hyprdebian/ca/machine/certificate.pem ,
+as client certificate.
+It takes the dashboard only when its certificate chains to the estate root,
+.IR /etc/hyprdebian/ca/estate-root.pem ,
+for the name
+.BI dash. <domain>\fR.
+The dashboard knows the system by the full name of its machine certificate.
+.PP
+The agent sends nothing, says why in the journal and exits with 0 when:
+.IP \(bu 2
+the system has no estate root or no machine certificate, before its
+enrolment;
+.IP \(bu 2
+the machine certificate expired or is not valid yet; the system comes back
+with
+.B hd-manager enrol
+from a manager;
+.IP \(bu 2
+the estate root does not verify the certificate of the dashboard, or it is for
+another name.
+.PP
+The stored jobs keep running in each case.
+A dashboard that refuses the machine certificate, as after
+.BR "hd-manager cut-off" ,
+ends the TLS handshake; that is an error.
 .SH THE REPORT
 The host name, the FQDN, the version of HyprDebian from
 .IR /etc/hyprdebian/version.json ,
@@ -339,7 +359,10 @@ An ended job is removed from the store once it is no longer in
 .B open
 of a reply, the jobs the dashboard has no end for.
 .SH EXIT STATUS
-0 when the report was sent or printed, 1 on an error, 2 on wrong arguments.
+0 when the report was sent or printed, or nothing was sent for one of the
+reasons in
+.BR DASHBOARD ,
+1 on an error, 2 on wrong arguments.
 .B hd-agent run
 exits with 0 when the job ended ok, and 1 when it did not run or did not end
 ok.
@@ -352,8 +375,13 @@ The settings, in the key
 .I /usr/share/hd-agent/defaults.json
 The default settings.
 .TP
-.I /etc/hyprdebian/hd-agent/token
-The token of the system.
+.I /etc/hyprdebian/ca/estate-root.pem
+The estate root, the only anchor for the dashboard.
+.TP
+.I /etc/hyprdebian/ca/machine/certificate.pem
+.TQ
+.I /etc/hyprdebian/ca/machine/key.pem
+The machine certificate and its key, the client certificate of the reports.
 .TP
 .I /var/lib/hd-agent/jobs/<sequence>.json
 A stored job, with its state; for a reboot that was started, also the ID of the

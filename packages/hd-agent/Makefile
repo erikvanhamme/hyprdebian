@@ -20,22 +20,24 @@
 #               with the control file deb/control and the maintainer scripts
 #               deb/postinst, deb/prerm and deb/postrm. The postinst stores
 #               the default settings in the key hd-agent of
-#               /etc/hyprdebian/config.json when there are none, generates
-#               the token in /etc/hyprdebian/hd-agent/token when there is
-#               none, and enables and starts the timer. On an installation
-#               over hd-report, it takes over its token, settings and the
-#               state of its timer instead. The prerm stops the timer and
-#               the timers of the jobs on a removal; the postrm masks the
-#               timer on a removal, and on a purge removes the settings and
-#               the stored jobs in /var/lib/hd-agent but keeps the token. Raise the version
-#               in version.json for every package that is handed out.
+#               /etc/hyprdebian/config.json when there are none, drops the
+#               url of older settings, deletes the token of an older agent
+#               in /etc/hyprdebian/hd-agent, and enables and starts the
+#               timer. On an installation over hd-report, it takes over its
+#               settings and the state of its timer instead. The prerm
+#               stops the timer and the timers of the jobs on a removal;
+#               the postrm masks the timer on a removal, and on a purge
+#               removes the settings and the stored jobs in
+#               /var/lib/hd-agent. Raise the version in version.json for
+#               every package that is handed out.
 #   make deb-path
 #               print the path of the package that make deb builds,
 #               relative to this directory, for the Makefile in the root
 #   make test   run the unittest tests in tests/test_agent.py, which need
-#               Python and ssh-keygen only; they also load
+#               Python, ssh-keygen and openssl; they also load
 #               ../hd-dashboard/hd-dashboard, which must accept the reports,
-#               and take hyprdebian.job and hyprdebian.work from
+#               make a test estate with ../hd-base/tests/pki_fixture.py and
+#               the helpers of ../hd-ca/lib, and take hyprdebian from
 #               ../hd-base/lib
 #   make clean  remove build/
 

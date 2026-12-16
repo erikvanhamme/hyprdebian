@@ -3,12 +3,13 @@ Version: @VERSION@
 Architecture: all
 Maintainer: Erik Van Hamme <erik.vanhamme@gmail.com>
 Installed-Size: @INSTALLED_SIZE@
-Depends: python3, systemd, systemd-timesyncd | time-daemon, hd-base (>= 1.139)
+Depends: python3, systemd, systemd-timesyncd | time-daemon, hd-base (>= 2.13)
 Section: admin
 Priority: optional
 Description: HyprDebian dashboard
  Shows the state of every hyprdebian system on one page. Each system POSTs a
- status report over HTTP every 15 minutes; the dashboard keeps the latest
+ status report over HTTPS every 15 minutes, proven by its machine certificate
+ of the Estate CA; the dashboard keeps the latest
  report of every system and a history of the load, the memory and the fullest
  pool, and judges each system on its last report: failed units, full or
  unhealthy pools, degraded arrays, failed timers, pending reboots and missing
@@ -19,7 +20,9 @@ Description: HyprDebian dashboard
  their reports, and refuses every job whose signature does not verify against
  its manager_keys. Its pages show the jobs read-only.
  .
- hd-dashboard.service runs it on port 80, as a user that systemd makes up,
- with the database in /var/lib/hd-dashboard. The settings are the key
- hd-dashboard in /etc/hyprdebian/config.json. Installing the package starts
- the service; opening its port in the firewall is left to the admin.
+ hd-dashboard.service runs it with TLS 1.3 on port 443, with the server
+ certificate of dash, as a user that systemd makes up, with the database in
+ /var/lib/hd-dashboard. The settings are the key hd-dashboard in
+ /etc/hyprdebian/config.json. The service starts once enrolment has installed
+ the server certificate; opening its port in the firewall is left to the
+ admin.

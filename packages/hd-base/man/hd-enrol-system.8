@@ -126,7 +126,11 @@ and
 .B repo-dev
 reloads
 .B nginx.service
-when it runs;
+when it runs, and on
+.B dash
+restarts
+.BR hd-dashboard.service ,
+which starts it the first time;
 the new host key and its certificate in
 .IR /etc/ssh ,
 with every other host key deleted, and reloads

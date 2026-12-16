@@ -130,6 +130,9 @@ SERVER_DIR = "etc/hyprdebian/ca/server"
 # The unit that serves with the server certificate of a role, reloaded after a new one, so it
 # stops serving one that --replace cut off; it starts nothing that does not run.
 SERVER_UNITS = {"repo": "nginx.service", "repo-dev": "nginx.service"}
+# The unit of a role that systemd hands the server key at its start alone (LoadCredential=), and
+# that waits for its first server certificate to start at all: restarted, which starts it too.
+SERVER_RESTARTED_UNITS = {"dash": "hd-dashboard.service"}
 # The packages whose settings hold manager_keys, and the units that read them only at their start.
 MANAGER_KEY_PACKAGES = ["hd-agent", "hd-dashboard", "hd-ca"]
 MANAGER_KEY_UNITS = {"hd-dashboard": "hd-dashboard.service", "hd-ca": "hd-ca.service"}
@@ -723,6 +726,9 @@ def install(system, folder, dev=False):
         units = sorted({SERVER_UNITS[role] for role in roles if role in SERVER_UNITS})
         if units:
             system.command([SYSTEMCTL, "try-reload-or-restart"] + units)
+        units = sorted({SERVER_RESTARTED_UNITS[role] for role in roles if role in SERVER_RESTARTED_UNITS})
+        if units:
+            system.command([SYSTEMCTL, "restart"] + units)
     if "host" in checked:
         ssh_dir = system.path(SSH_DIR)
         for file_name in sorted(os.listdir(ssh_dir)):

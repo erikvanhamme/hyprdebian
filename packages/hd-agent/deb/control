@@ -3,7 +3,7 @@ Version: @VERSION@
 Architecture: all
 Maintainer: Erik Van Hamme <erik.vanhamme@gmail.com>
 Installed-Size: @INSTALLED_SIZE@
-Depends: python3, systemd, systemd-timesyncd | time-daemon, hd-base (>= 1.139)
+Depends: python3, systemd, systemd-timesyncd | time-daemon, hd-base (>= 2.13)
 Suggests: hd-dashboard
 Conflicts: hd-report
 Replaces: hd-report
@@ -16,7 +16,10 @@ Description: HyprDebian agent for the dashboard
  of Secure Boot, the load, the memory, the ZFS pools, the mdadm arrays, the
  failed units, the pending upgrades and reboots, the last snapshot of hd-up,
  the timers and what hd-harden of hd-base hardened. The system only makes
- outgoing connections.
+ outgoing connections: HTTPS to dash of the estate domain, with the machine
+ certificate of the system, trusting only the estate root for the dashboard.
+ Before enrolment, or with a machine certificate that expired, it sends
+ nothing.
  .
  It also runs the jobs the dashboard hands out in its reply, made by
  hd-manager: each job is one command, upgrade, which runs hd-up --unattended,
@@ -24,10 +27,8 @@ Description: HyprDebian agent for the dashboard
  one of the manager_keys in the key hd-agent of /etc/hyprdebian/config.json;
  without them, no job runs.
  .
- The URL of the dashboard is the key hd-agent in
- /etc/hyprdebian/config.json; the token of the system is generated on the
- first installation in /etc/hyprdebian/hd-agent/token. Installing the
- package enables hd-agent.timer.
+ The settings are the key hd-agent in /etc/hyprdebian/config.json.
+ Installing the package enables hd-agent.timer.
  .
  It replaces hd-report: installing it removes hd-report and takes over its
- token, its settings and the enabled state of hd-report.timer.
+ settings and the enabled state of hd-report.timer.

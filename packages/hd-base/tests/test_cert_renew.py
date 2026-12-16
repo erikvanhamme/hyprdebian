@@ -24,16 +24,17 @@ class Renewing(Estate):
 
     def renewal(self, clock=None, anchors=None):
         self.reloads = Reloads()
+        self.restarts = Reloads()
         self.out = io.StringIO()
         servers = {}
         if os.path.exists(self.path("client", "server")):
-            servers["hd-dashboard.service"] = self.path("client", "server")
+            servers[self.path("client", "server")] = ["nginx.service", "hd-dashboard.service"]
         return renew_module.Renewal(
             anchors or self.anchors, self.client_config, server_certificates=servers,
             host_key=self.path("client", "ssh", "ssh_host_ed25519_key"),
             upload_key=self.path("client", "upload", "id_ed25519"),
             state_file=self.path("client", "state", "state.json"), clock=clock or time.time,
-            address="127.0.0.1", port=self.port, reload=self.reloads, out=self.out)
+            address="127.0.0.1", port=self.port, reload=self.reloads, restart=self.restarts, out=self.out)
 
     def run_at(self, offset):
         """One run with the clock of the system offset seconds ahead. Returns the exit code."""
@@ -200,7 +201,10 @@ class TestServer(Renewing):
         # The owner and mode of the old files: only the service reads the key.
         for name in ("key.pem", "certificate.pem"):
             self.assertEqual(os.stat(self.path("client", "server", name)).st_mode & 0o777, 0o640)
-        self.assertEqual(self.reloads.units, ["hd-dashboard.service", "ssh.service"])
+        # nginx reloads; the dashboard restarts, as systemd hands it the key at its start alone.
+        self.assertEqual(self.reloads.units, ["nginx.service", "ssh.service"])
+        self.assertEqual(self.restarts.units, ["hd-dashboard.service"])
+        self.assertIn("Restarted hd-dashboard.service.", self.out.getvalue())
         self.assertEqual(self.state()[path]["last_renewal"]["result"], "renewed")
 
 
