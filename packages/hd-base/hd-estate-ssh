@@ -18,7 +18,10 @@ It writes, from the jinja2 templates in TEMPLATE_DIR:
                   postinst of openssh-server makes no other one. Written once the estate root
                   is installed and the host key and its certificate are there.
     CLIENT_CONF   CanonicalizeHostname, CanonicalDomains <domain>, RevokedHostKeys host.krl, and
-                  for *.<domain> StrictHostKeyChecking yes and UserKnownHostsFile none.
+                  for *.<domain> StrictHostKeyChecking yes and UserKnownHostsFile none; followed
+                  by the client settings of other packages, the jinja2 templates *.conf.j2 in
+                  CLIENT_DIR in the order of their names, rendered with the same domain, such as
+                  those of hd-desktop for the owner's certificates and ControlMaster.
     KNOWN_HOSTS   @cert-authority *.<domain> for each key of host-ca.pub, the online and the
                   standby host CA.
 
@@ -26,6 +29,9 @@ CLIENT_CONF and KNOWN_HOSTS are written once the estate root is installed, the e
 set and host-ca.pub and host.krl are there: ssh refuses every host while RevokedHostKeys names a
 file that is not there, so the config never points at a KRL before it is installed (SSH-14). A
 host outside the domain keeps trust on first use (SSH-3).
+
+A package that adds or removes a template in CLIENT_DIR runs hd-estate-ssh in its postinst and
+postrm.
 
 Without them it removes the files it wrote, so a system outside an estate keeps the ssh config of
 Debian, as in 1.x. A KNOWN_HOSTS it did not write, without its first line, is left alone then, and
@@ -46,6 +52,8 @@ sys.dont_write_bytecode = True
 from hyprdebian import estate  # noqa: E402
 
 TEMPLATE_DIR = "/usr/share/hd-base/templates"
+# The client settings of other packages for the hosts of the estate, appended to CLIENT_CONF.
+CLIENT_DIR = "/usr/share/hd-estate-ssh/client.d"
 SSH_DIR = "/etc/ssh"
 HOST_KEY = "/etc/ssh/ssh_host_ed25519_key"
 SSHD_CONF = "/etc/ssh/sshd_config.d/05-hd-host-certificate.conf"
@@ -87,15 +95,14 @@ class EstateSsh:
     """One run, with the paths and the commands it uses, which the tests change."""
 
     def __init__(self, anchors=None, config_file=estate.CONFIG_FILE, template_dir=TEMPLATE_DIR,
-                 host_key=HOST_KEY, sshd_conf=SSHD_CONF, client_conf=CLIENT_CONF,
+                 client_dir=CLIENT_DIR, host_key=HOST_KEY, sshd_conf=SSHD_CONF, client_conf=CLIENT_CONF,
                  known_hosts=KNOWN_HOSTS, lock_dir=SSH_DIR, check=check_sshd, reload=reload_sshd,
                  out=sys.stdout):
         self.anchors = anchors or estate.Anchors()
         self.config_file = config_file
-        self.templates = jinja2.Environment(loader=jinja2.FileSystemLoader(template_dir),
-                                            undefined=jinja2.StrictUndefined,
-                                            keep_trailing_newline=True, trim_blocks=True,
-                                            lstrip_blocks=True)
+        self.templates = self.environment(template_dir)
+        self.client_dir = client_dir
+        self.client_templates = self.environment(client_dir)
         self.host_key = host_key
         self.sshd_conf = sshd_conf
         self.client_conf = client_conf
@@ -105,12 +112,27 @@ class EstateSsh:
         self.reload = reload
         self.out = out
 
+    @staticmethod
+    def environment(directory):
+        return jinja2.Environment(loader=jinja2.FileSystemLoader(directory),
+                                  undefined=jinja2.StrictUndefined, keep_trailing_newline=True,
+                                  trim_blocks=True, lstrip_blocks=True)
+
     def say(self, line):
         self.out.write(line + "\n")
         self.out.flush()
 
     def render(self, template, **values):
         return self.templates.get_template(template).render(**values)
+
+    def client_parts(self, **values):
+        """The client settings of other packages: each template of CLIENT_DIR, rendered, in the
+        order of their names."""
+        try:
+            names = sorted(name for name in os.listdir(self.client_dir) if name.endswith(".conf.j2"))
+        except FileNotFoundError:
+            return []
+        return [self.client_templates.get_template(name).render(**values) for name in names]
 
     # What the system needs.
 
@@ -157,7 +179,9 @@ class EstateSsh:
         if not os.path.isfile(krl):
             return None, f"there is no {krl}"
         keys = self.host_ca_keys()
-        return {self.client_conf: self.render("hd-estate-ssh.conf.j2", domain=domain, krl=krl),
+        client = "\n".join([self.render("hd-estate-ssh.conf.j2", domain=domain, krl=krl)]
+                           + self.client_parts(domain=domain))
+        return {self.client_conf: client,
                 self.known_hosts: self.render("hd-estate-ssh_known_hosts.j2", domain=domain,
                                               keys=keys)}, None
 

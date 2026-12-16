@@ -29,7 +29,9 @@ logs in as, and runs the script with sudo: it checks the host name and makes the
 system. The manager shows one summary of the request, and on a yes signs it with the manager key
 and sends it to the issuer at https://ca.<domain>/; the system never talks to the issuer during
 its enrolment. The certificates go back to the system, the script installs them with the rest,
-and apt-get update shows that the https source works; a system of 1.x is upgraded with hd-up.
+and apt-get update shows that the https source works; a system of 1.x is upgraded with hd-up. On a
+desktop, hd-ssh-cert renew then gets the owner's login and upload certificates of the key handles
+it copied.
 The other commands of the issuer are requests signed with the manager key in the same way (CA-9).
 """
 
@@ -807,6 +809,14 @@ def enrol(settings, host, address=None, dev=False, replace=False, ask=input, sca
             if remote.sudo(["hd-up"]) != 0:
                 raise Failure(f"{host} is enrolled, but hd-up failed on it.")
             print(f"{host} is upgraded; reboot it when it suits.")
+
+        # 8. On a desktop, the owner's certificates of the key handles, written by the owner's own
+        # hd-ssh-cert, as the user enrol logs in as.
+        if request["desktop"] and settings["key_handles"]:
+            names = [os.path.basename(path) for path in settings["key_handles"]]
+            if remote.run(["hd-ssh-cert", "renew", *names]) != 0:
+                raise Failure(f"{host} is enrolled, but hd-ssh-cert renew failed on it; it runs again "
+                              "at the next login.")
         print(f"Enrolled {full_name}.")
         return 0
     finally:

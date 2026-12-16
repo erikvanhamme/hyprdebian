@@ -256,6 +256,39 @@ as the theme file of mako holds the section that keeps the notification;
 mako reads it at the next login.
 Other users run
 .BR "hd-theme \-\-apply" .
+.SS The owner's ssh certificates
+In an estate,
+.BR hd-ssh-cert (1)
+keeps the login certificate
+.I ~/.ssh/<key>\-cert.pub
+and the upload certificate
+.I ~/.ssh/<key>\-upload\-cert.pub
+of each FIDO2 key handle in
+.IR ~/.ssh .
+It gets them from
+.BR hd-ssh-renew (8),
+a root service on
+.I /run/hd-ssh-renew.sock
+for the group
+.BR sudo ,
+which asks the issuer with the machine certificate of the system.
+The user timer
+.B hd-ssh-cert.timer
+renews them at the login and every 6 hours from two thirds of their
+lifetime.
+.PP
+.BR hd-estate-ssh (8)
+of hd-base adds the settings of
+.I /usr/share/hd-estate-ssh/client.d/hd-desktop.conf.j2
+to the ssh config of the estate: for the hosts of the estate, a
+.B Match exec
+hook that renews a certificate that ends within a day right before ssh
+reads it, and a
+.B ControlMaster
+per connection in
+.IR /run/user/<uid>/ssh\-<hash> ,
+which takes new connections without a touch of the key until 2 minutes
+after the last new one.
 .SH MOUNT MENUS
 .B SUPER + M
 runs
@@ -541,6 +574,11 @@ hyprtoolkit, as in
 .SH REMOVAL
 Removing the package puts back the config of the package greetd, which
 logs nobody in.
+It stops
+.B hd-ssh-renew.socket
+and runs
+.BR hd-estate-ssh (8),
+which takes the settings of hd-desktop out of the ssh config of the estate.
 The files in
 .IR /etc/skel ,
 the sudoers rule, the apt hook and the menu of the launcher stay until the
@@ -611,10 +649,22 @@ Sets
 .B SSH_ASKPASS
 to
 .BR hd-askpass (1).
+.TP
+.I /usr/share/hd-estate-ssh/client.d/hd-desktop.conf.j2
+The ssh settings of the hosts of the estate, the hook of
+.BR hd-ssh-cert (1)
+and the
+.BR ControlMaster .
+.TP
+.I /run/hd-ssh-renew.sock
+The socket of
+.BR hd-ssh-renew (8).
 .SH SEE ALSO
 .BR hd-desktop-render (8),
 .BR hd-launcher-cache (1),
 .BR hd-askpass (1),
+.BR hd-ssh-cert (1),
+.BR hd-ssh-renew (8),
 .BR hd-art (7),
 .BR hd-fonts (7),
 .BR hd-menu (1),

@@ -1,0 +1,19 @@
+# From hd-desktop: the owner's certificates and connections in a series (SSH-7, SSH-9 to SSH-11),
+# see hd-ssh-cert(1).
+
+# Right before ssh reads the certificates of a connection to a host of the estate, hd-ssh-cert
+# renews those that end within a day, giving up within about 3 seconds, and restarts the timer
+# that stops the master of the connection 2 minutes later. It never matches, so it changes
+# nothing of the connection.
+Match final host "*.{{ domain }}" exec "/usr/bin/hd-ssh-cert hook %C"
+
+# One touch of the security key for a series of connections: a master per connection, which takes
+# new ones until 2 minutes after the last new one, and ends 2 minutes after its last session.
+# /run/user/<uid> is the XDG_RUNTIME_DIR of the user; ssh fails where that variable is not set, so
+# the path is given by the uid. The certificates stay files next to the key handle, and the agent
+# is not forwarded: ProxyJump goes through a host instead.
+Host *.{{ domain }}
+    ControlMaster auto
+    ControlPath /run/user/%i/ssh-%C
+    ControlPersist 2m
+    ForwardAgent no

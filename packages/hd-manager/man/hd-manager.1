@@ -164,6 +164,12 @@ runs there, which fails when a source cannot be reached,
 installs the package that keeps the keyrings up to date, and on a system of 1.x
 .B sudo hd-up
 follows. The reboot is left to you.
+On a system with hd-desktop,
+.B hd-ssh-cert renew
+then runs as the user for the key handles of
+.BR key_handles ,
+which gets their login and upload certificates, see
+.BR hd-ssh-cert (1).
 Run again on an enrolled system, it asks only for the identities of a role
 added later.
 .TP
@@ -304,5 +310,6 @@ The manager key.
 .BR hd-ca (8),
 .BR hd-enrol-system (8),
 .BR hd-agent (8),
+.BR hd-ssh-cert (1),
 .BR hd-config-update (1),
 .BR ssh-keygen (1)

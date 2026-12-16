@@ -91,6 +91,7 @@ password; any other `ufw` command stays owner-only.
 | `hd-battery` | Shows the battery level. | R |
 | `hd-pipes` | The 3D pipes screensaver (`man 6 hd-pipes`). | `--window` U; the rest O |
 | `hd-logo` | The bouncing logo screensaver (`man 6 hd-logo`). | `--window` U; the rest O |
+| `hd-ssh-cert` | Keeps the owner's login and upload certificates of the FIDO2 keys in `~/.ssh`, from the issuer through the root service `hd-ssh-renew` (`man 8 hd-ssh-renew`, `journalctl -u 'hd-ssh-renew@*'`); its user timer `hd-ssh-cert.timer` renews them. | `status` R; `renew` U; `hook` is run by ssh |
 
 The other `hd-*` commands of the desktop are what the key bindings run, for the owner at the
 keyboard, and `hd-askpass`, which ssh runs (`man hd-askpass`). The screensaver is set by the key `hd-screensaver` (`man 7 hd-screensaver`).

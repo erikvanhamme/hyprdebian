@@ -11,8 +11,11 @@
 #                                             hypridle run, hd-theme and
 #                                             hd-theme-card of the theme
 #                                             engine, the commands of the
-#                                             screensaver, and hd-askpass,
-#                                             the askpass program of ssh
+#                                             screensaver, hd-askpass,
+#                                             the askpass program of ssh,
+#                                             and hd-ssh-cert, which keeps
+#                                             the owner's ssh certificates
+#                                             in ~/.ssh
 #                 /usr/bin/hd-menu            the menu, compiled from menu/
 #                 /usr/bin/hd-message         the message box, compiled from
 #                                             message/; common/build.sh
@@ -45,6 +48,13 @@
 #                                             Hyprland, run by
 #                                             hd-plymouth-handoff.service
 #                                             and plymouth-quit-wait.service
+#                 /usr/libexec/hd-desktop/hd-ssh-renew
+#                                             renews the owner's ssh
+#                                             certificates of one key at
+#                                             the issuer, run by
+#                                             hd-ssh-renew@.service for
+#                                             each connection to
+#                                             hd-ssh-renew.socket
 #                 /usr/libexec/hd-desktop/hd-shutdown
 #                                             closes the applications of
 #                                             the session, asking with
@@ -147,9 +157,17 @@
 #                                             colour scheme hyprdebian of
 #                                             qt5ct and qt6ct, the user
 #                                             units that notify of a
-#                                             pending reboot, and the
+#                                             pending reboot, the socket
+#                                             and the service of
+#                                             hd-ssh-renew, the user timer
+#                                             of hd-ssh-cert, the
 #                                             environment.d file that sets
-#                                             SSH_ASKPASS to hd-askpass
+#                                             SSH_ASKPASS to hd-askpass,
+#                                             and the ssh settings of the
+#                                             hosts of the estate that
+#                                             hd-estate-ssh of hd-base adds
+#                                             to its client config, in
+#                                             /usr/share/hd-estate-ssh/client.d
 #                 /usr/share/doc/hd-desktop/copyright
 #                                             deb/copyright
 #                 /usr/share/doc/hd-desktop/nerd-fonts/OFL.txt
@@ -173,10 +191,11 @@
 #               database, renders the cards of the themes and selects the
 #               theme default when none is selected, renders the boot splash
 #               with hd-plymouth-render, and writes the menu of the launcher
-#               with hd-launcher-cache, and enables hd-reboot-notify.path
-#               for every user, and deb/postrm, which undoes the
-#               diversions, removes the cards and masks the user unit on a
-#               removal, and
+#               with hd-launcher-cache, enables hd-reboot-notify.path and
+#               hd-ssh-cert.timer for every user and hd-ssh-renew.socket, and
+#               runs hd-estate-ssh, and deb/postrm, which undoes the
+#               diversions, removes the cards, masks the units and runs
+#               hd-estate-ssh on a removal, and
 #               removes the menu, the rendered boot splash and the key
 #               hd-theme on a purge.
 #               deb/preinst, deb/postinst and deb/postrm also remove the
@@ -190,8 +209,11 @@
 #               relative to this directory, for the Makefile in the root
 #   make test   run the unittest tests in tests/, which need Python only:
 #               they give the checks of the mount menus in lib/hd_mount.py
-#               made-up output of lsblk and findmnt, and run hd-askpass
-#               with a fake notify-send and makoctl
+#               made-up output of lsblk and findmnt, run hd-askpass
+#               with a fake notify-send and makoctl, and run hd-ssh-renew
+#               and hd-ssh-cert against the real issuer of ../hd-ca on
+#               localhost, as the tests of hd-base do, and the ssh config
+#               of the estate with the real ssh
 #   make clean  remove build/, also the compiled hd-menu and hd-message and
 #               the downloaded zips of the fonts, and menu/build/ and
 #               message/build/ of make all in menu/ and message/
@@ -221,14 +243,15 @@ SUDOERS := etc/sudoers.d/hd-desktop
 # The commands, installed in /usr/bin.
 COMMANDS := hd-ask-poweroff hd-ask-reboot hd-mode-select hd-mount hd-unmount hd-volume-down \
 	hd-volume-mute hd-volume-up hd-theme hd-theme-card hd-launch-screensaver hd-cmd-screensaver \
-	hd-kill-screensaver hd-launcher-cache hd-askpass
+	hd-kill-screensaver hd-launcher-cache hd-askpass hd-ssh-cert
 # The commands for root, installed in /usr/sbin.
 SBIN_COMMANDS := hd-desktop-render hd-plymouth-render
 TEMPLATES := $(wildcard templates/*.j2)
 # The man pages, named <page>.<section>.
 MANPAGES := man/hd-desktop.7 man/hd-desktop-render.8 man/hd-launcher-cache.1 man/hd-art.7 \
 	man/hd-fonts.7 man/hd-menu.1 man/hd-message.1 man/hd-theme.7 man/hd-theme.1 man/hd-theme-card.1 \
-	man/hd-screensaver.7 man/hd-plymouth.7 man/hd-plymouth-render.8 man/hd-askpass.1
+	man/hd-screensaver.7 man/hd-plymouth.7 man/hd-plymouth-render.8 man/hd-askpass.1 \
+	man/hd-ssh-cert.1 man/hd-ssh-renew.8
 
 # The theme engine: the templates of the theme files, and the themes.
 THEME_TEMPLATE_DIR := /usr/share/hd-theme/templates
@@ -330,7 +353,7 @@ $(ZIP) $(SCP_ZIP): | $(BUILD)
 
 # The package is built from a staged root in build/deb. dpkg-deb makes all
 # files owned by root.
-$(DEB): $(VERSION_FILE) $(PROGRAMS) $(ZIP) $(SCP_ZIP) $(COMMANDS) hd-mount-helper hd-reboot-notify hd-plymouth-handoff hd-shutdown lib/hd_display.py lib/hd_mount.py $(SBIN_COMMANDS) $(TEMPLATES) \
+$(DEB): $(VERSION_FILE) $(PROGRAMS) $(ZIP) $(SCP_ZIP) $(COMMANDS) hd-mount-helper hd-reboot-notify hd-plymouth-handoff hd-shutdown hd-ssh-renew lib/hd_display.py lib/hd_mount.py $(SBIN_COMMANDS) $(TEMPLATES) \
 		$(THEME_TEMPLATES) $(THEMES) screensaver.txt $(WALLPAPERS) $(PLYMOUTH_THEME) $(PLYMOUTH_TEMPLATES) \
 		plymouth/plymouthd.conf plymouth/initramfs/hd-plymouth $(ETC) $(USR) deb/control \
 		deb/copyright deb/triggers deb/preinst deb/postinst deb/postrm $(MANPAGES) | $(BUILD)
@@ -343,7 +366,8 @@ $(DEB): $(VERSION_FILE) $(PROGRAMS) $(ZIP) $(SCP_ZIP) $(COMMANDS) hd-mount-helpe
 		$(STAGE)$(HOOK_DIR)
 	install -m 0755 $(COMMANDS) $(STAGE)/usr/bin/
 	install -s -m 0755 $(PROGRAMS)/hd-menu $(PROGRAMS)/hd-message $(STAGE)/usr/bin/
-	install -m 0755 hd-mount-helper hd-reboot-notify hd-plymouth-handoff hd-shutdown $(STAGE)$(LIBEXEC_DIR)/
+	install -m 0755 hd-mount-helper hd-reboot-notify hd-plymouth-handoff hd-shutdown hd-ssh-renew \
+		$(STAGE)$(LIBEXEC_DIR)/
 	install -m 0644 lib/hd_display.py lib/hd_mount.py $(STAGE)$(LIB_DIR)/
 	install -m 0755 $(SBIN_COMMANDS) $(STAGE)/usr/sbin/
 	install -m 0644 $(TEMPLATES) $(STAGE)$(TEMPLATE_DIR)/

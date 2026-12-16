@@ -1,0 +1,473 @@
+#!/usr/bin/python3
+"""Keeps the owner's ssh certificates in ~/.ssh: the login and the upload certificate of each
+enrolled key (SSH-9, SSH-10, SSH-11, BLD-7).
+
+    hd-ssh-cert renew [--force] [<key>...]
+                         renew the certificates that are due, of the keys named or of the keys
+                         found in ~/.ssh
+    hd-ssh-cert status   show the keys and their certificates
+    hd-ssh-cert hook <connection hash>
+                         the Match exec hook of ssh_config; never matches
+
+The package hd-desktop installs this as /usr/bin/hd-ssh-cert. It runs as the user, never as root,
+and is the only one that writes the certificates: next to the key handle <key> in ~/.ssh, the
+login certificate <key>-cert.pub, which ssh loads by itself, and the upload certificate
+<key>-upload-cert.pub, which make update-repo gives to ssh with -o CertificateFile=... It gets
+them from hd-ssh-renew, the root service on /run/hd-ssh-renew.sock that asks the issuer with the
+machine certificate of the system (SSH-8); only the users of the group sudo can connect to it.
+
+A key is named by its file in ~/.ssh, or by a path; .pub may follow. renew without keys takes the
+keys in ~/.ssh with a .pub file and a private file or key handle next to it, that are Ed25519 keys
+on a security key (sk-ssh-ed25519@openssh.com), or that have a login or an upload certificate
+already. A key found that way that the issuer does not know, without a certificate, is skipped;
+a key named that the issuer does not know is an error.
+
+The certificates of a key are due when one of them is missing, does not belong to the key, or has
+reached two thirds of its lifetime, at 8 weeks of 12; --force renews them anyway. Every answer of
+hd-ssh-renew is checked before it is written: ssh-keygen -L reads it, which checks its signature;
+it is a user certificate of the key, signed by a CA key of /etc/hyprdebian/ca/user-ca.pub, the
+online or the standby user CA, and valid now; a login certificate does not name the principal
+hd-repo-upload, an upload certificate names only that; and it has the Key ID and the principals
+of the certificate it replaces. It is written to a temporary file in ~/.ssh first, checked there
+and renamed over the old one, so ssh never reads a part of a certificate. A certificate that does
+not check, or that hd-ssh-renew did not get, leaves the old one in place.
+
+The user timer hd-ssh-cert.timer runs renew at the login and every 6 hours. hd-estate-ssh writes
+the hook into the ssh config of the estate, for the hosts of the estate:
+
+    Match final host "*.<domain>" exec "/usr/bin/hd-ssh-cert hook %C"
+
+Right before ssh reads the certificates of such a connection, the hook renews those of the keys
+with a certificate that ends within a day, or has ended, giving up after HOOK_SECONDS, so ssh goes
+on with the old certificate when the issuer is down (SSH-10). It then restarts the transient user
+timer hd-ssh-stop-<connection hash>.timer, 2 minutes ahead, which runs ssh -O stop on the
+ControlMaster socket /run/user/<uid>/ssh-<connection hash> of the connection: the master takes no
+new connection 2 minutes after the last one, while the sessions it has go on (SSH-11). The hook
+always exits 1, so it never matches and never changes the configuration of a connection.
+
+Exit codes of renew: 0 when every certificate is valid and the due ones were renewed, 1 when a
+renewal failed or a key cannot be used.
+"""
+
+import argparse
+import datetime
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True
+from hyprdebian import estate  # noqa: E402
+
+SOCKET = "/run/hd-ssh-renew.sock"
+# How long renew waits for hd-ssh-renew per key, and the hook in all, in seconds.
+RENEW_SECONDS = 30
+HOOK_SECONDS = 3
+# The largest answer of hd-ssh-renew.
+MAX_ANSWER = 64 * 1024
+# The share of the lifetime of a certificate after which renew renews it, and how long before
+# its end the hook does.
+RENEW_AT = 2 / 3
+HOOK_WITHIN = 24 * 3600
+# The types of the owner's keys; the one on a security key is taken from ~/.ssh by itself.
+KEY_TYPES = ["ssh-ed25519", "sk-ssh-ed25519@openssh.com"]
+SECURITY_KEY_TYPE = "sk-ssh-ed25519@openssh.com"
+# The certificates of a key, and the suffix of their files.
+SUFFIX = {"login": "-cert.pub", "upload": "-upload-cert.pub"}
+UPLOAD_PRINCIPAL = "hd-repo-upload"
+SSH = "/usr/bin/ssh"
+SSH_KEYGEN = "/usr/bin/ssh-keygen"
+SYSTEMCTL = "/usr/bin/systemctl"
+SYSTEMD_RUN = "/usr/bin/systemd-run"
+# The time after the last new connection after which the master takes no new ones; the timer
+# fires within a second of it, not within the minute that systemd allows a timer by default.
+STOP_AFTER = "2m"
+CONNECTION_HASH = re.compile(r"^[0-9a-f]{16,128}$")
+
+
+class CertError(Exception):
+    """A key that cannot be used, or an answer that does not check."""
+
+
+def date(timestamp):
+    return datetime.datetime.fromtimestamp(timestamp, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def renew_at(info):
+    return info["not_before"] + int((info["not_after"] - info["not_before"]) * RENEW_AT)
+
+
+class Key:
+    """A key handle in ~/.ssh: its path, its public key and its certificates."""
+
+    def __init__(self, path):
+        self.path = path
+        self.name = os.path.basename(path)
+        try:
+            with open(path + ".pub", encoding="ascii") as f:
+                self.public = estate.ssh_key_line(f.readline().strip())
+        except (OSError, UnicodeDecodeError, estate.EstateError) as error:
+            raise CertError(f"{path}.pub holds no ssh public key: {error}") from None
+        self.type = self.public.split()[0]
+        if self.type not in KEY_TYPES:
+            raise CertError(f"{path}.pub is a key of type {self.type}, not {' or '.join(KEY_TYPES)}")
+
+    def certificate(self, type_):
+        return self.path + SUFFIX[type_]
+
+    def has_certificate(self):
+        return any(os.path.exists(self.certificate(type_)) for type_ in SUFFIX)
+
+    def info(self, type_):
+        """What the certificate of a type says, or None when it is missing, cannot be read, or is
+        not for this key."""
+        try:
+            with open(self.certificate(type_), encoding="ascii") as f:
+                info = estate.ssh_certificate_info(f.readline().strip())
+        except (OSError, UnicodeDecodeError, estate.EstateError):
+            return None
+        if info["public_key"] != self.public or info["kind"] != "user":
+            return None
+        return info
+
+
+class Certs:
+    """One run, with the folder of the keys, the socket, the anchors and the clock, which the tests
+    change."""
+
+    def __init__(self, ssh_dir=None, socket_path=SOCKET, anchors=None, clock=time.time,
+                 out=sys.stdout, uid=None, run=subprocess.run):
+        self.ssh_dir = ssh_dir or os.path.join(os.path.expanduser("~"), ".ssh")
+        self.socket_path = socket_path
+        self.anchors = anchors or estate.Anchors()
+        self.clock = clock
+        self.out = out
+        self.uid = os.getuid() if uid is None else uid
+        self.run = run
+
+    def say(self, line):
+        self.out.write(line + "\n")
+        self.out.flush()
+
+    def now(self):
+        return int(self.clock())
+
+    # The keys.
+
+    def found(self):
+        """The keys of ~/.ssh that renew takes without names, by name."""
+        try:
+            names = sorted(os.listdir(self.ssh_dir))
+        except FileNotFoundError:
+            return []
+        keys = []
+        for name in names:
+            if not name.endswith(".pub"):
+                continue
+            path = os.path.join(self.ssh_dir, name[:-len(".pub")])
+            if not os.path.isfile(path) or path.endswith("-cert") or path.endswith("-upload-cert"):
+                continue
+            try:
+                key = Key(path)
+            except CertError:
+                continue
+            if key.type == SECURITY_KEY_TYPE or key.has_certificate():
+                keys.append(key)
+        return keys
+
+    def named(self, name):
+        """The key of a name in ~/.ssh or a path, with or without .pub."""
+        if name.endswith(".pub"):
+            name = name[:-len(".pub")]
+        path = name if "/" in name else os.path.join(self.ssh_dir, name)
+        if not os.path.isfile(path + ".pub"):
+            raise CertError(f"there is no {path}.pub")
+        return Key(os.path.abspath(path))
+
+    # hd-ssh-renew.
+
+    def ask(self, key, seconds):
+        """The answer of hd-ssh-renew for a key, within seconds. Raises CertError."""
+        deadline = time.monotonic() + seconds
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+                connection.settimeout(seconds)
+                connection.connect(self.socket_path)
+                connection.sendall((key.public + "\n").encode())
+                connection.shutdown(socket.SHUT_WR)
+                data = b""
+                while True:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise socket.timeout()
+                    connection.settimeout(left)
+                    chunk = connection.recv(MAX_ANSWER + 1 - len(data))
+                    if not chunk:
+                        break
+                    data += chunk
+                    if len(data) > MAX_ANSWER:
+                        raise CertError(f"the answer of hd-ssh-renew is larger than {MAX_ANSWER} bytes")
+        except socket.timeout:
+            raise CertError(f"hd-ssh-renew gave no answer within {seconds:.1f} seconds") from None
+        except FileNotFoundError:
+            raise CertError(f"{self.socket_path} is not there: hd-ssh-renew.socket does not "
+                            "run") from None
+        except PermissionError:
+            raise CertError(f"{self.socket_path} is only for the users of the group sudo") from None
+        except OSError as error:
+            raise CertError(f"hd-ssh-renew cannot be reached: {error}") from None
+        try:
+            answer = json.loads(data)
+        except ValueError:
+            answer = None
+        if not isinstance(answer, dict):
+            raise CertError("the answer of hd-ssh-renew is not a JSON object")
+        return answer
+
+    # The checks.
+
+    def user_cas(self):
+        path = self.anchors.path(estate.SSH_CA["user"])
+        try:
+            with open(path, encoding="ascii") as f:
+                lines = f.read().splitlines()
+        except (OSError, UnicodeDecodeError) as error:
+            raise CertError(f"the user CA keys cannot be read: {error}") from None
+        cas = set()
+        for line in lines:
+            if line.strip() and not line.lstrip().startswith("#"):
+                try:
+                    cas.add(estate.ssh_key_line(line))
+                except estate.EstateError:
+                    raise CertError(f"{path} holds a line that is no ssh public key") from None
+        return cas
+
+    def check(self, key, type_, path, old):
+        """Checks the certificate of a type in the file path for the key; old is what the one it
+        replaces says, or None. Returns what it says; raises CertError."""
+        result = self.run([SSH_KEYGEN, "-L", "-f", path], capture_output=True, text=True)
+        if result.returncode != 0:
+            message = result.stderr.strip().splitlines()
+            raise CertError(f"ssh-keygen cannot read it: {message[-1] if message else 'no reason given'}")
+        with open(path, encoding="ascii") as f:
+            try:
+                info = estate.ssh_certificate_info(f.readline().strip())
+            except estate.EstateError as error:
+                raise CertError(str(error)) from None
+        if info["kind"] != "user":
+            raise CertError(f"it is a {info['kind']} certificate, not a user certificate")
+        if info["public_key"] != key.public:
+            raise CertError(f"it is not for the key {key.name}")
+        if info["ca"] not in self.user_cas():
+            raise CertError(f"it is not signed by a CA key of {self.anchors.path(estate.SSH_CA['user'])}")
+        if not info["not_before"] <= self.now() < info["not_after"]:
+            raise CertError(f"it is not valid now, but from {date(info['not_before'])} to "
+                            f"{date(info['not_after'])}")
+        if type_ == "upload" and info["principals"] != [UPLOAD_PRINCIPAL]:
+            raise CertError(f"an upload certificate is for {UPLOAD_PRINCIPAL} alone, not for "
+                            f"{', '.join(info['principals']) or 'any principal'}")
+        if type_ == "login" and (not info["principals"] or UPLOAD_PRINCIPAL in info["principals"]):
+            raise CertError(f"a login certificate is for the login name, not for "
+                            f"{', '.join(info['principals']) or 'any principal'}")
+        if old is not None and (info["key_id"], info["principals"]) != (old["key_id"], old["principals"]):
+            raise CertError(f"it is for {info['key_id']} ({', '.join(info['principals'])}), not "
+                            f"{old['key_id']} ({', '.join(old['principals'])})")
+        return info
+
+    def write(self, key, type_, line, old):
+        """Writes the certificate through a temporary file in ~/.ssh, checks it there and renames
+        it over the old one. Returns what it says; raises CertError and leaves the old one."""
+        target = key.certificate(type_)
+        mode = 0o644
+        if os.path.exists(target):
+            mode = os.stat(target).st_mode & 0o777
+        directory = os.path.dirname(target)
+        descriptor, temporary = tempfile.mkstemp(prefix=f".{os.path.basename(target)}.", dir=directory)
+        try:
+            with os.fdopen(descriptor, "w", encoding="ascii") as f:
+                os.fchmod(f.fileno(), mode)
+                f.write(line.strip() + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+            info = self.check(key, type_, temporary, old)
+            os.replace(temporary, target)
+        except BaseException:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
+            raise
+        descriptor = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+        return info
+
+    # renew.
+
+    def renew_key(self, key, seconds, found=False):
+        """Asks for the certificates of a key and writes those that check. Returns True when every
+        one was renewed, or found is set and the issuer does not know the key; False otherwise."""
+        olds = {type_: key.info(type_) for type_ in SUFFIX}
+        try:
+            answer = self.ask(key, seconds)
+        except CertError as error:
+            self.say(f"{key.name}: no renewal: {error}; the certificates stay as they are.")
+            return False
+        if "error" in answer:
+            self.say(f"{key.name}: no renewal: {answer.get('error')}: {answer.get('message')}; "
+                     "the certificates stay as they are.")
+            return False
+        if found and not key.has_certificate() and all(
+                isinstance(answer.get(type_), dict) and answer[type_].get("error") == "refused"
+                for type_ in SUFFIX):
+            self.say(f"{key.name}: the issuer knows no certificate of this key; skipped.")
+            return True
+        ok = True
+        for type_ in SUFFIX:
+            part = answer.get(type_)
+            if not isinstance(part, dict):
+                part = {"error": "failed", "message": "not in the answer of hd-ssh-renew"}
+            if not isinstance(part.get("certificate"), str):
+                self.say(f"{key.name}: the {type_} certificate was not renewed: {part.get('error')}: "
+                         f"{part.get('message')}.")
+                ok = False
+                continue
+            try:
+                info = self.write(key, type_, part["certificate"], olds[type_])
+            except CertError as error:
+                self.say(f"{key.name}: the new {type_} certificate is refused: {error}.")
+                ok = False
+                continue
+            except OSError as error:
+                self.say(f"{key.name}: the new {type_} certificate cannot be written: {error}.")
+                ok = False
+                continue
+            self.say(f"{key.name}: renewed the {type_} certificate: serial {info['serial']}, "
+                     f"valid until {date(info['not_after'])}, in {key.certificate(type_)}.")
+        return ok
+
+    def due(self, key):
+        """When the certificates of a key are due, or None when they are due now."""
+        moments = []
+        for type_ in SUFFIX:
+            info = key.info(type_)
+            if info is None:
+                return None
+            moments.append(renew_at(info))
+        moment = min(moments)
+        return None if self.now() >= moment else moment
+
+    def renew(self, names=(), force=False):
+        """renew. Returns the exit code."""
+        try:
+            keys = [self.named(name) for name in names] if names else self.found()
+        except CertError as error:
+            self.say(f"hd-ssh-cert: {error}")
+            return 1
+        if not keys:
+            self.say(f"No keys with certificates in {self.ssh_dir}: nothing to renew.")
+            return 0
+        ok = True
+        for key in keys:
+            moment = None if force else self.due(key)
+            if moment is not None:
+                self.say(f"{key.name}: the certificates are due on {date(moment)}.")
+                continue
+            ok = self.renew_key(key, RENEW_SECONDS, found=not names) and ok
+        return 0 if ok else 1
+
+    # status.
+
+    def status(self):
+        keys = self.found()
+        if not keys:
+            self.say(f"No keys with certificates in {self.ssh_dir}.")
+            return 0
+        for key in keys:
+            self.say(f"{key.name} ({key.type}):")
+            for type_ in SUFFIX:
+                info = key.info(type_)
+                if info is None:
+                    state = "none" if not os.path.exists(key.certificate(type_)) else "not for this key"
+                    self.say(f"    {type_:<7} {state}")
+                    continue
+                ended = " (ended)" if info["not_after"] <= self.now() else ""
+                self.say(f"    {type_:<7} serial {info['serial']}, Key ID {info['key_id']}, valid until "
+                         f"{date(info['not_after'])}{ended}, due on {date(renew_at(info))}")
+        return 0
+
+    # hook.
+
+    def restart_stop_timer(self, connection_hash):
+        """Restarts the timer that stops the master of the connection 2 minutes from now."""
+        runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{self.uid}"
+        if not os.path.isdir(runtime):
+            return
+        environment = dict(os.environ, XDG_RUNTIME_DIR=runtime)
+        unit = f"hd-ssh-stop-{connection_hash}"
+        control = f"/run/user/{self.uid}/ssh-{connection_hash}"
+        quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "env": environment,
+                 "timeout": 2}
+        self.run([SYSTEMCTL, "--user", "stop", f"{unit}.timer"], **quiet)
+        self.run([SYSTEMD_RUN, "--user", "--quiet", "--collect", f"--unit={unit}",
+                  f"--on-active={STOP_AFTER}", "--timer-property=AccuracySec=1s",
+                  f"--description=Stop the ssh master {control}",
+                  SSH, "-F", "none", "-o", f"ControlPath={control}", "-O", "stop", "hd-ssh-cert"],
+                 **quiet)
+
+    def hook(self, connection_hash):
+        """The hook of ssh_config. Always returns 1."""
+        start = time.monotonic()
+        if CONNECTION_HASH.match(connection_hash):
+            try:
+                self.restart_stop_timer(connection_hash)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        for key in self.found():
+            ends = [info["not_after"] for info in (key.info(type_) for type_ in SUFFIX) if info]
+            if not ends or min(ends) - self.now() > HOOK_WITHIN:
+                continue
+            left = HOOK_SECONDS - (time.monotonic() - start)
+            if left <= 0.1:
+                self.say(f"{key.name}: no time left to renew the certificates.")
+                continue
+            self.renew_key(key, left, found=True)
+        return 1
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Keeps the owner's ssh certificates in ~/.ssh: the login and the upload "
+                    "certificate of each enrolled key.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    renew = commands.add_parser("renew", help="renew the certificates that are due")
+    renew.add_argument("--force", action="store_true", help="renew them even when they are not due")
+    renew.add_argument("keys", nargs="*", metavar="key",
+                       help="a key in ~/.ssh, or a path; without keys, those found in ~/.ssh")
+    commands.add_parser("status", help="show the keys and their certificates")
+    hook = commands.add_parser("hook", help="the Match exec hook of ssh_config; never matches")
+    hook.add_argument("connection_hash", help="%%C of ssh")
+    arguments = parser.parse_args()
+    if arguments.command == "hook":
+        # ssh shows what the hook writes on stderr; its stdout goes nowhere.
+        try:
+            return Certs(out=sys.stderr).hook(arguments.connection_hash)
+        except Exception as error:
+            print(f"hd-ssh-cert hook: {error}", file=sys.stderr)
+            return 1
+    if os.geteuid() == 0:
+        print("hd-ssh-cert: run it as the user whose keys are in ~/.ssh, not as root", file=sys.stderr)
+        return 1
+    if arguments.command == "status":
+        return Certs().status()
+    return Certs().renew(arguments.keys, arguments.force)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

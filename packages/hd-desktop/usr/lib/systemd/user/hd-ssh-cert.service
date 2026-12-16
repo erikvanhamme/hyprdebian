@@ -1,0 +1,11 @@
+# Renews the owner's ssh certificates in ~/.ssh that are due, at two thirds of their lifetime
+# (SSH-9). Started by hd-ssh-cert.timer. Does nothing on a system without the estate root.
+# Installed by hd-desktop.
+[Unit]
+Description=Renew the ssh Certificates of the Keys in ~/.ssh
+Documentation=man:hd-ssh-cert(1)
+ConditionPathExists=/etc/hyprdebian/ca/estate-root.pem
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/hd-ssh-cert renew

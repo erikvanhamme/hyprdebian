@@ -1,0 +1,17 @@
+# The socket of hd-ssh-renew, which renews the owner's ssh certificates at the issuer for
+# hd-ssh-cert (SSH-8): only root and the users of the group sudo can connect. Each connection
+# starts an hd-ssh-renew@.service of its own. Installed by hd-desktop.
+[Unit]
+Description=Socket for the Renewal of the Owner's ssh Certificates
+Documentation=man:hd-ssh-renew(8)
+
+[Socket]
+ListenStream=/run/hd-ssh-renew.sock
+Accept=yes
+SocketUser=root
+SocketGroup=sudo
+SocketMode=0660
+MaxConnections=16
+
+[Install]
+WantedBy=sockets.target

@@ -94,6 +94,17 @@ so a personal
 .I known_hosts
 entry does not count for a host of the estate and a host without a valid
 certificate is refused.
+After it come the client settings of other packages: each jinja2 template
+.I *.conf.j2
+in
+.IR /usr/share/hd-estate-ssh/client.d ,
+in the order of their names, rendered with the same domain, such as those of
+.BR hd-desktop (7)
+for the owner's certificates and the
+.BR ControlMaster .
+A package that adds or removes a template there runs
+.B hd-estate-ssh
+in its postinst and postrm.
 A host outside the domain, such as a live ISO or GitHub, keeps trust on first
 use.
 .PP

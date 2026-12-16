@@ -1,0 +1,223 @@
+.TH HD-SSH-CERT 1 "December 2026" "hd-desktop" "HyprDebian"
+.SH NAME
+hd-ssh-cert \- keep the owner's ssh certificates in ~/.ssh
+.SH SYNOPSIS
+.B hd-ssh-cert renew
+.RB [ \-\-force ]
+.RI [ key ...]
+.br
+.B hd-ssh-cert status
+.br
+.B hd-ssh-cert hook
+.I connection-hash
+.SH DESCRIPTION
+In an estate, the owner logs in on the hosts of the estate with a FIDO2 key
+and a login certificate of the user CA of the Estate CA, and uploads to the
+repositories with an upload certificate of the same key.
+.B hd-ssh-cert
+keeps both, as files next to the key handle
+.I <key>
+in
+.IR ~/.ssh :
+.TP
+.I <key>\-cert.pub
+The login certificate, with the login name as its only principal; ssh loads
+it by itself.
+.TP
+.I <key>\-upload\-cert.pub
+The upload certificate, with the principal
+.B hd-repo-upload
+alone;
+.B make update-repo
+gives it to ssh with
+.BR "\-o CertificateFile=..." .
+.PP
+It runs as the user, never as root, and gets the certificates from
+.BR hd-ssh-renew (8),
+the root service on
+.I /run/hd-ssh-renew.sock
+that asks the issuer with the machine certificate of the system.
+Only the users of the group
+.B sudo
+can connect to it.
+The certificates last 12 weeks and are renewed from two thirds of their
+lifetime, at 8 weeks.
+The certificates are never added to the agent, and the agent is not
+forwarded to the hosts of the estate.
+.SH COMMANDS
+.TP
+.BR renew " [" \-\-force "] [" \fIkey\fR ...]
+Renews the certificates of the keys that are due: when one of them is
+missing, does not belong to the key, or has reached two thirds of its
+lifetime.
+.B \-\-force
+renews them anyway.
+A key is a file in
+.I ~/.ssh
+or a path, with or without
+.BR .pub ;
+its public key in
+.I <key>.pub
+is an Ed25519 key, on a security key or not.
+Without keys it takes the keys of
+.I ~/.ssh
+with a
+.I .pub
+file and a key handle or private key next to it that are on a security key
+.RB ( sk-ssh-ed25519@openssh.com ),
+or that have a certificate already.
+A key found that way that the issuer does not know, and that has no
+certificate, is skipped; a key named that the issuer does not know is an
+error.
+.IP
+Every answer is checked before it is written:
+.BR ssh-keygen (1)
+.B \-L
+reads it, which checks its signature; it is a user certificate of the key,
+signed by a key of
+.IR /etc/hyprdebian/ca/user-ca.pub ,
+the online or the standby user CA, and valid now; a login certificate does
+not name the principal
+.BR hd-repo-upload ,
+an upload certificate names only that; and its Key ID and principals are
+those of the certificate it replaces.
+It is written to a temporary file in
+.I ~/.ssh
+first, checked there, and renamed over the old one, so ssh never reads a
+part of a certificate.
+A certificate that does not check, or that was not renewed, leaves the old
+one in place.
+.TP
+.B status
+Shows the keys and their certificates: the serial, the Key ID, the end and
+when they are due.
+.TP
+.BI hook " connection-hash"
+The hook of the ssh config of the estate, not run by hand.
+.BR hd-estate-ssh (8)
+writes it for the hosts of the estate into
+.IR /etc/ssh/ssh_config.d/20-hd-estate.conf ,
+from
+.IR /usr/share/hd-estate-ssh/client.d/hd-desktop.conf.j2 :
+.RS
+.PP
+.EX
+Match final host "*.<domain>" exec "/usr/bin/hd-ssh-cert hook %C"
+.EE
+.PP
+ssh runs it while it reads its config, before it reads the certificates.
+It renews the certificates of the keys with a certificate that ends within a
+day, or has ended, and gives up after 3 seconds, so ssh goes on with the old
+certificate when the issuer is down.
+It then restarts the transient user timer
+.BI hd-ssh-stop- <hash> .timer
+2 minutes ahead, which runs
+.B ssh \-O stop
+on the
+.B ControlMaster
+socket
+.IR /run/user/<uid>/ssh\-<hash> .
+It always exits 1: it never matches, so it never changes the configuration
+of a connection.
+What it says goes to the standard error of ssh.
+.RE
+.SH CONNECTIONS IN A SERIES
+The same config sets, for the hosts of the estate,
+.BR "ControlMaster auto" ,
+.B ControlPath /run/user/%i/ssh\-%C
+and
+.BR "ControlPersist 2m" :
+the first connection to a host costs a touch of the security key and becomes
+the master; the next ones go through it without a touch.
+2 minutes after the last new connection the timer of the hook makes the
+master take no new connections, while the sessions it has go on, such as a
+libvirt connection of
+.BR virt-manager (1)
+over
+.BR qemu+ssh:// .
+The next connection costs a touch again.
+A master without sessions ends after 2 minutes too.
+.I /run/user/<uid>
+is the
+.B XDG_RUNTIME_DIR
+of the user; ssh stops with an error where
+.B ${XDG_RUNTIME_DIR}
+is not set, as under sudo, so the path is made from the uid.
+.SH TIMER
+The user timer
+.B hd-ssh-cert.timer
+runs
+.B hd-ssh-cert renew
+through
+.B hd-ssh-cert.service
+a minute after the login and every 6 hours after, with a random delay of up
+to 10 minutes.
+A renewal that failed is tried again at the next run.
+It does nothing on a system without the estate root
+.IR /etc/hyprdebian/ca/estate-root.pem .
+.B hd-manager enrol
+of a desktop runs
+.B hd-ssh-cert renew
+for the key handles it copied, as the user it logs in as.
+.SH EXIT STATUS
+.B renew
+exits 0 when the certificates are valid and the due ones were renewed, and
+1 when a renewal failed or a key cannot be used.
+.B hook
+always exits 1.
+.SH FILES
+.TP
+.I ~/.ssh/<key>
+.TQ
+.I ~/.ssh/<key>.pub
+The key handle of a FIDO2 key, or a private key, and its public key.
+.TP
+.I ~/.ssh/<key>\-cert.pub
+.TQ
+.I ~/.ssh/<key>\-upload\-cert.pub
+The login and the upload certificate.
+.TP
+.I /etc/hyprdebian/ca/user-ca.pub
+The online and the standby user CA keys.
+.TP
+.I /run/hd-ssh-renew.sock
+The socket of
+.BR hd-ssh-renew (8).
+.TP
+.I /run/user/<uid>/ssh\-<hash>
+The
+.B ControlMaster
+sockets.
+.SH EXAMPLES
+Show the keys and their certificates, and renew them now:
+.PP
+.EX
+hd-ssh-cert status
+hd-ssh-cert renew \-\-force
+.EE
+.PP
+The certificates of a new key, enrolled on a manager with
+.BR "hd-manager enrol-key" ,
+whose key handle and
+.I .pub
+were copied to
+.IR ~/.ssh :
+.PP
+.EX
+hd-ssh-cert renew id_ed25519_sk_b
+.EE
+.PP
+What the timer did:
+.PP
+.EX
+journalctl \-\-user \-u hd-ssh-cert.service
+.EE
+.SH SEE ALSO
+.BR hd-ssh-renew (8),
+.BR hd-estate-ssh (8),
+.BR hd-manager (1),
+.BR hd-askpass (1),
+.BR ssh (1),
+.BR ssh_config (5),
+.BR ssh-keygen (1),
+.BR hd-desktop (7)

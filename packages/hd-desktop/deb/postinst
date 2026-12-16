@@ -6,7 +6,9 @@ renders the cards of the themes and selects the theme default when no theme is s
 renders the boot splash in the theme of the system with hd-plymouth-render, copies /etc/skel to the
 home directory of the user and writes its theme files, and writes the menu of the application
 launcher with hd-launcher-cache. It enables the user unit hd-reboot-notify.path, which shows a notification
-in the desktop session when a reboot is needed. It also finishes the removal of the conffiles that
+in the desktop session when a reboot is needed, the user timer hd-ssh-cert.timer and the socket
+hd-ssh-renew.socket, which renew the owner's ssh certificates, and has hd-estate-ssh add the ssh
+settings of hd-desktop to the ssh config of the estate. It also finishes the removal of the conffiles that
 hd-desktop no longer has.
 
 greetd ships /etc/greetd/config.toml as a conffile. It is diverted to /etc/greetd/config.toml.greetd,
@@ -75,9 +77,17 @@ through a section of the theme file of mako, ~/.config/mako/hd-theme, so an upgr
 version writes the theme files of the user who gets /etc/skel again with hd-theme --apply. mako
 reads it at the next login, or at makoctl reload.
 
-hd-reboot-notify.path gets the steps that debhelper adds for a user unit: it is enabled for every
-user on its first installation, by its preset, and keeps the state that the admin gave it over
-upgrades. It starts at the next login. The unmask undoes the mask of a removal, see the postrm.
+hd-reboot-notify.path and hd-ssh-cert.timer get the steps that debhelper adds for a user unit:
+they are enabled for every user on their first installation, or on the upgrade that brings them,
+by their preset, and keep the state that the admin gave them over upgrades. They start at the
+next login. The unmask undoes the mask of a removal, see the postrm.
+
+hd-ssh-renew.socket gets the steps that debhelper adds for a system unit in the same way, and is
+restarted where systemd runs. The postinst then runs hd-estate-ssh of hd-base, which adds the
+client settings of hd-desktop in /usr/share/hd-estate-ssh/client.d to the ssh config of the
+estate: the hook of hd-ssh-cert and the ControlMaster of the hosts of the estate. On a system
+outside an estate it writes nothing. A failure there is reported and does not fail the
+installation.
 
 The conffiles in OBSOLETE_CONFFILES are removed with dpkg-maintscript-helper rm_conffile, which the
 preinst, the postinst and the postrm all run with their arguments. dpkg cannot remove their
@@ -146,8 +156,11 @@ ASKPASS_SINCE = "1.148~"
 # The first version of hd-desktop that scales the theme for the monitor, with Hyprland at scale 1.
 SCALED_SINCE = "1.61~"
 
-# The user units of hd-desktop.
-USER_UNITS = ["hd-reboot-notify.path"]
+# The user units and the system units of hd-desktop.
+USER_UNITS = ["hd-reboot-notify.path", "hd-ssh-cert.timer"]
+SYSTEM_UNITS = ["hd-ssh-renew.socket"]
+# The command of hd-base that writes the ssh config of the estate.
+ESTATE_SSH = "/usr/lib/hd-base/hd-estate-ssh"
 
 
 def divert(path, diverted):
@@ -258,6 +271,15 @@ def enable_user_units():
                            stdout=subprocess.DEVNULL)
 
 
+def enable_system_units():
+    for unit in SYSTEM_UNITS:
+        subprocess.run(["deb-systemd-helper", "unmask", unit], stdout=subprocess.DEVNULL)
+        if subprocess.run(["deb-systemd-helper", "--quiet", "was-enabled", unit]).returncode == 0:
+            subprocess.run(["deb-systemd-helper", "enable", unit], stdout=subprocess.DEVNULL)
+        else:
+            subprocess.run(["deb-systemd-helper", "update-state", unit], stdout=subprocess.DEVNULL)
+
+
 def main():
     remove_obsolete_conffiles()
 
@@ -325,9 +347,13 @@ def main():
     if subprocess.run(["/usr/bin/hd-launcher-cache", "--update-all"]).returncode != 0:
         print("Could not write the menu of the launcher.", file=sys.stderr)
     enable_user_units()
-    if not os.path.isdir("/run/systemd/system"):
+    enable_system_units()
+    if subprocess.run([ESTATE_SSH]).returncode != 0:
+        print("hd-estate-ssh failed; the ssh config of the estate is as it was.")
+    if os.environ.get("DPKG_ROOT") or not os.path.isdir("/run/systemd/system"):
         return
     subprocess.run(["systemctl", "daemon-reload"], check=True)
+    subprocess.run(["deb-systemd-invoke", "restart", *SYSTEM_UNITS], check=True)
 
 
 if __name__ == "__main__":

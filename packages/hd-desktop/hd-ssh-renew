@@ -1,0 +1,247 @@
+#!/usr/bin/python3
+"""Renews the owner's login and upload certificate of one ssh key at the issuer, for hd-ssh-cert
+(SSH-8).
+
+    hd-ssh-renew
+
+The package hd-desktop installs this as /usr/libexec/hd-desktop/hd-ssh-renew. It is not run by
+hand: hd-ssh-renew.socket listens on /run/hd-ssh-renew.sock for the users of the group sudo, and
+starts hd-ssh-renew@.service for each connection (Accept=yes), with the connection as its standard
+input and output. It runs as root, as only root can read the machine key, and touches no home
+directory: the service has none (ProtectHome=yes).
+
+It reads one ssh public key from the connection, one line of a .pub file of at most MAX_KEY
+bytes, within READ_SECONDS. The key is an Ed25519 key, on a security key or not. It asks the
+issuer at https://ca.<domain>/renew, over mTLS with the machine certificate of the system (CA-8),
+for the login and the upload certificate of that key, and writes one JSON object back:
+
+    {"login": {"certificate": "<-cert.pub line>"}, "upload": {"certificate": "..."}}
+
+with, in place of a certificate it did not get, {"error": <code>, "message": <text>}, or, when it
+asked for neither, {"error": <code>, "message": <text>} alone. The codes:
+
+    bad-request    the input is no Ed25519 public key, too large or too late
+    not-enrolled   the system has no estate root or no machine certificate, or no domain
+    refused        the issuer refused: it holds no such certificate of the key, or it is revoked
+    unreachable    the issuer could not be reached, or its certificate did not check
+    failed         another error of the issuer or of the machine certificate
+
+The issuer checks that the key is one a manager enrolled for the owner (hd-manager enrol-key); the
+caller of the socket proves nothing. The answer is checked by hd-ssh-cert, which writes the
+files. Every connection gives one line in the journal with the uid and the pid of the caller, from
+SO_PEERCRED, the fingerprint of the key and the result per certificate.
+"""
+
+import argparse
+import http.client
+import json
+import os
+import socket
+import ssl
+import struct
+import sys
+import time
+
+sys.dont_write_bytecode = True
+from hyprdebian import ca_request, estate  # noqa: E402
+
+# The largest public key line it reads, and how long it waits for it, in seconds.
+MAX_KEY = 8 * 1024
+READ_SECONDS = 5
+# How long a connection to the issuer may take, in seconds: hd-ssh-cert waits 30 seconds at most.
+ISSUER_SECONDS = 20
+# The types of the owner's keys, as the issuer takes them.
+KEY_TYPES = ["ssh-ed25519", "sk-ssh-ed25519@openssh.com"]
+# The certificates of a key, in the order they are asked for.
+TYPES = ["login", "upload"]
+
+
+class Failed(Exception):
+    """A renewal that failed, with its code."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def peer(connection):
+    """The pid and the uid of the process at the other end of a Unix socket, from SO_PEERCRED."""
+    data = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+    pid, uid, _ = struct.unpack("3i", data)
+    return pid, uid
+
+
+def read_key(connection, limit=MAX_KEY, seconds=READ_SECONDS):
+    """The public key the caller sent: one line, up to a newline or the end of its input, within
+    seconds. Returns the key without its comment; raises Failed."""
+    deadline = time.monotonic() + seconds
+    data = b""
+    while b"\n" not in data:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise Failed("bad-request", f"no key within {seconds} seconds")
+        connection.settimeout(left)
+        try:
+            chunk = connection.recv(limit + 1 - len(data))
+        except socket.timeout:
+            raise Failed("bad-request", f"no key within {seconds} seconds") from None
+        if not chunk:
+            break
+        data += chunk
+        if len(data) > limit:
+            raise Failed("bad-request", f"the key is larger than {limit} bytes")
+    line, _, rest = data.partition(b"\n")
+    if rest.strip():
+        raise Failed("bad-request", "more than one line")
+    try:
+        text = line.decode("ascii").strip()
+        key = estate.ssh_key_line(text)
+    except (UnicodeDecodeError, estate.EstateError):
+        raise Failed("bad-request", "the input is no ssh public key") from None
+    if key.split()[0] not in KEY_TYPES:
+        raise Failed("bad-request", f"the key is of type {key.split()[0]}, not {' or '.join(KEY_TYPES)}")
+    return key
+
+
+class Renewer:
+    """Asks the issuer, with the anchors, the configuration and the address of the issuer, which the
+    tests change."""
+
+    def __init__(self, anchors=None, config_file=estate.CONFIG_FILE, address=None,
+                 port=estate.CA_PORT, timeout=ISSUER_SECONDS):
+        self.anchors = anchors or estate.Anchors()
+        self.config_file = config_file
+        self.address = address
+        self.port = port
+        self.timeout = timeout
+
+    def issuer(self):
+        """The issuer, over mTLS with the machine certificate. Raises Failed."""
+        if not self.anchors.installed():
+            raise Failed("not-enrolled", f"there is no estate root in {self.anchors.directory}")
+        if not os.path.exists(self.anchors.machine_certificate()):
+            raise Failed("not-enrolled", "the system has no machine certificate")
+        try:
+            domain = estate.domain(self.config_file)
+        except estate.EstateError as error:
+            raise Failed("not-enrolled", str(error)) from None
+        try:
+            context = estate.tls_context(self.anchors.root(), self.anchors.machine_certificate(),
+                                         self.anchors.machine_key())
+        except (OSError, ssl.SSLError) as error:
+            raise Failed("failed", f"the machine certificate cannot be used: {error}") from None
+        return estate.Issuer(domain, context, self.address, self.port, self.timeout)
+
+    @staticmethod
+    def renew(issuer, type_, key):
+        """One certificate of the key. Returns it; raises Failed."""
+        try:
+            status, data = issuer.call("POST", "renew", {"type": type_, "public_key": key})
+        except ssl.SSLCertVerificationError as error:
+            raise Failed("unreachable", f"the certificate of {issuer.host} does not check: "
+                                        f"{error.verify_message}") from None
+        except (OSError, ssl.SSLError, http.client.HTTPException) as error:
+            raise Failed("unreachable", f"{issuer.host} cannot be reached: {error}") from None
+        except estate.EstateError as error:
+            raise Failed("failed", str(error)) from None
+        try:
+            answer = json.loads(data)
+        except ValueError:
+            answer = None
+        if not isinstance(answer, dict):
+            raise Failed("failed", f"the answer of the issuer ({status}) is not a JSON object")
+        if status == 403:
+            raise Failed("refused", f"the issuer refused: {answer.get('error') or 'no reason given'}")
+        if status != 200:
+            raise Failed("failed", f"the issuer answered {status}: {answer.get('error') or 'no reason given'}")
+        certificate = answer.get("certificate")
+        if not isinstance(certificate, str):
+            raise Failed("failed", "the answer of the issuer holds no certificate")
+        return certificate.strip()
+
+    def renew_all(self, key):
+        """The answer for the key: each certificate or its error. Raises Failed when it asks for
+        none."""
+        issuer = self.issuer()
+        answer = {}
+        for type_ in TYPES:
+            try:
+                answer[type_] = {"certificate": self.renew(issuer, type_, key)}
+            except Failed as failed:
+                answer[type_] = {"error": failed.code, "message": str(failed)}
+                if failed.code == "unreachable":
+                    # The same issuer: the next one would wait as long.
+                    for rest in TYPES[TYPES.index(type_) + 1:]:
+                        answer[rest] = dict(answer[type_])
+                    break
+        return answer
+
+
+def describe(answer):
+    """The result per certificate, for the journal."""
+    parts = []
+    for type_ in TYPES:
+        part = answer.get(type_, {})
+        if "certificate" in part:
+            try:
+                info = estate.ssh_certificate_info(part["certificate"])
+                parts.append(f"{type_} serial {info['serial']}")
+            except estate.EstateError:
+                parts.append(f"{type_} unreadable")
+        else:
+            parts.append(f"{type_} {part.get('error')}: {part.get('message')}")
+    return "; ".join(parts)
+
+
+def serve(connection, renewer, log=sys.stderr):
+    """Serves one connection: reads the key, asks the issuer, writes the answer. Returns the
+    answer."""
+    try:
+        pid, uid = peer(connection)
+        caller = f"uid {uid} (pid {pid})"
+    except OSError:
+        caller = "an unknown caller"
+    try:
+        key = read_key(connection)
+    except Failed as failed:
+        answer = {"error": failed.code, "message": str(failed)}
+        line = f"{caller}: refused: {failed}"
+    else:
+        what = f"{caller}: renewal of {ca_request.key_fingerprint(key)}"
+        try:
+            answer = renewer.renew_all(key)
+        except Failed as failed:
+            answer = {"error": failed.code, "message": str(failed)}
+            line = f"{what}: {failed.code}: {failed}"
+        else:
+            line = f"{what}: {describe(answer)}"
+    log.write(line + "\n")
+    log.flush()
+    try:
+        connection.settimeout(READ_SECONDS)
+        connection.sendall((json.dumps(answer) + "\n").encode())
+    except OSError:
+        # The caller gave up, as the hook of ssh does after 3 seconds.
+        pass
+    return answer
+
+
+def main():
+    argparse.ArgumentParser(
+        description="Renews the owner's login and upload certificate of one ssh key at the issuer; "
+                    "run by hd-ssh-renew.socket, with the connection as standard input.").parse_args()
+    try:
+        connection = socket.socket(fileno=0)
+    except OSError:
+        print("hd-ssh-renew: the standard input is not a socket; it is run by hd-ssh-renew.socket",
+              file=sys.stderr)
+        return 1
+    try:
+        serve(connection, Renewer())
+    finally:
+        connection.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

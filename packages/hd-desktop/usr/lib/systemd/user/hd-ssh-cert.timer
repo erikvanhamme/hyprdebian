@@ -1,0 +1,13 @@
+# Runs hd-ssh-cert renew at the login and every 6 hours after, with a random delay; a renewal that
+# failed is tried again at the next run (SSH-9). Installed by hd-desktop.
+[Unit]
+Description=Renew the ssh Certificates of the Keys in ~/.ssh Regularly
+Documentation=man:hd-ssh-cert(1)
+
+[Timer]
+OnStartupSec=1min
+OnUnitActiveSec=6h
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

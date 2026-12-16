@@ -1,0 +1,111 @@
+.TH HD-SSH-RENEW 8 "December 2026" "hd-desktop" "HyprDebian"
+.SH NAME
+hd-ssh-renew \- renew the owner's ssh certificates of one key at the issuer
+.SH SYNOPSIS
+.B /usr/libexec/hd-desktop/hd-ssh-renew
+.SH DESCRIPTION
+.B hd-ssh-renew
+gets the login and the upload certificate of one ssh key of the owner from
+the issuer of the Estate CA, for
+.BR hd-ssh-cert (1).
+It is not run by hand:
+.B hd-ssh-renew.socket
+listens on
+.IR /run/hd-ssh-renew.sock ,
+owned by root and the group
+.B sudo
+with mode 0660, so only root and the users of the group
+.B sudo
+can connect.
+Each connection starts an
+.B hd-ssh-renew@.service
+of its own
+.RB ( Accept=yes ),
+with the connection as its standard input and output.
+.PP
+It runs as root, as only root can read the machine key in
+.IR /etc/hyprdebian/ca/machine ,
+but without any capability.
+It writes nothing, and has no access to the home directories
+.RB ( ProtectHome=yes ):
+.B hd-ssh-cert
+checks the answer and writes the certificates as the user.
+.PP
+It reads one ssh public key, one line of a
+.I .pub
+file of at most 8 KiB, within 5 seconds.
+The key is an Ed25519 key, on a security key
+.RB ( sk-ssh-ed25519@openssh.com )
+or not
+.RB ( ssh-ed25519 ).
+It asks the issuer at
+.BI https://ca. <domain> /renew
+over mTLS with the machine certificate of the system, the server checked
+against the estate root alone, for the login and then the upload
+certificate of that key, and writes one JSON object back:
+.PP
+.EX
+{"login": {"certificate": "..."}, "upload": {"certificate": "..."}}
+.EE
+.PP
+A certificate it did not get has
+.B {"error": "<code>", "message": "<text>"}
+in its place; when it asked for neither, the object holds only those two.
+The issuer gives the certificates only for a key that a manager enrolled
+for the owner with
+.BR "hd-manager enrol-key" ,
+that no KRL revokes; the caller of the socket proves nothing.
+.PP
+Each connection gives one line in the journal of the unit: the uid and the
+pid of the caller, from
+.BR SO_PEERCRED ,
+the fingerprint of the key, and the serial or the error per certificate.
+.SH ERROR CODES
+.TP
+.B bad-request
+The input is no Ed25519 public key, more than one line, larger than 8 KiB,
+or did not come within 5 seconds.
+.TP
+.B not-enrolled
+The system has no estate root, no machine certificate or no estate domain.
+.TP
+.B refused
+The issuer refused: it holds no such certificate of the key, or the key is
+revoked.
+.TP
+.B unreachable
+The issuer could not be reached within 20 seconds, or its certificate did
+not check.
+.TP
+.B failed
+Another error of the issuer, or a machine certificate that cannot be used.
+.SH FILES
+.TP
+.I /usr/lib/systemd/system/hd-ssh-renew.socket
+.TQ
+.I /usr/lib/systemd/system/hd-ssh-renew@.service
+The socket and the service.
+.TP
+.I /run/hd-ssh-renew.sock
+The socket.
+.TP
+.I /etc/hyprdebian/ca/estate-root.pem
+.TQ
+.I /etc/hyprdebian/ca/machine/
+The estate root and the machine key and certificate.
+.TP
+.I /etc/hyprdebian/config.json
+The estate domain, in the key
+.BR hd-network .
+.SH EXAMPLES
+What it did:
+.PP
+.EX
+journalctl \-u 'hd-ssh-renew@*'
+.EE
+.SH SEE ALSO
+.BR hd-ssh-cert (1),
+.BR hd-cert-renew (8),
+.BR hd-manager (1),
+.BR hd-desktop (7),
+.BR systemd.socket (5)

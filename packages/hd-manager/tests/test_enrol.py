@@ -2,7 +2,7 @@
 # packages/hd-ca/lib on a free port of localhost, as the tests of hd-base run it (estate_fixture),
 # with a FakeRemote in place of ssh, which runs the copy of hd-enrol-system that enrol pushed on a
 # fake root. The host key check, the summary, the refusal of a name with valid certificates and
-# --replace, a re-run, the signing of the requests, and push-keys.
+# --replace, a re-run, the signing of the requests, hd-ssh-cert renew on a desktop, and push-keys.
 
 import contextlib
 import importlib.machinery
@@ -45,6 +45,7 @@ class FakeRemote:
         self.address = address
         self.host_key = host_key
         self.sudo_commands = []
+        self.commands = []
         test.remotes.append(self)
 
     def open(self):
@@ -72,6 +73,10 @@ class FakeRemote:
     def sudo(self, arguments):
         self.sudo_commands.append(arguments)
         return 0
+
+    def run(self, arguments, tty=False):
+        self.commands.append(arguments)
+        return self.test.run_result
 
     def remove(self, folder):
         shutil.rmtree(folder)
@@ -103,6 +108,7 @@ class Manager(Estate):
         self.roots = {}
         self.hostnames = {}
         self.remotes = []
+        self.run_result = 0
         with open(self.path("ca-anchors", "hyprdebian-archive-keyring.pgp"), "wb") as f:
             f.write(b"keyring\n")
         with open(self.path("ca-anchors", "hyprdebian-dev-archive-keyring.pgp"), "wb") as f:
@@ -261,9 +267,30 @@ class TestEnrol(Manager):
         server = self.new_root(name="server")
         self.assertEqual(self.run_enrol("server", "yes", "yes")[0], 0)
         self.assertFalse(server.exists("home/rsq/.ssh/id_ed25519_sk_a"))
+        self.assertEqual(self.remotes[-1].commands, [])
         desktop = self.new_root(name="desk", packages=["hd-base", "hd-desktop"])
         self.assertEqual(self.run_enrol("desk", "yes", "yes")[0], 0)
         self.assertEqual(desktop.read("home/rsq/.ssh/id_ed25519_sk_a.pub"), "id_ed25519_sk_a.pub\n")
+        # 8. The owner's certificates of the key handles, as the owner, after the upgrade.
+        self.assertEqual(self.remotes[-1].commands, [["hd-ssh-cert", "renew", "id_ed25519_sk_a"]])
+
+    def test_a_desktop_whose_certificates_fail(self):
+        handles = os.path.join(self.dir, "handles")
+        os.makedirs(handles)
+        for name in ("id_ed25519_sk_a", "id_ed25519_sk_a.pub"):
+            with open(os.path.join(handles, name), "w") as f:
+                f.write(f"{name}\n")
+        self.settings["key_handles"] = [os.path.join(handles, "id_ed25519_sk_a")]
+        self.new_root(name="desk", packages=["hd-base", "hd-desktop"])
+        self.run_result = 1
+        result, _, _ = self.run_enrol("desk", "yes", "yes")
+        self.assertIsInstance(result, manager.Failure)
+        self.assertIn("hd-ssh-cert renew failed", str(result))
+
+    def test_a_desktop_without_key_handles(self):
+        self.new_root(name="desk", packages=["hd-base", "hd-desktop"])
+        self.assertEqual(self.run_enrol("desk", "yes", "yes")[0], 0)
+        self.assertEqual(self.remotes[-1].commands, [])
 
     def test_without_manager_keys(self):
         self.settings["manager_keys"] = []

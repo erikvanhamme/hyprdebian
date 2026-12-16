@@ -24,7 +24,7 @@ These were the packages `hd-art`, `hd-fonts`, `hd-menu`, `hd-theme`, `hd-screens
 
 It also installs the files that new users get in their home directory, the commands that the key bindings run, the menu of the application launcher, the dark theme for GTK applications and the sudoers rule of the mount menus.
 
-The package comes with the man pages `man 7 hd-desktop`, `man hd-desktop-render` and `man hd-launcher-cache`. The man pages of the parts are listed on their pages.
+The package comes with the man pages `man 7 hd-desktop`, `man hd-desktop-render`, `man hd-launcher-cache`, `man hd-askpass`, `man hd-ssh-cert` and `man 8 hd-ssh-renew`. The man pages of the parts are listed on their pages.
 
 ## Building the package
 The package is built from `packages/hd-desktop` in this repository:
@@ -60,6 +60,14 @@ packages/hd-desktop/tests/test_mount.py
 packages/hd-desktop/hd-askpass
 packages/hd-desktop/tests/test_askpass.py
 packages/hd-desktop/usr/lib/environment.d/60-hd-askpass.conf
+packages/hd-desktop/hd-ssh-cert
+packages/hd-desktop/hd-ssh-renew
+packages/hd-desktop/tests/test_ssh_cert.py
+packages/hd-desktop/usr/lib/systemd/system/hd-ssh-renew.socket
+packages/hd-desktop/usr/lib/systemd/system/hd-ssh-renew@.service
+packages/hd-desktop/usr/lib/systemd/user/hd-ssh-cert.service
+packages/hd-desktop/usr/lib/systemd/user/hd-ssh-cert.timer
+packages/hd-desktop/usr/share/hd-estate-ssh/client.d/hd-desktop.conf.j2
 packages/hd-desktop/templates/hd-theme/mako.j2
 packages/hd-desktop/etc/...
 packages/hd-desktop/usr/lib/systemd/system/greetd.service.d/hd-desktop.conf
@@ -75,6 +83,8 @@ packages/hd-desktop/man/hd-desktop.7
 packages/hd-desktop/man/hd-desktop-render.8
 packages/hd-desktop/man/hd-launcher-cache.1
 packages/hd-desktop/man/hd-askpass.1
+packages/hd-desktop/man/hd-ssh-cert.1
+packages/hd-desktop/man/hd-ssh-renew.8
 ```
 
 The files of the parts are listed on their pages.
@@ -204,6 +214,36 @@ SSH_ASKPASS_PROMPT=none hd-askpass "Confirm user presence for key ED25519-SK SHA
 
 `make test` runs `hd-askpass` as ssh does, with a fake `notify-send` and `makoctl`. See `man hd-askpass`.
 
+## The owner's ssh certificates
+In an estate, the owner logs in on the hosts of the estate with a FIDO2 key and a login certificate of the user CA, and uploads to the repositories with an upload certificate of the same key (SSH-4 to SSH-11 and BLD-7 of the security spec). Both last 12 weeks and are renewed at 8. The certificates are files next to the key handle in `~/.ssh`, never in the agent:
+
+| File | |
+| --- | --- |
+| `~/.ssh/<key>` | The key handle of the FIDO2 key, which `hd-manager enrol` copies to a desktop. |
+| `~/.ssh/<key>-cert.pub` | The login certificate: the login name as its only principal. ssh loads it by itself. |
+| `~/.ssh/<key>-upload-cert.pub` | The upload certificate: the principal `hd-repo-upload` alone. `make update-repo` gives it to ssh with `-o CertificateFile=...`; see [hd-repo](hd-repo.md). |
+
+`hd-ssh-cert`, run as the user, renews and writes them. It gets them from `hd-ssh-renew`, a root service that asks the issuer at `https://ca.<domain>/renew` over mTLS with the machine certificate of the system, which only root can read:
+
+- `hd-ssh-renew.socket` listens on `/run/hd-ssh-renew.sock`, `root:sudo` 0660, so only the users of the group `sudo` can connect, and starts an `hd-ssh-renew@.service` for each connection. It reads one Ed25519 public key, on a security key or not, of at most 8 KiB within 5 seconds, asks the issuer for the login and the upload certificate of that key, and writes them back, or an error code: `bad-request`, `not-enrolled`, `refused`, `unreachable` or `failed`. The issuer gives them only for a key a manager enrolled with `hd-manager enrol-key`. Each connection gives a line in the journal with the uid and the pid of the caller and the fingerprint of the key. The service runs without capabilities, writes nothing and has no access to the home directories. See `man 8 hd-ssh-renew`.
+- `hd-ssh-cert renew` checks every answer before it writes it: `ssh-keygen -L` reads it, which checks the signature; it is a user certificate of the key, signed by a key of `/etc/hyprdebian/ca/user-ca.pub`, the online or the standby user CA, and valid now; a login certificate does not name `hd-repo-upload`, an upload certificate names only that; and its Key ID and principals are those of the certificate it replaces. It writes the certificate to a temporary file in `~/.ssh`, checks it there and renames it over the old one. Without keys named it takes the keys of `~/.ssh` on a security key and the keys that have a certificate already, and renews their certificates from two thirds of their lifetime, or when one is missing; `--force` renews them anyway.
+
+It runs:
+
+- from the user timer `hd-ssh-cert.timer`, a minute after the login and every 6 hours after, with a random delay of up to 10 minutes; it does nothing without the estate root;
+- from the hook that `hd-estate-ssh` of [hd-base](hd-base.md) writes into the ssh config of the estate, `/etc/ssh/ssh_config.d/20-hd-estate.conf`, from the template `/usr/share/hd-estate-ssh/client.d/hd-desktop.conf.j2`: `Match final host "*.<domain>" exec "/usr/bin/hd-ssh-cert hook %C"`. Right before ssh reads the certificates of a connection to a host of the estate, it renews those that end within a day, and gives up after 3 seconds, so ssh goes on with the old certificate when the issuer is down. It never matches, so it never changes the configuration of a connection;
+- from `hd-manager enrol` of a desktop, as the owner, for the key handles it copied, see [hd-manager](hd-manager.md).
+
+One touch of the security key opens a series of connections. For the hosts of the estate the same config sets `ControlMaster auto`, `ControlPath /run/user/%i/ssh-%C` and `ControlPersist 2m`: the first connection to a host becomes the master, and the next ones go through it without a touch. `/run/user/<uid>` is the `XDG_RUNTIME_DIR` of the user; ssh stops with an error where `${XDG_RUNTIME_DIR}` is not set, as under sudo, so the path is made from the uid. At every new connection the hook restarts the transient user timer `hd-ssh-stop-<hash>.timer`, 2 minutes ahead, which runs `ssh -O stop` on that socket: 2 minutes after the last new connection the master takes no new ones, and the next connection costs a touch again, while the sessions it has, such as a libvirt connection of virt-manager over `qemu+ssh://`, go on. A master without sessions ends after 2 minutes too. `ForwardAgent no` keeps the agent at home; `ProxyJump` goes through a host instead.
+
+To see the keys and their certificates, and to renew them now:
+```
+hd-ssh-cert status
+hd-ssh-cert renew --force
+```
+
+A new FIDO2 key is enrolled on a manager with `hd-manager enrol-key`; copy its key handle and `.pub` to `~/.ssh` of each desktop and run `hd-ssh-cert renew <key>` there. `make test` runs `hd-ssh-renew` and `hd-ssh-cert` against the real issuer of hd-ca on localhost, and the ssh config of the estate with the real ssh. See `man hd-ssh-cert`.
+
 ## Application launcher
 `SUPER + SPACE` opens the application launcher: the menu that `hd-launcher-cache` prints, in [hd-menu](hd-menu.md), 40% of the width and the height of the screen unless the key `hd-launcher` sets its size, see below. The application or item chosen is started with `uwsm app --`, as a systemd user unit of its own: its own cgroup, its output in the journal and a clean stop at the logout. The other applications of the key bindings, such as the terminal, the browser and VSCodium, are started with `uwsm app` too; the menus and short commands are not.
 
@@ -292,7 +332,7 @@ An upgrade from a version before 1.56 gives that user the two files `gtk.css`, a
 An upgrade from a version before 1.59 says to set `disable_hyprland_logo = true` in the `misc` section of `~/.config/hypr/hyprland.lua`, as in `/etc/skel`, and to run `hd-theme --apply`, so that Hyprland shows the colour `dark` of the theme instead of its logo until the wallpaper shows.
 
 ## Removing the package
-Removing the package removes the greetd config of `hd-desktop-render` and puts back the one of the package greetd, which logs nobody in. The files in `/etc/skel`, the dconf files, the sudoers rule, the apt hook and the menu of the launcher stay until the package is purged; the apt hook does nothing without `hd-launcher-cache`; the settings in `/etc/hyprdebian/config.json` and the caches and settings of the users in their home directories stay.
+Removing the package removes the greetd config of `hd-desktop-render` and puts back the one of the package greetd, which logs nobody in. It stops `hd-ssh-renew.socket` and runs `hd-estate-ssh`, which takes the hook and the ControlMaster out of the ssh config of the estate; the certificates in `~/.ssh` stay. The files in `/etc/skel`, the dconf files, the sudoers rule, the apt hook and the menu of the launcher stay until the package is purged; the apt hook does nothing without `hd-launcher-cache`; the settings in `/etc/hyprdebian/config.json` and the caches and settings of the users in their home directories stay.
 
 ## Files
 | Path | Purpose |
@@ -318,6 +358,11 @@ Removing the package removes the greetd config of `hd-desktop-render` and puts b
 | `/usr/libexec/hd-desktop/hd-reboot-notify`, `/usr/lib/systemd/user/hd-reboot-notify.*` | The notification of a pending reboot. |
 | `/usr/libexec/hd-desktop/hd-shutdown` | Closes the applications before a reboot or power off. |
 | `/usr/bin/hd-askpass`, `/usr/lib/environment.d/60-hd-askpass.conf` | The askpass program of ssh, which shows the touch notice of a security key, and the setting of `SSH_ASKPASS`. |
+| `/usr/bin/hd-ssh-cert`, `/usr/lib/systemd/user/hd-ssh-cert.*` | Renews the owner's ssh certificates in `~/.ssh`, and its user timer. |
+| `/usr/libexec/hd-desktop/hd-ssh-renew`, `/usr/lib/systemd/system/hd-ssh-renew.socket`, `hd-ssh-renew@.service` | Asks the issuer for the owner's certificates of one key, for `hd-ssh-cert`. |
+| `/run/hd-ssh-renew.sock` | The socket of `hd-ssh-renew`, for the group `sudo`. |
+| `/usr/share/hd-estate-ssh/client.d/hd-desktop.conf.j2` | The ssh settings of the hosts of the estate that `hd-estate-ssh` adds to its client config: the hook of `hd-ssh-cert` and the ControlMaster. |
+| `/run/user/<uid>/ssh-<hash>` | The ControlMaster sockets of the connections to the hosts of the estate. |
 | `/etc/sudoers.d/hd-desktop` | Lets the group `sudo` run `hd-mount-helper` without a password. |
 | `/etc/dconf/profile/user`, `/etc/dconf/db/local.d/00-dark-theme`, `01-font` | The dark theme and the font for GTK applications. |
 | `/etc/gtk-3.0/settings.ini`, `/etc/gtk-4.0/settings.ini` | The same, for GTK applications on XWayland. |

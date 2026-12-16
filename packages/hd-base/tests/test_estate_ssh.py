@@ -1,7 +1,7 @@
 # Tests for hd-estate-ssh, which writes the ssh config of the estate: the host certificate of sshd,
 # the client config and the host CA of ssh. On a fake folder: nothing written without the anchors,
 # the domain, host-ca.pub or host.krl, the files it removes and those it leaves, a run that changes
-# nothing, and a drop-in that sshd refuses. Then with the real ssh: the options ssh takes for a host
+# nothing, a drop-in that sshd refuses, and the client settings of other packages. Then with the real ssh: the options ssh takes for a host
 # of the estate and for one outside it, and a connection to an sshd of the user on a free port with
 # the drop-in, through the certificate, refused once the host key is in the KRL, and refused for a
 # host without a certificate.
@@ -116,7 +116,7 @@ class EstateSshCase(unittest.TestCase):
         self.out = io.StringIO()
         writer = estate_ssh.EstateSsh(
             anchors=self.anchors, config_file=self.config, template_dir=TEMPLATES,
-            host_key=self.host_key, sshd_conf=self.sshd_conf, client_conf=self.client_conf,
+            client_dir=self.path('client.d'), host_key=self.host_key, sshd_conf=self.sshd_conf, client_conf=self.client_conf,
             known_hosts=self.known_hosts, lock_dir=self.path('ssh'), check=self.check,
             reload=self.reload, out=self.out)
         return writer.run()
@@ -225,6 +225,21 @@ class TestFiles(EstateSshCase):
         self.check_ok = False
         self.assertEqual(self.run_it(), 1)
         self.assertFalse(os.path.exists(self.sshd_conf))
+
+    def test_the_client_settings_of_other_packages(self):
+        self.write(self.path('client.d', '50-b.conf.j2'), 'Host *.{{ domain }}\n    ControlPersist 2m\n')
+        self.write(self.path('client.d', '10-a.conf.j2'), '# a {{ domain }}\n')
+        self.write(self.path('client.d', 'README'), 'not a template\n')
+        self.enrol()
+        self.assertEqual(self.run_it(), 0)
+        client = self.read(self.client_conf)
+        self.assertTrue(client.startswith(estate_ssh.MARK))
+        self.assertTrue(client.endswith(f'\n\n# a {DOMAIN}\n\nHost *.{DOMAIN}\n    ControlPersist 2m\n'), client)
+        self.assertNotIn('not a template', client)
+        # A template that goes takes its settings with it at the next run.
+        os.remove(self.path('client.d', '50-b.conf.j2'))
+        self.assertEqual(self.run_it(), 0)
+        self.assertNotIn('ControlPersist', self.read(self.client_conf))
 
     def test_a_host_ca_that_is_no_key(self):
         self.enrol()
