@@ -35,8 +35,9 @@ Every command falls in one of three tiers, on this system and over ssh alike.
   the normal permission prompt.
 - **Owner-only**: everything that needs sudo or another user (`sudo`, `sudo -u`, `runuser`),
   everything that asks questions while it runs, and `hd-manager key`, `schedule`, `enrol`,
-  `enrol-key` and `push-keys`. The owner runs these; your part ends at the command line. Never run an
-  owner-only command, also not when the owner says they are sure. Instead:
+  `enrol-key`, `push-keys`, `cut-off` and `revoke-key`. The owner runs these; your part ends at
+  the command line. Never run an owner-only command, also not when the owner says they are sure.
+  Instead:
   1. Warn: what the command changes, and what can go wrong (a lost ssh connection, a wiped drive,
      a system that does not boot, other systems that act on it).
   2. Give the exact command line in a code block, ready to paste. On another system, as
@@ -111,7 +112,7 @@ keyboard, and `hd-askpass`, which ssh runs (`man hd-askpass`). The screensaver i
 | Command | What it does | Tier |
 | --- | --- | --- |
 | `hd-agent` | Sends the report and runs the jobs. | O |
-| `hd-manager` | Makes, signs and lists the jobs, which upgrade or reboot systems; enrols a system in the estate (`enrol <host>`, host key checked against its console, ENR-6) and the owner's FIDO2 keys (`enrol-key`) at the issuer; writes `manager_keys` into systems (`push-keys`). | `jobs` R; `schedule`, `key`, `enrol`, `enrol-key`, `push-keys` O |
+| `hd-manager` | Makes, signs and lists the jobs, which upgrade or reboot systems; enrols a system in the estate (`enrol <host>`, host key checked against its console, ENR-6) and the owner's FIDO2 keys (`enrol-key`) at the issuer; writes `manager_keys` into systems (`push-keys`); cuts a system off (`cut-off <host>`) and revokes a FIDO2 key of the owner (`revoke-key <key ID>`), both without undo. | `jobs` R; `schedule`, `key`, `enrol`, `enrol-key`, `push-keys`, `cut-off`, `revoke-key` O |
 | `hd-dashboard` | Runs the dashboard. | O |
 | `hd-ca init` | Sets up the issuer of the Estate CA on the console of a fresh `ca` from the export of a vault session (`issuer.age`, its passphrase typed there): the manager keys, the certificates of `ca`, `hd-ca.service`. | O |
 | `hd-ca update` | Takes the new intermediate and the CRL of the root from the export of the yearly renewal on `ca`. | O |

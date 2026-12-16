@@ -19,6 +19,8 @@ run a job when it is signed by one of their manager_keys.
     hd-manager enrol-key <pubkey-file> <key ID>
                                          enrol a FIDO2 key of the owner at the issuer
     hd-manager push-keys <host>... | all write manager_keys into the settings of the systems
+    hd-manager cut-off <host>            revoke every certificate of a system that has not expired
+    hd-manager revoke-key <key ID>       revoke a FIDO2 key of the owner
 
 Enrolment (ENR-6) is the one way a system gets its anchors and its first certificates. enrol checks
 the Ed25519 host key that ssh-keyscan finds against the fingerprint the owner reads on the console
@@ -37,6 +39,12 @@ the anchors and the host KRL, the login only with a key handle of key_handles an
 sudo hd-harden --ssh, which turns the authorized_keys and password logins off; when it does not,
 nothing is hardened, the old login stays and enrol says so.
 The other commands of the issuer are requests signed with the manager key in the same way (CA-9).
+
+A cut-off (REV-8) and the revocation of a key (REV-11) have no undo (ADR 0010): each names what it
+revokes, asks for a yes, and prints the new CRL Number and krl_version of the issuer. A cut-off
+system comes back only by enrol --replace, with new keys (REV-13), and a replacement key by
+enrol-key under a new Key ID. Both need the issuer: with ca unreachable they fail and say that ca
+is restored first (REV-14).
 """
 
 import argparse
@@ -116,6 +124,10 @@ LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 
 class Failure(Exception):
     """An error that stops the command, with the message to print."""
+
+
+class Unreachable(Failure):
+    """The issuer cannot be reached."""
 
 
 def config_file():
@@ -428,7 +440,9 @@ class Issuer:
         connection = self.connection()
         try:
             return connection.get(path)
-        except (OSError, ssl.SSLError, http.client.HTTPException, estate.EstateError) as error:
+        except (OSError, http.client.HTTPException) as error:
+            raise Unreachable(f"Unable to reach {connection.url(path)}: {error}")
+        except estate.EstateError as error:
             raise Failure(f"Unable to fetch {connection.url(path)}: {error}")
 
     def lists(self):
@@ -453,13 +467,16 @@ class Issuer:
         connection = self.connection()
         try:
             return connection.post("request", signed)
-        except (OSError, ssl.SSLError, http.client.HTTPException, estate.EstateError) as error:
+        except (OSError, http.client.HTTPException) as error:
+            raise Unreachable(f"The request to {connection.url('request')} failed: {error}")
+        except estate.EstateError as error:
             raise Failure(f"The request to {connection.url('request')} failed: {error}")
 
 
 def holdings(chain, name, now):
     """The certificates of a system in the issuance log: those of its full name and those whose
-    system it is, each with its type, serial, end and state, valid, expired or revoked."""
+    system it is, each with its type, name, serial, key fingerprint, end and state, valid, expired
+    or revoked."""
     revoked_serials = set()
     revoked_keys = set()
     for entry in chain.entries:
@@ -477,7 +494,8 @@ def holdings(chain, name, now):
         else:
             revoked = entry.get("key") in revoked_keys
         not_after = entry.get("not_after", 0)
-        found.append({"type": entry.get("type"), "serial": entry.get("serial"), "not_after": not_after,
+        found.append({"type": entry.get("type"), "name": entry.get("name"), "serial": entry.get("serial"),
+                      "key": entry.get("key"), "not_after": not_after,
                       "state": "revoked" if revoked else "expired" if not_after <= now else "valid"})
     return found
 
@@ -780,6 +798,32 @@ def harden_ssh(settings, remote, host, full_name, host_krl):
     print(f"{host} takes ssh logins only with a certificate of the user CA now.")
 
 
+# What the owner does on the console of a system that was cut off and is not installed again: a new
+# Ed25519 host key in place of the revoked one, and the banner that shows it (REV-13).
+NEW_HOST_KEY = """    sudo rm -f /etc/ssh/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key.pub /etc/ssh/ssh_host_ed25519_key-cert.pub
+    sudo ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
+    sudo systemctl restart ssh
+    sudo hd-issue"""
+
+
+def key_revoked(krl, public_key):
+    """True when ssh-keygen -Q finds the public key, one line of a .pub file, in the KRL, given as
+    bytes."""
+    with tempfile.TemporaryDirectory(prefix="hd-manager-krl-") as directory:
+        krl_file = os.path.join(directory, "krl")
+        key_file = os.path.join(directory, "key.pub")
+        with open(krl_file, "wb") as f:
+            f.write(krl)
+        with open(key_file, "w") as f:
+            f.write(public_key + "\n")
+        result = subprocess.run([job.SSH_KEYGEN, "-Q", "-f", krl_file, key_file], capture_output=True, text=True)
+    if result.returncode == 0:
+        return False
+    if "REVOKED" in result.stdout:
+        return True
+    raise Failure(f"ssh-keygen cannot check the host KRL of the issuer: {result.stderr.strip()}")
+
+
 def is_1x(version):
     return isinstance(version, str) and version.split(".")[0] == "1"
 
@@ -802,9 +846,14 @@ def enrol(settings, host, address=None, dev=False, replace=False, ask=input, sca
     anchor_files(settings)
     chain = issuer.log()
 
-    # 1. The host key, against the console.
+    # 1. The host key, against the console. One in the host KRL is that of a system that was cut
+    # off, which counts as compromised: ssh would refuse it anyway.
     host_key = scan(address)
     fingerprint = ca_request.key_fingerprint(host_key)
+    if key_revoked(issuer.get(estate.KRL["host"]), host_key):
+        raise Failure(f"The host key {fingerprint} of {host} is in the host KRL of the issuer: {host} was cut "
+                      f"off, and its old keys count as compromised (REV-13). Install it again, or make a new "
+                      f"host key on its console:\n\n{NEW_HOST_KEY}\n\nand enrol it again with --replace.")
     print(f"The Ed25519 host key of {host} at {address} is\n\n    {fingerprint}\n\n"
           f"The console of {host} shows its fingerprint in its banner, as Host key SHA256:... (ED25519).")
     if not confirm(ask, "Compare the whole string. Are they the same?"):
@@ -927,6 +976,140 @@ def enrol_key(settings, path, key_id, ask=input, issuer=None, domain=None):
     return answer
 
 
+# --- Cut-offs and revocations --------------------------------------------------------------------
+
+def without_issuer(action, error):
+    """The Failure of a cut-off or a revocation when the issuer cannot be reached (REV-14)."""
+    return Failure(f"{error}\n{action} needs the issuer, and ca cannot be reached: restore ca first, from its "
+                   "backup on another VM host (CA-13), and run it again; a second run does no harm.")
+
+
+def revocations(valid):
+    """What a cut-off revokes, from the valid certificates of holdings: each X.509 certificate,
+    and each ssh key once, whatever the number of its certificates, as lines of a summary."""
+    lines = []
+    keys = {}
+    for entry in valid:
+        if entry["type"] in X509_TYPES:
+            lines.append(f"    {entry['type']:<10}serial {entry['serial']}, valid until {show_time(entry['not_after'])}")
+        else:
+            keys.setdefault((entry["type"], entry["key"]), []).append(entry)
+    for (type_, key), entries in keys.items():
+        owner = f" of {entries[0]['name']}" if type_ == "upload" else ""
+        count = f"{len(entries)} certificates, the last" if len(entries) > 1 else "its certificate"
+        lines.append(f"    {type_:<10}key {key}{owner}, {count} valid until "
+                     f"{show_time(max(entry['not_after'] for entry in entries))}")
+    return lines
+
+
+def revoked_line(answer):
+    """What the issuer revoked: X.509 certificates by serial, ssh keys."""
+    revoked = answer.get("revoked", [])
+    serials = sum(1 for entry in revoked if "serial" in entry)
+    keys = len(revoked) - serials
+    return (f"{serials} certificate{'' if serials == 1 else 's'} by serial and "
+            f"{keys} key{'' if keys == 1 else 's'}")
+
+
+def counters_line(answer):
+    return f"CRL Number {answer.get('crl_number')}, krl_version {answer.get('krl_version')}"
+
+
+def cut_off(settings, host, ask=input, issuer=None, domain=None, now=None):
+    """hd-manager cut-off: revokes every certificate of a system that has not expired (REV-8),
+    after one yes to a summary of them. Returns the answer of the issuer."""
+    if not LABEL.match(host):
+        raise Failure(f"{host} is not a host name: lower-case letters, digits and -, without the domain.")
+    if host == estate.CA_HOST:
+        raise Failure(f"{host} is the issuer and is not cut off with hd-manager: a compromised issuer "
+                      "follows the path of CA-12 from the offline vault.")
+    domain = domain or estate_domain()
+    full_name = f"{host}.{domain}"
+    issuer = issuer or Issuer(settings, domain)
+    try:
+        held = holdings(issuer.log(), full_name, int(time.time()) if now is None else now)
+        if not held:
+            raise Failure(f"The issuer never issued a certificate for {full_name}.")
+        valid = [entry for entry in held if entry["state"] == "valid"]
+        if not valid:
+            raise Failure(f"Every certificate of {full_name} is expired or revoked already: nothing to cut off.")
+        lines = [f"Cut-off of {full_name}",
+                 f"  The issuer revokes every certificate of {full_name} that has not expired, the X.509 "
+                 "ones by serial, the ssh ones by their key:"]
+        lines += revocations(valid)
+        lines += [f"  From now on {host} renews nothing, and within one revocation fetch, about 15 minutes, "
+                  "the estate refuses these everywhere. The owner's FIDO2 keys are not touched.",
+                  f"  There is no undo (ADR 0010): {host} comes back only by hd-manager enrol {host} --replace, "
+                  "with new keys; its old keys count as compromised."]
+        print("\n".join(lines))
+        if not confirm(ask, f"Sign this cut-off of {host} and send it to the issuer?"):
+            raise Failure("The cut-off was not confirmed; nothing was sent to the issuer.")
+        answer = issuer.request(settings, "cut-off", {"name": full_name})
+    except Unreachable as error:
+        raise without_issuer("A cut-off", error)
+    print(f"Cut off {full_name}: revoked {revoked_line(answer)}; {counters_line(answer)}.")
+    return answer
+
+
+def owner_key_holdings(chain, key_id):
+    """The keys of the owner with a Key ID in the issuance log, certified for no system, by
+    fingerprint: the key and whether it is in the user KRL."""
+    revoked = {entry.get("key") for entry in chain.entries
+               if entry.get("event") == "revoke" and entry.get("krl") == "user"}
+    keys = {}
+    for entry in chain.entries:
+        if entry.get("event") == "issue" and entry.get("name") == key_id \
+                and entry.get("type") in ("login", "upload") and "system" not in entry:
+            keys[entry.get("key")] = {"public_key": entry.get("public_key") or "",
+                                      "revoked": entry.get("key") in revoked}
+    return keys
+
+
+def matching_handles(settings, fingerprints):
+    """The key handles of key_handles whose .pub has one of the fingerprints."""
+    found = []
+    for path in settings["key_handles"]:
+        try:
+            with open(path + ".pub", encoding="utf-8") as f:
+                if ca_request.key_fingerprint(f.readline().strip()) in fingerprints:
+                    found.append(path)
+        except (OSError, ca_request.RequestError):
+            continue
+    return found
+
+
+def revoke_key(settings, key_id, ask=input, issuer=None, domain=None):
+    """hd-manager revoke-key: puts a FIDO2 key of the owner into the user KRL (REV-11), after one
+    yes to a summary. Returns the answer of the issuer."""
+    domain = domain or estate_domain()
+    issuer = issuer or Issuer(settings, domain)
+    try:
+        keys = owner_key_holdings(issuer.log(), key_id)
+        if not keys:
+            raise Failure(f"The issuer never certified a key of the owner with the Key ID {key_id}.")
+        if all(key["revoked"] for key in keys.values()):
+            raise Failure(f"The key {key_id} is revoked already.")
+        lines = [f"Revocation of the key {key_id}"]
+        for fingerprint, key in sorted(keys.items()):
+            lines.append(f"  Key: {key['public_key'].split(' ')[0]} {fingerprint}"
+                         + (", revoked already" if key["revoked"] else ""))
+        lines += ["  The issuer puts it into the user KRL: within one revocation fetch, about 15 minutes, it logs "
+                  "in and uploads nowhere, and the issuer renews nothing for it from now on. The systems are "
+                  "not touched.",
+                  "  There is no undo (ADR 0010): a replacement key is enrolled with hd-manager enrol-key under "
+                  "a new Key ID."]
+        print("\n".join(lines))
+        if not confirm(ask, f"Sign this revocation of {key_id} and send it to the issuer?"):
+            raise Failure("The revocation was not confirmed; nothing was sent to the issuer.")
+        answer = issuer.request(settings, "revoke-key", {"key_id": key_id})
+    except Unreachable as error:
+        raise without_issuer("A revocation", error)
+    print(f"Revoked the key {key_id}; {counters_line(answer)}.")
+    for path in matching_handles(settings, set(keys)):
+        print(f"{path} of key_handles is that key: take it out of key_handles.")
+    return answer
+
+
 def push_keys(settings, targets, remote_class=Remote, issuer=None, domain=None, now=None):
     """hd-manager push-keys: writes manager_keys into the settings of each system over ssh
     (ENR-12). With all, every system with a valid machine certificate in the issuance log. Returns
@@ -1031,7 +1214,7 @@ def list_jobs(settings, host=None):
 def main():
     parser = argparse.ArgumentParser(description="Make the jobs of the estate, sign them with the manager key "
                                      "and send them to the hyprdebian dashboard, and enrol the systems of the "
-                                     "estate at the issuer.")
+                                     "estate at the issuer, and cut them off and revoke the owner's keys there.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("key", help="make the manager key when there is none, and print its public key")
     schedule_parser = commands.add_parser("schedule", help="make, sign and send a job for each host")
@@ -1058,6 +1241,10 @@ def main():
     push_parser = commands.add_parser("push-keys", help="write manager_keys into the settings of systems")
     push_parser.add_argument("targets", metavar="host", nargs="+",
                              help="the hosts, or all for every system enrolled at the issuer")
+    cut_parser = commands.add_parser("cut-off", help="revoke every certificate of a system; there is no undo")
+    cut_parser.add_argument("host", help="its host name, without the domain")
+    revoke_parser = commands.add_parser("revoke-key", help="revoke a FIDO2 key of the owner; there is no undo")
+    revoke_parser.add_argument("key_id", metavar="key-ID", help="its Key ID, <user>@<key name>")
     args = parser.parse_args()
 
     try:
@@ -1078,6 +1265,10 @@ def main():
             return enrol(settings, args.host, args.address, args.dev, args.replace)
         elif args.command == "enrol-key":
             enrol_key(settings, args.public_key, args.key_id)
+        elif args.command == "cut-off":
+            cut_off(settings, args.host)
+        elif args.command == "revoke-key":
+            revoke_key(settings, args.key_id)
         else:
             return push_keys(settings, args.targets)
     except Failure as error:

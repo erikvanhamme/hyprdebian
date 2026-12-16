@@ -1,7 +1,7 @@
 ## Introduction
 The package `hd-manager` makes a system a manager of the estate: it makes the jobs, signs them with the manager key and sends them to the dashboard, see [hd-dashboard](hd-dashboard.md#jobs), which hands them out to the agents of [hd-agent](hd-agent.md). An agent only runs a job that is signed by one of its `manager_keys`, see [ADR 0001](../adr/0001-jobs-signed-by-manager.md). The estate can have several managers; they share one sequence of job numbers.
 
-A manager also enrols the systems in the estate, see [Enrolment](#enrolment): it checks their host key against the console, pushes the anchors and `manager_keys`, and sends the requests of their certificates, signed with the manager key, to the issuer of [hd-ca](hd-ca.md). The issuer makes a certificate for a new identity only on such a request (CA-9). `enrol-key` enrols a FIDO2 key of the owner, and `push-keys` writes a changed `manager_keys` into the systems.
+A manager also enrols the systems in the estate, see [Enrolment](#enrolment): it checks their host key against the console, pushes the anchors and `manager_keys`, and sends the requests of their certificates, signed with the manager key, to the issuer of [hd-ca](hd-ca.md). The issuer makes a certificate for a new identity only on such a request (CA-9). `enrol-key` enrols a FIDO2 key of the owner, and `push-keys` writes a changed `manager_keys` into the systems. `cut-off` revokes every certificate of a system and `revoke-key` one FIDO2 key of the owner, both without undo, see [Cut-offs and revocations](#cut-offs-and-revocations).
 
 `hd-manager` runs as the user, never as root. The manager key is a passphrase-protected Ed25519 key in `~/.ssh`, and the settings are those of the user, in `~/.config/hyprdebian/config.json`. Installing the package sets nothing up.
 
@@ -29,6 +29,7 @@ packages/hd-manager/deb/control
 packages/hd-manager/man/hd-manager.1
 packages/hd-manager/tests/test_manager.py
 packages/hd-manager/tests/test_enrol.py
+packages/hd-manager/tests/test_revoke.py
 ```
 
 ## Setting up a manager
@@ -73,6 +74,8 @@ hd-manager jobs [<host>]
 hd-manager enrol <host> [--address <address>] [--dev] [--replace]
 hd-manager enrol-key <pubkey-file> <key ID>
 hd-manager push-keys <host>... | all
+hd-manager cut-off <host>
+hd-manager revoke-key <key ID>
 ```
 
 It exits with 0 on success, 1 on an error and 2 on wrong arguments. It refuses to run as root.
@@ -104,7 +107,7 @@ When another manager took the numbers in the meantime, the dashboard refuses the
 ## Enrolment
 `enrol <host>` enrols one system, a new install or one of 1.x, with the steps of ENR-6. The issuer is `https://ca.<domain>/`, the domain that of the key `hd-network` of this system, checked against the estate root of `anchors`; the system is reached at `<host>.<domain>`, or at `--address` when DNS does not know it yet.
 
-1. It fetches the issuance log of the issuer and checks its chain. `ssh-keyscan` gives the Ed25519 host key of the system, and `enrol` shows its fingerprint in the form of the banner of `hd-issue`, `SHA256:` and 43 characters. The owner compares the whole string with the console of the system and types `yes`; anything else stops it, and nothing has changed.
+1. It fetches the issuance log of the issuer and checks its chain. `ssh-keyscan` gives the Ed25519 host key of the system; a key in the host KRL of the issuer, that of a system that was cut off, is refused with the steps of [cut-off](#cut-off). `enrol` shows its fingerprint in the form of the banner of `hd-issue`, `SHA256:` and 43 characters. The owner compares the whole string with the console of the system and types `yes`; anything else stops it, and nothing has changed.
 2. All further connections use only that key, from a `known_hosts` file of their own with `StrictHostKeyChecking yes`, over one `ControlMaster`, so the login, with the password of the user on a new install or the owner's old key on 1.x, happens once.
 3. It copies with `scp`, into a temporary folder in the home of the user: the anchors, the current CRL file and KRLs fetched from `ca`, `manager_keys`, the keyrings of both repositories, the templates of the apt source and of the apt settings of the estate, and `hd-enrol-system` of its own hd-base.
 4. It runs `sudo python3 <folder>/hd-enrol-system prepare`, which refuses another host name or domain and makes the new keys on the system, see [hd-base](hd-base.md#enrolment).
@@ -127,8 +130,43 @@ hd-manager enrol new-box --address 192.168.1.57
 ### push-keys
 `push-keys <host>... | all` writes `manager_keys` of the settings into the settings of hd-agent, hd-dashboard and hd-ca on each system, those that are installed, over ssh as usual, one connection per host, with `hd-enrol-system push-keys`; it restarts hd-dashboard and hd-ca. `all` is every system with a valid machine certificate in the issuance log of the issuer (AUD-4). A host that fails is named at the end, and the command exits with 1.
 
+## Cut-offs and revocations
+A cut-off and the revocation of a key are permanent: nothing is ever taken off the lists of the issuer, see [ADR 0010](../adr/0010-cut-offs-are-permanent.md). Each command fetches the issuance log of the issuer and checks its chain, shows what it revokes, says that there is no undo, and on a `yes` sends a request signed with the manager key; anything else sends nothing. It prints the new CRL Number and `krl_version` of the issuer. Every system takes the new lists at its next revocation fetch, within about 15 minutes, see [hd-base](hd-base.md); `sudo systemctl start hd-revocation-fetch.service` on a system takes them at once.
+
+Both need the issuer (REV-14). With `ca` unreachable the command fails, names the error, and says that `ca` is restored first, from its backup on another VM host (CA-13); then run it again. A second run does no harm: a cut-off that went through finds nothing left to revoke.
+
+### cut-off
+`cut-off <host>` cuts a system off (REV-8): the issuer revokes every certificate of `<host>.<domain>` that has not expired, the machine and server certificates by serial in the CRL, the keys of its host certificate and of the upload certificate of a build server in the host and user KRL, writes the new lists at once and takes a new TLS context, so the system renews nothing from that moment. The summary lists each of them, the X.509 certificates by serial, the ssh keys by fingerprint, each key once with the end of its last certificate. The owner's FIDO2 keys are not touched, also not when they were used on that system. A name the issuer never certified, or whose certificates are all expired or revoked already, is refused before the question.
+
+Within one revocation fetch, `ssh <host>` from any system of the estate is refused, as the host KRL holds its host key, and the upload certificate of a build server no longer gets into `repo`. Connections from a manager to the system that are open, a session or a `ControlMaster`, are left alone (ACC-9): without agent forwarding the system gains nothing from them. ssh to the other systems works as before.
+
+`cut-off ca` is refused: a compromised issuer, `ca` or the VM host it runs on, follows the procedure of CA-12 from the offline vault, see [Offline vault](../HyprDebian/Offline%20vault.md#issuer-compromise).
+
+There is no way back for the old keys (REV-13): a system that was cut off comes back only by `hd-manager enrol <host> --replace`, which makes every key new and is approved again on a manager; its old keys count as compromised. Its host key is in the host KRL, so `enrol` refuses it before the question and names the steps below: install the system again, or make a new host key on its console, which the banner then shows:
+```
+sudo rm -f /etc/ssh/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key.pub /etc/ssh/ssh_host_ed25519_key-cert.pub
+sudo ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
+sudo systemctl restart ssh
+sudo hd-issue
+```
+
+Then `hd-manager enrol <host> --replace`. A system that was hardened takes the owner's certificates for the login of the enrolment, as those were not cut off. Retiring a machine is a cut-off too, followed by `hd-dashboard forget` if wanted.
+
+```
+hd-manager cut-off client
+```
+
+### revoke-key
+`revoke-key <key ID>` revokes a FIDO2 key of the owner (REV-11), one that `enrol-key` enrolled under that Key ID: the issuer puts its public key into the user KRL, so its login and upload certificates fail everywhere, from both the online and the standby user CA, and refuses every renewal for it. The systems are not touched. The summary shows the type and fingerprint of the key. A Key ID the issuer never certified for the owner, such as that of the upload key of a build server, which goes with a cut-off of the build server, and a key that is revoked already, are refused before the question. When the key is one of `key_handles`, the command says so: take it out there.
+
+A replacement key is enrolled with `enrol-key` under a new Key ID.
+
+```
+hd-manager revoke-key rsq@key-a
+```
+
 ## Tests
-The tests are in `packages/hd-manager/tests`: the settings, the times of `--at` and `--expires`, picking the hosts, and scheduling against a local test dashboard, `hd-dashboard` of this repository on a free local port: for hosts and for `all`, an upgrade and a reboot, a host with `hd-report`, sequence numbers from the clock, consecutive within a run, a sequence number that another manager takes in the meantime, a dashboard that has seen a number ahead of the clock, a counter of an older version that is neither read nor written, listing the jobs, and the passphrase of the manager key: a new key without one that `key` removes, a new key with one, the warning for an existing key without one and before signing, and the header of a key with and without a passphrase, of another type, on a security key and of a file that is no key. They sign the jobs with test keys that they make in a temporary directory, with a temporary `HOME`. The tests of `enrol`, `enrol-key` and `push-keys` in `test_enrol.py` run the issuer of `packages/hd-ca/lib` on a free port of localhost, as those of hd-base do, and stand in for ssh with a fake that runs the copy of `hd-enrol-system` that `enrol` pushed on a fake root: a 1.x and a 2.x system, a host key that is not confirmed or changed, another host name, a summary that is not confirmed, a name with valid certificates without and with `--replace`, one whose certificates are revoked, a re-run with a role added later, the key handles and `hd-ssh-cert renew` on a desktop, the login with a certificate before `hd-harden --ssh` and a failed login, key handles without certificates, no key handles and a failed hardening, which harden nothing, `enrol-key` and its Key ID used once, and `push-keys` to hosts and to `all`. The ssh command of that login runs with the real ssh against an `sshd` of the user on a free port that takes the same key in an `authorized_keys`: it logs in with the certificate, not with the key alone nor with a certificate of another CA for a key in the `authorized_keys`, and not to a host whose certificate is of another CA, for another name, or whose key is in the host KRL; it is skipped without `/usr/sbin/sshd`. They need Python, `ssh-keygen` and `openssl`:
+The tests are in `packages/hd-manager/tests`: the settings, the times of `--at` and `--expires`, picking the hosts, and scheduling against a local test dashboard, `hd-dashboard` of this repository on a free local port: for hosts and for `all`, an upgrade and a reboot, a host with `hd-report`, sequence numbers from the clock, consecutive within a run, a sequence number that another manager takes in the meantime, a dashboard that has seen a number ahead of the clock, a counter of an older version that is neither read nor written, listing the jobs, and the passphrase of the manager key: a new key without one that `key` removes, a new key with one, the warning for an existing key without one and before signing, and the header of a key with and without a passphrase, of another type, on a security key and of a file that is no key. They sign the jobs with test keys that they make in a temporary directory, with a temporary `HOME`. The tests of `enrol`, `enrol-key` and `push-keys` in `test_enrol.py` run the issuer of `packages/hd-ca/lib` on a free port of localhost, as those of hd-base do, and stand in for ssh with a fake that runs the copy of `hd-enrol-system` that `enrol` pushed on a fake root: a 1.x and a 2.x system, a host key that is not confirmed or changed, another host name, a summary that is not confirmed, a name with valid certificates without and with `--replace`, one whose certificates are revoked, a re-run with a role added later, the key handles and `hd-ssh-cert renew` on a desktop, the login with a certificate before `hd-harden --ssh` and a failed login, key handles without certificates, no key handles and a failed hardening, which harden nothing, `enrol-key` and its Key ID used once, and `push-keys` to hosts and to `all`. `test_revoke.py` runs `cut-off` and `revoke-key` against the same issuer: a cut-off of a build server, with its summary, a host key with two certificates named once, the question, the counters it prints, its machine and host certificates revoked, its host key in the host KRL and its upload key in the user KRL as `ssh-keygen -Q` checks them, a renewal refused, the owner's key left alone and a second cut-off that finds nothing; the revocation of one of two keys, the other one still renewed and the hint for `key_handles`; a yes that is not given, the refusals of `ca`, a wrong name, an unknown host and an unknown Key ID or one of a system, and an issuer that cannot be reached, before the question and between the question and the request; and a system that was cut off, whose old host key `enrol --replace` refuses with the steps for a new one, and which is enrolled again once it has one. The ssh command of that login runs with the real ssh against an `sshd` of the user on a free port that takes the same key in an `authorized_keys`: it logs in with the certificate, not with the key alone nor with a certificate of another CA for a key in the `authorized_keys`, and not to a host whose certificate is of another CA, for another name, or whose key is in the host KRL; it is skipped without `/usr/sbin/sshd`. They need Python, `ssh-keygen` and `openssl`:
 ```
 cd packages/hd-manager
 make test

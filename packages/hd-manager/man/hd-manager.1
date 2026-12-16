@@ -1,6 +1,6 @@
 .TH HD-MANAGER 1 "December 2026" "hd-manager" "HyprDebian"
 .SH NAME
-hd-manager \- make and sign the jobs of the hyprdebian estate, and enrol its systems
+hd-manager \- make and sign the jobs of the hyprdebian estate, and enrol and cut off its systems
 .SH SYNOPSIS
 .B hd-manager key
 .br
@@ -26,6 +26,12 @@ hd-manager \- make and sign the jobs of the hyprdebian estate, and enrol its sys
 .br
 .B hd-manager push-keys
 .IR host ...\ | \ all
+.br
+.B hd-manager cut-off
+.I host
+.br
+.B hd-manager revoke-key
+.I key-ID
 .SH DESCRIPTION
 .B hd-manager
 makes the jobs of the estate, signs them with the manager key and sends them
@@ -41,9 +47,9 @@ issuer of the Estate CA,
 .BI https://ca. domain /\fR,
 with requests signed with the manager key, see
 .BR hd-ca (8),
-and writes
+writes
 .B manager_keys
-into the systems.
+into the systems, and cuts systems off and revokes the owner's keys there.
 .I domain
 is the estate domain of this system, the key
 .B hd-network
@@ -210,6 +216,58 @@ system, those that are installed, over ssh, with
 With
 .BR all ,
 every system with a valid machine certificate in the issuance log.
+.TP
+.BI "cut-off " host
+Cut a system off: the issuer revokes every certificate of
+.IB host . domain
+that has not expired, the machine and server certificates by serial in the
+CRL, the keys of its host certificate and of the upload certificate of a
+build server in the host and user KRL, and the system renews nothing from
+that moment.
+The owner's FIDO2 keys are not touched.
+It lists what it revokes, says that there is no undo, and on a
+.B yes
+sends the request and prints the new CRL Number and
+.BR krl_version .
+Within one revocation fetch, about 15 minutes, ssh to the system is refused
+everywhere; open connections to it are left alone.
+A name without valid certificates is refused, and so is
+.BR ca :
+a compromised issuer follows the procedure of the offline vault.
+There is no undo: the system comes back only by
+.B enrol
+.I host
+.BR \-\-replace ,
+with new keys.
+Its old host key is in the host KRL, so
+.B enrol
+refuses it and names the commands that make a new one on its console;
+installing it again does the same.
+.TP
+.BI "revoke-key " key-ID
+Revoke a FIDO2 key of the owner, enrolled with
+.BR enrol-key :
+the issuer puts its public key into the user KRL, so it logs in and uploads
+nowhere within one revocation fetch, and renews nothing for it.
+It shows the key, says that there is no undo, and on a
+.B yes
+sends the request and prints the new CRL Number and
+.BR krl_version .
+When the key is one of
+.BR key_handles ,
+it says so.
+A replacement key is enrolled with
+.B enrol-key
+under a new Key ID.
+.PP
+.B cut-off
+and
+.B revoke-key
+need the issuer: with
+.B ca
+unreachable they fail and say that
+.B ca
+is restored first, from its backup; then run them again, which does no harm.
 .SH OPTIONS
 .TP
 .BR \-h ,\  \-\-help
@@ -333,6 +391,7 @@ The manager key.
 .BR hd-enrol-system (8),
 .BR hd-harden (8),
 .BR hd-agent (8),
+.BR hd-revocation-fetch (8),
 .BR hd-ssh-cert (1),
 .BR hd-config-update (1),
 .BR ssh-keygen (1)

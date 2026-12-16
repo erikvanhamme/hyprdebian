@@ -18,7 +18,9 @@ Description: HyprDebian manager of the jobs and the enrolments of the estate
  some systems or of all that run hd-agent,
  and hd-manager jobs lists the jobs and their states. hd-manager enrol
  enrols a system in the estate after a check of its host key on the console,
- enrol-key enrols a FIDO2 key of the owner, and push-keys writes manager_keys
- into the systems; the requests to the issuer of the Estate CA are signed
+ enrol-key enrols a FIDO2 key of the owner, push-keys writes manager_keys
+ into the systems, cut-off revokes every certificate of a system and
+ revoke-key a FIDO2 key of the owner; the requests to the issuer of the
+ Estate CA are signed
  with the manager key. It runs as the user,
  with the settings in the key hd-manager of ~/.config/hyprdebian/config.json.

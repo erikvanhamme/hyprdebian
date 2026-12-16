@@ -23,7 +23,8 @@
 #               ssh-keygen and openssl; test_manager.py runs
 #               ../hd-dashboard/hd-dashboard as a local test dashboard, and
 #               test_enrol.py the issuer of ../hd-ca/lib on a free port of
-#               localhost and ../hd-base/hd-enrol-system on a fake root
+#               localhost and ../hd-base/hd-enrol-system on a fake root, and
+#               test_revoke.py cut-off and revoke-key against that issuer
 #   make clean  remove build/
 
 BUILD := build
