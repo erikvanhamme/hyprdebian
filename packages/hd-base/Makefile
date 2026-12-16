@@ -83,6 +83,12 @@
 #                                             enrolment, which hd-manager
 #                                             enrol copies to the system
 #                                             and runs there with sudo
+#                 /usr/lib/hd-base/hd-estate-ssh
+#                                             writes the ssh config of
+#                                             the estate: the host
+#                                             certificate of sshd, and
+#                                             the client config and the
+#                                             host CA of ssh
 #                 /usr/share/initramfs-tools/hooks/hd-base
 #                                             initramfs/hd-base, which
 #                                             puts it and the hash of the
@@ -100,8 +106,9 @@
 #                 /usr/share/hd-base/templates/*
 #                                             the jinja2 templates in
 #                                             templates/, rendered by
-#                                             hd-link-repo, hd-harden and
-#                                             hd-enrol-system
+#                                             hd-link-repo, hd-harden,
+#                                             hd-enrol-system and
+#                                             hd-estate-ssh
 #                 /usr/share/hd-network/templates/*
 #                                             the jinja2 templates in
 #                                             templates/hd-network/,
@@ -152,7 +159,9 @@
 #                                             system, those that fetch
 #                                             the revocation lists and
 #                                             renew the certificates of
-#                                             the Estate CA, the zram
+#                                             the Estate CA, the path unit
+#                                             that runs hd-estate-ssh when
+#                                             its anchors change, the zram
 #                                             swap, the sysctls for it,
 #                                             the resolved config, and the
 #                                             .link files that name network
@@ -172,9 +181,11 @@
 #               there yet, makes the work lock, removes the files that dpkg leaves out from the
 #               packages installed before it, takes the group write
 #               permission off the conffiles on an upgrade from before 1.88 and
-#               enables the timers,
-#               deb/prerm, which stops the timers on a removal, deb/postrm,
-#               which undoes the diversions and masks the timers on a
+#               enables the timers and hd-estate-ssh.path and runs
+#               hd-estate-ssh,
+#               deb/prerm, which stops the timers and the path unit on a
+#               removal, deb/postrm,
+#               which undoes the diversions and masks them on a
 #               removal and unmasks the units on a purge, and deb/triggers,
 #               which has initramfs-tools rebuild the initramfs, so the .link
 #               files name the interfaces from the start of the boot, and
@@ -194,7 +205,7 @@
 #               password, which are skipped without it; those of
 #               hd-revocation-fetch, hd-cert-renew and hd-enrol-system run the
 #               issuer of ../hd-ca/lib on a free port of localhost, those of
-#               hd-enrol-system on a fake root; then compile each tests/test_*.cpp with
+#               hd-enrol-system and hd-estate-ssh on a fake root; then compile each tests/test_*.cpp with
 #               TEST_SOURCES into build/tests/, with make test-binaries in a
 #               container of hd-build:unstable, which it builds first, and
 #               run them on this computer, which needs libmd4c0 and the
@@ -237,7 +248,7 @@ BINARIES := hd-mdview
 SBIN_COMMANDS := hd-issue hd-link-repo hd-network-render \
 	hd-network-iface hd-network-bridge hd-network-domain hd-secboot hd-firmware hd-harden \
 	hd-zfs-passphrase hd-revocation-fetch hd-cert-renew
-# The command of the initrd, the script of enrolment, the initramfs-tools hook that puts it there, the script of init-top
+# The command of the initrd, the script of enrolment, the writer of the ssh config of the estate, the initramfs-tools hook that puts it there, the script of init-top
 # that checks the recovery password, and the conf-hook that sets the umask of the initrds.
 LIB_DIR := /usr/lib/$(DEB_NAME)
 INITRAMFS_HOOK_DIR := /usr/share/initramfs-tools/hooks
@@ -262,7 +273,7 @@ MANPAGES := man/hd-base.7 man/hd-up.1 man/hd-reboot-check.1 man/hd-reboot.1 man/
 	man/hd-network.7 man/hd-network-render.8 man/hd-network-iface.8 man/hd-network-bridge.8 \
 	man/hd-network-domain.8 \
 	man/hd-secboot.7 man/hd-secboot.8 \
-	man/hd-revocation-fetch.8 man/hd-cert-renew.8 man/hd-enrol-system.8
+	man/hd-revocation-fetch.8 man/hd-cert-renew.8 man/hd-enrol-system.8 man/hd-estate-ssh.8
 
 # The C++ tests: each tests/test_<name>.cpp is a binary of its own, linked with TEST_SOURCES, the
 # sources of hd-mdview but main.cpp. They are compiled in the build image of unstable.
@@ -302,7 +313,7 @@ $(PROGRAMS): $(BUILD)/%/programs: $(MDVIEW_SOURCES)
 
 # The package of each suite is built from a staged root in build/<suite>/deb. dpkg-deb makes all
 # files owned by root.
-$(DEBS): $(BUILD)/%/$(DEB_NAME)_$(DEB_VERSION)_$(ARCH).deb: $(BUILD)/%/programs $(VERSION_FILE) $(COMMANDS) $(SBIN_COMMANDS) hd-rollback hd-enrol-system $(INITRAMFS) $(TEMPLATES) $(NETWORK_TEMPLATES) \
+$(DEBS): $(BUILD)/%/$(DEB_NAME)_$(DEB_VERSION)_$(ARCH).deb: $(BUILD)/%/programs $(VERSION_FILE) $(COMMANDS) $(SBIN_COMMANDS) hd-rollback hd-enrol-system hd-estate-ssh $(INITRAMFS) $(TEMPLATES) $(NETWORK_TEMPLATES) \
 		lib/hd_network.py $(PYTHON_LIB) $(ETC) $(USR) deb/control deb/postinst deb/prerm deb/postrm deb/triggers \
 		$(MANPAGES)
 	rm -rf $(STAGE)
@@ -313,7 +324,7 @@ $(DEBS): $(BUILD)/%/$(DEB_NAME)_$(DEB_VERSION)_$(ARCH).deb: $(BUILD)/%/programs 
 	install -m 0755 $(COMMANDS) $(STAGE)/usr/bin/
 	install -m 0755 $(addprefix $(BUILD)/$*/programs/,$(BINARIES)) $(STAGE)/usr/bin/
 	install -m 0755 $(SBIN_COMMANDS) $(STAGE)/usr/sbin/
-	install -m 0755 hd-rollback hd-enrol-system $(STAGE)$(LIB_DIR)/
+	install -m 0755 hd-rollback hd-enrol-system hd-estate-ssh $(STAGE)$(LIB_DIR)/
 	install -m 0755 initramfs/hd-base $(STAGE)$(INITRAMFS_HOOK_DIR)/hd-base
 	install -m 0755 initramfs/hd-recovery $(STAGE)$(INITRAMFS_SCRIPT_DIR)/hd-recovery
 	install -m 0644 initramfs/hd-base-umask $(STAGE)$(INITRAMFS_CONF_DIR)/hd-base

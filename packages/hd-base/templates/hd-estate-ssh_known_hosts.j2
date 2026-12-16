@@ -1,0 +1,6 @@
+# Written by hd-estate-ssh of hd-base: the online and the standby host CA of the estate (SSH-2),
+# from the anchors. It is written again when the anchors change, so edits here do not last; see
+# hd-estate-ssh(8).
+{% for key in keys %}
+@cert-authority *.{{ domain }} {{ key }}
+{% endfor %}

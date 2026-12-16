@@ -83,6 +83,8 @@ on a system in an estate,
 the system's half of an enrolment, which
 .BR hd-manager (1)
 copies to the system and runs there,
+.BR hd-estate-ssh (8),
+which writes the ssh config of the estate,
 .BR hd-mdview (1),
 which shows a markdown file readably in the terminal, and
 the files
@@ -242,6 +244,29 @@ replaces the lists and puts the root in the store of the system with
 a purge of the package takes it out again.
 The server key and certificate of a role are in the folder of its service,
 readable by it alone.
+.TP
+.I /usr/lib/systemd/system/hd\-estate\-ssh.path
+Runs
+.BR hd-estate-ssh (8)
+whenever the host CA, the host KRL or the host certificate changes; the
+postinst runs it on every installation and upgrade too.
+In an estate it writes
+.IR /etc/ssh/sshd_config.d/05\-hd\-host\-certificate.conf ,
+with which sshd offers only its Ed25519 host key with the host certificate,
+.IR /etc/ssh/ssh_known_hosts ,
+with the online and the standby host CA for
+.BI *. domain\fR,
+and
+.IR /etc/ssh/ssh_config.d/20\-hd\-estate.conf ,
+with which
+.B ssh client
+connects to
+.BI client. domain\fR,
+a host in the host KRL is refused, and a host of the estate is trusted only
+through its certificate, never through a personal
+.IR known_hosts ;
+a host outside the domain keeps trust on first use.
+Outside an estate it writes nothing, and removes what it wrote.
 .TP
 .I /usr/lib/systemd/system/getty@.service.d/numlock.conf
 Turns Num Lock on for a console before its login prompt shows, with
@@ -619,6 +644,14 @@ the apt settings of the repositories of an estate, of
 and
 .BR hd-enrol-system .
 .TP
+.I /usr/share/hd-base/templates/hd\-estate\-sshd.conf.j2
+.TQ
+.I /usr/share/hd-base/templates/hd\-estate\-ssh.conf.j2
+.TQ
+.I /usr/share/hd-base/templates/hd\-estate\-ssh_known_hosts.j2
+The templates of the ssh config of the estate, of
+.BR hd-estate-ssh .
+.TP
 .I /usr/share/hd-base/templates/hd\-harden\-sshd.conf.j2
 .TQ
 .I /usr/share/hd-base/templates/hd\-harden\-sysctl.conf.j2
@@ -687,6 +720,23 @@ The estate root in the store of the system.
 .TP
 .I /var/lib/hd\-cert\-renew/state.json
 The certificates of the system and the result of their last renewal.
+.TP
+.I /usr/lib/hd\-base/hd\-estate\-ssh
+.TQ
+.I /usr/lib/systemd/system/hd\-estate\-ssh.path
+.TQ
+.I /usr/lib/systemd/system/hd\-estate\-ssh.service
+Write the ssh config of the estate when its anchors change; see
+.BR hd-estate-ssh (8).
+.TP
+.I /etc/ssh/sshd_config.d/05\-hd\-host\-certificate.conf
+.TQ
+.I /etc/ssh/ssh_config.d/20\-hd\-estate.conf
+.TQ
+.I /etc/ssh/ssh_known_hosts
+The ssh config of the estate, written by
+.BR hd-estate-ssh (8);
+not files of the package.
 .TP
 .I /usr/lib/hd\-base/hd\-rollback
 .TQ
@@ -794,6 +844,7 @@ at boot; the installation of the package makes it too.
 .BR hd-revocation-fetch (8),
 .BR hd-cert-renew (8),
 .BR hd-enrol-system (8),
+.BR hd-estate-ssh (8),
 .BR hd-config (7),
 .BR hd-network (7),
 .BR hd-secboot (7),

@@ -134,7 +134,10 @@ class TestInstall(Enrolment):
     def test_a_whole_enrolment(self):
         root, folder = self.new_root(name="build", packages=["hd-base", "hd-agent", "hd-buildserver"])
         root.add_timers()
-        request = self.enrol_root(root, folder)
+        root.write("usr/lib/hd-base/hd-estate-ssh", "#!/bin/sh\n", 0o755)
+        request = self.prepare(root, folder)
+        code, output = self.install(root, folder, self.sign(request))
+        self.assertEqual(code, 0, output)
         name = f"build.{DOMAIN}"
         for file_name in ("estate-root.pem", "host-ca.pub", "user-ca.pub", "crl.pem", "host.krl", "user.krl"):
             with open(root.path(f"etc/hyprdebian/ca/{file_name}"), "rb") as f:
@@ -187,6 +190,12 @@ class TestInstall(Enrolment):
         self.assertIn(["/usr/bin/systemctl", "enable", "--now", "hd-cert-renew.timer", "hd-revocation-fetch.timer"],
                       root.commands)
         self.assertFalse(root.exists("etc/hyprdebian/ca/pending"))
+
+        # The ssh config of the estate, by hd-estate-ssh of the system, once the host certificate
+        # is installed (SSH-1, SSH-2).
+        self.assertGreater(root.commands.index(["/usr/lib/hd-base/hd-estate-ssh"]),
+                           root.commands.index(["/usr/bin/systemctl", "try-reload-or-restart", "ssh.service"]))
+        self.assertIn("The ssh config of the estate is in place.", output)
 
     def test_dev_and_the_suite_of_the_source(self):
         root, folder = self.new_root(suite="trixie", sources=True)
@@ -241,6 +250,8 @@ class TestInstall(Enrolment):
         code, output = self.install(root, folder, self.sign(request))
         self.assertEqual(code, 0, output)
         self.assertIn("they come with the upgrade to 2.x", output)
+        self.assertIn("the ssh config of the estate comes with the upgrade to 2.x", output)
+        self.assertNotIn(["/usr/lib/hd-base/hd-estate-ssh"], root.commands)
         self.assertFalse(any(command[1:2] == ["enable"] for command in root.commands))
         self.assertEqual(json.loads(root.read("etc/hyprdebian/config.json"))["hd-network"]["domain"], DOMAIN)
 

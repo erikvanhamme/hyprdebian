@@ -32,8 +32,11 @@ hyprdebian-archive-keyring holds them already, the apt settings APT_CONF,
 with which apt trusts only the estate root for repo.<domain> and repo-dev.<domain> and checks the
 CRL file (TLS-4), and the apt source hyprdebian.sources for https://repo.<domain>/, or
 https://repo-dev.<domain>/ with --dev; the
-owner's FIDO2 key handles in <folder>/keys into the ~/.ssh of the user who ran sudo; and it enables
-hd-cert-renew.timer and hd-revocation-fetch.timer where hd-base has them (2.3 and later).
+owner's FIDO2 key handles in <folder>/keys into the ~/.ssh of the user who ran sudo; the ssh config
+of the estate, with hd-estate-ssh of the system where hd-base has it (2.9 and later; 1.x gets it with
+the upgrade): sshd with the host certificate, and the client config and the host CA of ssh
+(SSH-1 to SSH-3); and it enables hd-cert-renew.timer and hd-revocation-fetch.timer where hd-base
+has them (2.3 and later).
 
 push-keys writes <folder>/manager_keys into the same settings, for hd-manager push-keys (ENR-12).
 
@@ -96,6 +99,8 @@ STORE_FILE = "usr/local/share/ca-certificates/hyprdebian-estate-root.crt"
 DPKG_STATUS = "var/lib/dpkg/status"
 UNIT_DIRS = ["usr/lib/systemd/system", "lib/systemd/system"]
 TIMERS = ["hd-cert-renew.timer", "hd-revocation-fetch.timer"]
+# The command of hd-base that writes the ssh config of the estate.
+ESTATE_SSH = "usr/lib/hd-base/hd-estate-ssh"
 SSH_UNIT = "ssh.service"
 
 # The files the manager pushes.
@@ -779,6 +784,19 @@ def install(system, folder, dev=False):
     copied = install_key_handles(system, folder)
     if copied:
         system.say(f"Copied the key handles {', '.join(copied)} into ~/.ssh of {system.user}.")
+
+    # The ssh config of the estate, now that the host certificate, the anchors and the domain are
+    # there.
+    if os.path.exists(system.path(ESTATE_SSH)):
+        # It says only what it changed; hd-estate-ssh.path may have written it all already.
+        lines = system.command(["/" + ESTATE_SSH]).splitlines()
+        for line in lines:
+            system.say(line)
+        if not lines:
+            system.say("The ssh config of the estate is in place.")
+    else:
+        system.say("This hd-base has no hd-estate-ssh: the ssh config of the estate comes with the "
+                   "upgrade to 2.x.")
 
     timers = [timer for timer in TIMERS if system.unit_exists(timer)]
     if timers:

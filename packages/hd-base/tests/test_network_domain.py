@@ -331,7 +331,7 @@ class TestPostinstDomainOnce(unittest.TestCase):
 
     def configure(self, previous):
         steps = ['mask_units', 'empty_motd', 'unmask_units', 'rename_sources', 'remove_excluded',
-                 'fix_modes', 'link_resolv_conf', 'divert', 'enable_timers', 'fill_domain',
+                 'fix_modes', 'link_resolv_conf', 'divert', 'enable_units', 'fill_domain',
                  'https_sources']
         mocks = {}
         with contextlib.ExitStack() as stack:

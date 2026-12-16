@@ -1,7 +1,7 @@
 #!/bin/sh
 # prerm of hd-base: stops the timers that scrub and trim the ZFS pools, upgrade the system, fetch
-# the revocation lists and renew the certificates, and a scrub, trim, fetch or renewal that is
-# being started, when the package is removed. hd-up.service is left
+# the revocation lists and renew the certificates, the path unit that writes the ssh config of the
+# estate, and a scrub, trim, fetch or renewal that is being started, when the package is removed. hd-up.service is left
 # running: the removal may be part of the upgrade it runs.
 set -e
 
@@ -11,7 +11,7 @@ fi
 
 if [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then
     deb-systemd-invoke stop hd-zfs-scrub.timer hd-zfs-trim.timer hd-up.timer \
-        hd-revocation-fetch.timer hd-cert-renew.timer \
+        hd-revocation-fetch.timer hd-cert-renew.timer hd-estate-ssh.path \
         hd-zfs-scrub.service hd-zfs-trim.service \
         hd-revocation-fetch.service hd-cert-renew.service > /dev/null || true
 fi

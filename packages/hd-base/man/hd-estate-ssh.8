@@ -1,0 +1,148 @@
+.TH HD-ESTATE-SSH 8 "December 2026" "hd-base" "HyprDebian"
+.SH NAME
+hd-estate-ssh \- write the ssh config of the estate
+.SH SYNOPSIS
+.B /usr/lib/hd-base/hd-estate-ssh
+.SH DESCRIPTION
+.B hd-estate-ssh
+writes the ssh config of a system in the estate: sshd offers only its Ed25519
+host key with the host certificate of the estate, and ssh trusts a host of the
+estate only through a certificate of the host CA.
+It is not run by hand.
+The postinst of hd-base runs it on every installation and upgrade, the
+enrolment script
+.BR hd-enrol-system (8)
+runs it once the host certificate is installed, and
+.B hd-estate-ssh.path
+runs it through
+.B hd-estate-ssh.service
+whenever
+.IR /etc/hyprdebian/ca/host-ca.pub ,
+.I /etc/hyprdebian/ca/host.krl
+or
+.I /etc/ssh/ssh_host_ed25519_key-cert.pub
+changes, as
+.B hd-ca init
+on
+.BR ca ,
+enrolment,
+.BR hd-revocation-fetch (8)
+and
+.BR hd-cert-renew (8)
+make them.
+Each run writes what the system has now: a second run changes nothing.
+.PP
+Once the estate root
+.I /etc/hyprdebian/ca/estate-root.pem
+is installed and the host key
+.I /etc/ssh/ssh_host_ed25519_key
+and its certificate are there, it writes
+.IR /etc/ssh/sshd_config.d/05\-hd\-host\-certificate.conf ,
+with
+.B HostKey
+and
+.B HostCertificate
+of that key.
+With a
+.B HostKey
+set, sshd loads no other host key, and the postinst of openssh-server makes no
+other one; enrolment deletes the old ones.
+A changed file is checked with
+.BR "sshd \-t" ,
+put back when sshd refuses it, and
+.B ssh.service
+is reloaded.
+.PP
+Once the estate root is installed, the estate domain is set in the key
+.B hd-network
+of
+.IR /etc/hyprdebian/config.json ,
+and
+.I host-ca.pub
+and
+.I host.krl
+are in
+.IR /etc/hyprdebian/ca ,
+it writes, for the domain
+.IR domain :
+.TP
+.I /etc/ssh/ssh_known_hosts
+.BI "@cert-authority *." domain
+for each key of
+.IR host-ca.pub ,
+the online and the standby host CA.
+.TP
+.I /etc/ssh/ssh_config.d/20\-hd\-estate.conf
+.B CanonicalizeHostname yes
+with
+.B CanonicalDomains
+.I domain
+and
+.BR "CanonicalizeMaxDots 0" ,
+so
+.B ssh client
+connects to
+.BI client. domain\fR;
+.B RevokedHostKeys
+.IR /etc/hyprdebian/ca/host.krl ,
+so a host key or host certificate in the host KRL is refused; and for
+.BI *. domain
+.B StrictHostKeyChecking yes
+and
+.BR "UserKnownHostsFile none" ,
+so a personal
+.I known_hosts
+entry does not count for a host of the estate and a host without a valid
+certificate is refused.
+A host outside the domain, such as a live ISO or GitHub, keeps trust on first
+use.
+.PP
+ssh refuses every host while
+.B RevokedHostKeys
+names a file that is not there, so this config is written only once
+.I host.krl
+is installed, which is then replaced only by a rename.
+.I ssh_known_hosts
+is written before the config.
+ssh takes the first value it reads, and
+.I ~/.ssh/config
+comes before the files of
+.IR /etc/ssh/ssh_config.d .
+.PP
+Without what a file needs, the file is removed, so a system outside an estate
+keeps the ssh config of Debian.
+Every file it writes starts with
+.BR "# Written by hd-estate-ssh of hd-base" ;
+an
+.I ssh_known_hosts
+without that line is left alone outside the estate and replaced in it.
+Every file is written through a temporary file and a rename, mode 0644.
+A purge of hd-base removes the files that start with that line.
+.SH EXIT STATUS
+0 when the files are as the system needs them; 1 when
+.I host-ca.pub
+holds a line that is no key, which leaves the client config as it was, or sshd
+refuses its drop-in.
+.SH FILES
+.TP
+.I /usr/share/hd-base/templates/hd\-estate\-sshd.conf.j2
+.TQ
+.I /usr/share/hd-base/templates/hd\-estate\-ssh.conf.j2
+.TQ
+.I /usr/share/hd-base/templates/hd\-estate\-ssh_known_hosts.j2
+The templates of the three files.
+.TP
+.I /usr/lib/systemd/system/hd-estate-ssh.path
+.TQ
+.I /usr/lib/systemd/system/hd-estate-ssh.service
+The path unit and its service; journalctl \-u hd-estate-ssh.service shows what
+each run did.
+.SH SEE ALSO
+.BR ssh_config (5),
+.BR sshd_config (5),
+.BR hd-enrol-system (8),
+.BR hd-cert-renew (8),
+.BR hd-revocation-fetch (8),
+.BR hd-base (7)
+.SH AUTHOR
+Erik Van Hamme <erik.vanhamme@gmail.com>

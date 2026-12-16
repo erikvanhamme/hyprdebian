@@ -1,6 +1,7 @@
 # Tests for the postinst of hd-base, which moves the Debian mirrors of debian.sources from http:// to
 # https:// once, on an upgrade from a version before HTTPS_SINCE, and leaves every other URI and
-# source alone. The file is one in a temporary folder; no command runs.
+# source alone, and that it runs hd-estate-ssh on every installation, without failing on it. The file
+# is one in a temporary folder; no command runs.
 
 import contextlib
 import importlib.machinery
@@ -126,22 +127,27 @@ class TestHttpsSources(unittest.TestCase):
 class TestHttpsSourcesOnce(unittest.TestCase):
     """main moves the sources on an upgrade from a version before HTTPS_SINCE only."""
 
+    estate_ssh_code = 0
+
     def configure(self, previous):
         steps = ['mask_units', 'empty_motd', 'unmask_units', 'rename_sources', 'remove_excluded',
-                 'fix_modes', 'link_resolv_conf', 'divert', 'enable_timers', 'fill_domain',
+                 'fix_modes', 'link_resolv_conf', 'divert', 'enable_units', 'fill_domain',
                  'https_sources']
         mocks = {}
         with contextlib.ExitStack() as stack:
             for step in steps:
                 mocks[step] = stack.enter_context(mock.patch.object(postinst, step))
             stack.enter_context(mock.patch.object(postinst.subprocess, 'run', self.fake_run))
-            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            self.out = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             argv = ['postinst', 'configure'] + ([previous] if previous else [])
             stack.enter_context(mock.patch.object(sys, 'argv', argv))
             postinst.main()
         return mocks['https_sources'].called
 
     def fake_run(self, command, **kwargs):
+        self.commands.append(command)
+        if command == [postinst.ESTATE_SSH]:
+            return Result(self.estate_ssh_code)
         if command[:2] == ['dpkg', '--compare-versions']:
             older = tuple(map(int, command[2].split('.'))) < tuple(map(int, command[4].split('.')))
             return Result(0 if older else 1)
@@ -153,8 +159,22 @@ class TestHttpsSourcesOnce(unittest.TestCase):
     def test_upgrade_from_since(self):
         self.assertFalse(self.configure(postinst.HTTPS_SINCE))
 
+    def setUp(self):
+        self.commands = []
+
     def test_first_installation(self):
         self.assertFalse(self.configure(''))
+
+    def test_the_ssh_config_of_the_estate_on_every_installation(self):
+        for previous in ('', '2.8', postinst.HTTPS_SINCE):
+            self.commands = []
+            self.configure(previous)
+            self.assertIn([postinst.ESTATE_SSH], self.commands, previous)
+
+    def test_a_failure_of_hd_estate_ssh_does_not_fail_the_installation(self):
+        self.estate_ssh_code = 1
+        self.configure('2.8')
+        self.assertIn('hd-estate-ssh failed', self.out.getvalue())
 
 
 if __name__ == '__main__':

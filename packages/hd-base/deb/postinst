@@ -5,8 +5,8 @@ the login banner in /etc/issue, generates the Secure Boot keys, removes the file
 out on HyprDebian from the packages installed before, takes the group write permission off the
 conffiles of older versions, and enables the timers that scrub and trim the ZFS pools, upgrade
 the system every week, and fetch the revocation lists and renew the certificates of the Estate
-CA. It also makes the lock file of the work lock, and moves the Debian sources
-to https once.
+CA, and the path unit that writes the ssh config of the estate. It also makes the lock file of the
+work lock, moves the Debian sources to https once, and writes the ssh config of the estate.
 
 The units are masked on the first installation only, or on an upgrade from a version before
 MASKED_SINCE, which did not mask them, so a unit that the admin unmasked stays unmasked on later
@@ -59,6 +59,12 @@ installation, or on the upgrade that brings them, by their preset, and keep the 
 the admin gave them over upgrades. The unmask undoes the mask of a removal, see the postrm. The
 services of the last two do nothing until the estate root is installed, so they run on every
 system and start their work once enrolment or hd-ca init installs the anchors.
+
+hd-estate-ssh.path gets the same steps. It runs hd-estate-ssh whenever the host CA, the host KRL or
+the host certificate changes. The postinst also runs hd-estate-ssh on every installation and
+upgrade, so a system enrolled under 1.x gets the ssh config of the estate with the upgrade to 2.x,
+and a changed template takes effect; without the estate root it writes nothing. A failure there is
+reported and does not fail the installation: the files of the last good run stay.
 
 Versions before 1.85 installed the files of etc/ with the mode of the checkout, which a umask
 of 002 left group-writable. They are conffiles, and dpkg leaves a conffile whose content did not
@@ -155,9 +161,10 @@ MODES_SINCE = "1.88"
 INITRDS_SINCE = "1.133"
 INITRDS_TRIGGER = "hd-base-initrds"
 
-# The timers of hd-base.
-TIMERS = ["hd-zfs-scrub.timer", "hd-zfs-trim.timer", "hd-up.timer", "hd-revocation-fetch.timer",
-          "hd-cert-renew.timer"]
+# The timers and the path unit of hd-base, and the command the path unit runs.
+UNITS = ["hd-zfs-scrub.timer", "hd-zfs-trim.timer", "hd-up.timer", "hd-revocation-fetch.timer",
+         "hd-cert-renew.timer", "hd-estate-ssh.path"]
+ESTATE_SSH = "/usr/lib/hd-base/hd-estate-ssh"
 
 # The first version of hd-base with the estate domain in the settings of hd-network, the config
 # that holds them, and the command that sets it.
@@ -383,8 +390,8 @@ def fix_modes():
             print(f"Took the write permission of the group and others off {path}.")
 
 
-def enable_timers():
-    for unit in TIMERS:
+def enable_units():
+    for unit in UNITS:
         subprocess.run(["deb-systemd-helper", "unmask", unit], stdout=subprocess.DEVNULL)
         if subprocess.run(["deb-systemd-helper", "--quiet", "was-enabled", unit]).returncode == 0:
             subprocess.run(["deb-systemd-helper", "enable", unit], stdout=subprocess.DEVNULL)
@@ -393,7 +400,7 @@ def enable_timers():
 
     if not os.environ.get("DPKG_ROOT") and os.path.isdir("/run/systemd/system"):
         subprocess.run(["systemctl", "--system", "daemon-reload"], check=True)
-        subprocess.run(["deb-systemd-invoke", "restart", *TIMERS], check=True)
+        subprocess.run(["deb-systemd-invoke", "restart", *UNITS], check=True)
 
 
 def main():
@@ -438,7 +445,9 @@ def main():
     divert(ISSUE, ISSUE_DIVERTED)
     subprocess.run(["/usr/sbin/hd-issue"], check=True)
     subprocess.run(["/usr/sbin/hd-secboot", "--generate"], check=True)
-    enable_timers()
+    enable_units()
+    if subprocess.run([ESTATE_SSH]).returncode != 0:
+        print("hd-estate-ssh failed; the ssh config of the estate is as it was.")
     if previous != "" and older_than(previous, INITRDS_SINCE):
         subprocess.run(["dpkg-trigger", "--no-await", INITRDS_TRIGGER], check=True)
         print("The initrds of all kernels are rebuilt once dpkg is done.")

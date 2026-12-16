@@ -66,6 +66,7 @@ R is read-only, U user-level, O owner-only. The man page of each command has its
 | `hd-zfs-passphrase` | Changes the passphrase of an encrypted ZFS pool; asks for it on a terminal. | O |
 | `hd-revocation-fetch` | Fetches the revocation lists of the Estate CA from `ca` and keeps only newer ones; its timer runs it every 15 minutes, once the anchors are in `/etc/hyprdebian/ca`. | `--status` R; the rest O |
 | `hd-enrol-system` | `/usr/lib/hd-base/hd-enrol-system`: the system's half of an enrolment, which `hd-manager enrol` and `push-keys` copy to a system and run there with sudo; never run by hand. | O |
+| `hd-estate-ssh` | `/usr/lib/hd-base/hd-estate-ssh`: writes the ssh config of the estate (sshd with the host certificate; `ssh_known_hosts` with the host CA and the client config that trusts `*.<domain>` only through it); the postinst, enrolment and `hd-estate-ssh.path` run it, never by hand. `journalctl -u hd-estate-ssh.service` R. | O |
 | `hd-cert-renew` | Renews the certificates of the Estate CA the system holds at two thirds of their lifetime; its timer runs it every 6 hours. | `--status` R; the rest O |
 | `hd-secboot` | The Secure Boot keys of the owner (`man 7 hd-secboot`). | `--status` R; the rest O |
 | `hd-issue` | Writes the login banner. | O |

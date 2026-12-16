@@ -1,0 +1,19 @@
+# Written by hd-estate-ssh of hd-base: the ssh client config of the estate (SSH-2, SSH-3).
+# It is written again when the anchors change, so edits here do not last; see hd-estate-ssh(8).
+# ssh takes the first value it reads: ~/.ssh/config comes before this file.
+
+# A name without a dot is the name of a host of the estate, in the domain {{ domain }}.
+CanonicalizeHostname yes
+CanonicalDomains {{ domain }}
+CanonicalizeMaxDots 0
+
+# A host key or host certificate in the host KRL is refused, for every host. The file is always
+# there once this config is, and is replaced only by a rename (SSH-14).
+RevokedHostKeys {{ krl }}
+
+# A host of the estate is trusted only through a certificate of the host CA, whose keys are in
+# the global known hosts: a personal known_hosts does not count, and a host without a valid
+# certificate is refused. A host outside the estate is taken on first use, as ssh does by default.
+Host *.{{ domain }}
+    StrictHostKeyChecking yes
+    UserKnownHostsFile none

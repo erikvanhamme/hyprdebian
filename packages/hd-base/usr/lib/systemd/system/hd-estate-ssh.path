@@ -1,0 +1,14 @@
+# Runs hd-estate-ssh.service whenever the host CA, the host KRL or the host certificate changes:
+# hd-ca init and enrolment install them, hd-revocation-fetch and hd-cert-renew replace them by a
+# rename. Installed by hd-base.
+[Unit]
+Description=Write the ssh Config of the Estate When Its Anchors Change
+Documentation=man:hd-estate-ssh(8)
+
+[Path]
+PathChanged=/etc/hyprdebian/ca/host-ca.pub
+PathChanged=/etc/hyprdebian/ca/host.krl
+PathChanged=/etc/ssh/ssh_host_ed25519_key-cert.pub
+
+[Install]
+WantedBy=paths.target

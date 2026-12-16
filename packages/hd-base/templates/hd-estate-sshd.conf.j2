@@ -1,0 +1,6 @@
+# Written by hd-estate-ssh of hd-base: sshd offers only its Ed25519 host key, with the host
+# certificate of the estate (SSH-1). It is written again when the anchors change, so edits here do
+# not last; see hd-estate-ssh(8). With a HostKey set, sshd loads no other host key, and the
+# postinst of openssh-server makes no other one.
+HostKey {{ host_key }}
+HostCertificate {{ certificate }}

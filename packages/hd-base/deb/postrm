@@ -1,15 +1,21 @@
 #!/bin/sh
 # postrm of hd-base: a removal puts back 10-uname and /etc/issue of base-files, which the postinst
-# diverted, and masks the timers of hd-base, whose unit files are gone, so that they keep their
-# enabled state for a reinstall. A purge also unmasks the units that the postinst masked, forgets
-# the state of the timers, and takes the estate root out of the store of the system. Written for
-# sh, as python3 may be gone by then.
+# diverted, and masks the timers and the path unit of hd-base, whose unit files are gone, so that
+# they keep their enabled state for a reinstall. A purge also unmasks the units that the postinst
+# masked, forgets the state of the timers and the path unit, takes the estate root out of the store
+# of the system and removes the ssh config of the estate that hd-estate-ssh wrote. Written for sh,
+# as python3 may be gone by then.
 set -e
 
 UNAME=/etc/update-motd.d/10-uname
 ISSUE=/etc/issue
 ESTATE_ROOT=/usr/local/share/ca-certificates/hyprdebian-estate-root.crt
-TIMERS="hd-zfs-scrub.timer hd-zfs-trim.timer hd-up.timer hd-revocation-fetch.timer hd-cert-renew.timer"
+UNITS="hd-zfs-scrub.timer hd-zfs-trim.timer hd-up.timer hd-revocation-fetch.timer hd-cert-renew.timer
+    hd-estate-ssh.path"
+# The files of hd-estate-ssh, which start with its mark.
+ESTATE_SSH_FILES="/etc/ssh/sshd_config.d/05-hd-host-certificate.conf /etc/ssh/ssh_config.d/20-hd-estate.conf
+    /etc/ssh/ssh_known_hosts"
+ESTATE_SSH_MARK="# Written by hd-estate-ssh of hd-base"
 
 if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
     if [ -d /run/systemd/system ]; then
@@ -29,7 +35,7 @@ if [ "$1" = "remove" ] || [ "$1" = "abort-install" ] || [ "$1" = "disappear" ]; 
 fi
 
 if [ "$1" = "remove" ] && [ -x /usr/bin/deb-systemd-helper ]; then
-    for unit in $TIMERS; do
+    for unit in $UNITS; do
         deb-systemd-helper mask "$unit" > /dev/null || true
     done
 fi
@@ -37,6 +43,17 @@ fi
 if [ "$1" != "purge" ]; then
     exit 0
 fi
+
+# hd-estate-ssh wrote the ssh config of the estate; a file without its mark is not its own.
+for file in $ESTATE_SSH_FILES; do
+    if [ -f "$file" ]; then
+        case "$(head -n 1 "$file")" in
+            "$ESTATE_SSH_MARK"*)
+                rm -f "$file"
+                ;;
+        esac
+    fi
+done
 
 # hd-revocation-fetch put the estate root in the store of the system.
 if [ -f "$ESTATE_ROOT" ]; then
@@ -50,7 +67,7 @@ if [ -x /usr/bin/deb-systemd-helper ]; then
     for unit in systemd-firstboot.service rpcbind.socket rpcbind.service; do
         deb-systemd-helper unmask "$unit" > /dev/null || true
     done
-    for unit in $TIMERS; do
+    for unit in $UNITS; do
         deb-systemd-helper purge "$unit" > /dev/null || true
         deb-systemd-helper unmask "$unit" > /dev/null || true
     done

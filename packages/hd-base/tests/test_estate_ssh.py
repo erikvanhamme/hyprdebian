@@ -1,0 +1,350 @@
+# Tests for hd-estate-ssh, which writes the ssh config of the estate: the host certificate of sshd,
+# the client config and the host CA of ssh. On a fake folder: nothing written without the anchors,
+# the domain, host-ca.pub or host.krl, the files it removes and those it leaves, a run that changes
+# nothing, and a drop-in that sshd refuses. Then with the real ssh: the options ssh takes for a host
+# of the estate and for one outside it, and a connection to an sshd of the user on a free port with
+# the drop-in, through the certificate, refused once the host key is in the KRL, and refused for a
+# host without a certificate.
+
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(__file__)
+sys.path.insert(0, os.path.join(HERE, '..', 'lib'))
+sys.dont_write_bytecode = True
+
+from hyprdebian import estate  # noqa: E402
+
+
+def load_hd_estate_ssh():
+    # hd-estate-ssh has no .py extension, so the loader is given explicitly.
+    loader = importlib.machinery.SourceFileLoader('hd_estate_ssh', os.path.join(HERE, '..', 'hd-estate-ssh'))
+    spec = importlib.util.spec_from_loader('hd_estate_ssh', loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+estate_ssh = load_hd_estate_ssh()
+
+TEMPLATES = os.path.join(HERE, '..', 'templates')
+DOMAIN = 'hdtest.internal'
+SSH_KEYGEN = '/usr/bin/ssh-keygen'
+SSH = '/usr/bin/ssh'
+SSHD = '/usr/sbin/sshd'
+
+
+def run(command, **arguments):
+    return subprocess.run(command, capture_output=True, text=True, **arguments)
+
+
+def new_key(path, comment='key'):
+    run([SSH_KEYGEN, '-q', '-t', 'ed25519', '-N', '', '-C', comment, '-f', path], check=True)
+    with open(path + '.pub') as f:
+        return f.read().strip()
+
+
+class EstateSshCase(unittest.TestCase):
+    """A system in a temporary folder: anchors, configuration, host key and the files of ssh."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = self.tmp.name
+        self.anchors = estate.Anchors(self.path('ca'))
+        self.config = self.path('config.json')
+        self.host_key = self.path('ssh', 'ssh_host_ed25519_key')
+        self.sshd_conf = self.path('ssh', 'sshd_config.d', '05-hd-host-certificate.conf')
+        self.client_conf = self.path('ssh', 'ssh_config.d', '20-hd-estate.conf')
+        self.known_hosts = self.path('ssh', 'ssh_known_hosts')
+        os.makedirs(self.path('ssh'))
+        os.makedirs(self.path('cas'))
+        # The online and the standby host CA.
+        self.ca_keys = [new_key(self.path('cas', name), name) for name in ('host-ca', 'standby-host-ca')]
+        self.checks = []
+        self.check_ok = True
+        self.reloads = 0
+
+    def path(self, *names):
+        return os.path.join(self.dir, *names)
+
+    def write(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as f:
+            f.write(text)
+
+    def read(self, path):
+        with open(path) as f:
+            return f.read()
+
+    def enrol(self, domain=DOMAIN, krl=True, certificate=True, name='client'):
+        """Installs what enrolment installs: the anchors, the host KRL, the domain, and a host key
+        with its certificate of the online host CA."""
+        self.write(self.anchors.root(), 'root\n')
+        self.write(self.anchors.path('host-ca.pub'), ''.join(key + '\n' for key in self.ca_keys))
+        if krl:
+            run([SSH_KEYGEN, '-q', '-k', '-f', self.anchors.path('host.krl')], check=True)
+        self.write(self.config, json.dumps({'hd-network': {'domain': domain} if domain else {}}))
+        new_key(self.host_key, f'root@{name}')
+        if certificate:
+            self.sign(self.host_key + '.pub', name)
+
+    def sign(self, public, name, ca='host-ca'):
+        run([SSH_KEYGEN, '-q', '-s', self.path('cas', ca), '-I', f'{name}.{DOMAIN}', '-h',
+             '-n', f'{name},{name}.{DOMAIN}', '-V', '-5m:+1h', public], check=True)
+
+    def revoke(self, public):
+        run([SSH_KEYGEN, '-q', '-k', '-u', '-f', self.anchors.path('host.krl'), public], check=True)
+
+    def check(self):
+        self.checks.append(self.read(self.sshd_conf) if os.path.exists(self.sshd_conf) else None)
+        return self.check_ok
+
+    def reload(self):
+        self.reloads += 1
+
+    def run_it(self):
+        self.out = io.StringIO()
+        writer = estate_ssh.EstateSsh(
+            anchors=self.anchors, config_file=self.config, template_dir=TEMPLATES,
+            host_key=self.host_key, sshd_conf=self.sshd_conf, client_conf=self.client_conf,
+            known_hosts=self.known_hosts, lock_dir=self.path('ssh'), check=self.check,
+            reload=self.reload, out=self.out)
+        return writer.run()
+
+
+class TestFiles(EstateSshCase):
+
+    def test_nothing_without_the_anchors(self):
+        self.write(self.config, json.dumps({'hd-network': {'domain': DOMAIN}}))
+        new_key(self.host_key)
+        self.assertEqual(self.run_it(), 0)
+        for path in (self.sshd_conf, self.client_conf, self.known_hosts):
+            self.assertFalse(os.path.exists(path), path)
+        self.assertEqual((self.checks, self.reloads), ([], 0))
+        self.assertEqual(self.out.getvalue(), '')
+
+    def test_an_enrolled_system(self):
+        self.enrol()
+        self.assertEqual(self.run_it(), 0)
+        self.assertEqual(self.read(self.sshd_conf).splitlines()[-2:],
+                         [f'HostKey {self.host_key}', f'HostCertificate {self.host_key}-cert.pub'])
+        client = self.read(self.client_conf)
+        for line in ('CanonicalizeHostname yes', f'CanonicalDomains {DOMAIN}', 'CanonicalizeMaxDots 0',
+                     f'RevokedHostKeys {self.anchors.path("host.krl")}', f'Host *.{DOMAIN}',
+                     '    StrictHostKeyChecking yes', '    UserKnownHostsFile none'):
+            self.assertIn(line + '\n', client)
+        lines = [line for line in self.read(self.known_hosts).splitlines() if not line.startswith('#')]
+        self.assertEqual(lines, [f'@cert-authority *.{DOMAIN} {" ".join(key.split()[:2])}'
+                                 for key in self.ca_keys])
+        for path in (self.sshd_conf, self.client_conf, self.known_hosts):
+            self.assertTrue(self.read(path).startswith(estate_ssh.MARK), path)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o644, path)
+        # sshd checked the new drop-in, then it was reloaded.
+        self.assertEqual(len(self.checks), 1)
+        self.assertIsNotNone(self.checks[0])
+        self.assertEqual(self.reloads, 1)
+
+    def test_a_second_run_changes_nothing(self):
+        self.enrol()
+        self.assertEqual(self.run_it(), 0)
+        before = {path: os.stat(path).st_ino for path in (self.sshd_conf, self.client_conf, self.known_hosts)}
+        self.assertEqual(self.run_it(), 0)
+        self.assertEqual(self.out.getvalue(), '')
+        self.assertEqual(before, {path: os.stat(path).st_ino for path in before})
+        self.assertEqual((len(self.checks), self.reloads), (1, 1))
+
+    def test_no_client_config_without_the_krl(self):
+        """ssh refuses every host while RevokedHostKeys names a file that is not there (SSH-14)."""
+        self.enrol(krl=False)
+        self.assertEqual(self.run_it(), 0)
+        self.assertTrue(os.path.exists(self.sshd_conf))
+        self.assertFalse(os.path.exists(self.client_conf))
+        self.assertFalse(os.path.exists(self.known_hosts))
+        self.assertIn('host.krl', self.out.getvalue())
+
+    def test_no_client_config_without_the_domain(self):
+        self.enrol(domain=None)
+        self.assertEqual(self.run_it(), 0)
+        self.assertTrue(os.path.exists(self.sshd_conf))
+        self.assertFalse(os.path.exists(self.client_conf))
+        self.assertIn('the estate domain is not set', self.out.getvalue())
+
+    def test_no_sshd_drop_in_without_the_host_certificate(self):
+        self.enrol(certificate=False)
+        self.assertEqual(self.run_it(), 0)
+        self.assertFalse(os.path.exists(self.sshd_conf))
+        self.assertTrue(os.path.exists(self.client_conf))
+        self.assertEqual((self.checks, self.reloads), ([], 0))
+
+    def test_the_files_go_with_the_anchors(self):
+        self.enrol()
+        self.assertEqual(self.run_it(), 0)
+        os.remove(self.anchors.root())
+        self.assertEqual(self.run_it(), 0)
+        for path in (self.sshd_conf, self.client_conf, self.known_hosts):
+            self.assertFalse(os.path.exists(path), path)
+        # sshd checked and reloaded without the drop-in too.
+        self.assertEqual(self.checks, [self.checks[0], None])
+        self.assertEqual(self.reloads, 2)
+
+    def test_a_known_hosts_of_another_is_left_alone_outside_the_estate(self):
+        self.write(self.known_hosts, 'somehost ssh-ed25519 AAAA\n')
+        self.assertEqual(self.run_it(), 0)
+        self.assertEqual(self.read(self.known_hosts), 'somehost ssh-ed25519 AAAA\n')
+
+    def test_a_known_hosts_of_another_is_replaced_in_the_estate(self):
+        self.write(self.known_hosts, f'client.{DOMAIN} ssh-ed25519 AAAA\n')
+        self.enrol()
+        self.assertEqual(self.run_it(), 0)
+        self.assertNotIn('AAAA\n', self.read(self.known_hosts))
+        self.assertIn(f'Replacing {self.known_hosts}', self.out.getvalue())
+
+    def test_a_drop_in_that_sshd_refuses_is_put_back(self):
+        self.enrol()
+        self.write(self.sshd_conf, f'{estate_ssh.MARK}: old\n')
+        self.check_ok = False
+        self.assertEqual(self.run_it(), 1)
+        self.assertEqual(self.read(self.sshd_conf), f'{estate_ssh.MARK}: old\n')
+        self.assertEqual(self.reloads, 0)
+        self.assertIn('sshd does not accept', self.out.getvalue())
+        # The client config does not depend on sshd.
+        self.assertTrue(os.path.exists(self.client_conf))
+
+    def test_a_new_drop_in_that_sshd_refuses_is_removed(self):
+        self.enrol()
+        self.check_ok = False
+        self.assertEqual(self.run_it(), 1)
+        self.assertFalse(os.path.exists(self.sshd_conf))
+
+    def test_a_host_ca_that_is_no_key(self):
+        self.enrol()
+        self.assertEqual(self.run_it(), 0)
+        before = self.read(self.known_hosts)
+        self.write(self.anchors.path('host-ca.pub'), 'not a key\n')
+        self.assertEqual(self.run_it(), 1)
+        self.assertEqual(self.read(self.known_hosts), before)
+        self.assertIn('no ssh public key', self.out.getvalue())
+
+    def test_a_new_host_ca(self):
+        self.enrol()
+        self.assertEqual(self.run_it(), 0)
+        self.ca_keys = self.ca_keys[1:] + [new_key(self.path('cas', 'third'))]
+        self.write(self.anchors.path('host-ca.pub'), ''.join(key + '\n' for key in self.ca_keys))
+        self.assertEqual(self.run_it(), 0)
+        self.assertIn(' '.join(self.ca_keys[1].split()[:2]), self.read(self.known_hosts))
+        self.assertEqual(self.reloads, 1)
+
+
+@unittest.skipUnless(os.path.exists(SSH), 'ssh is not installed')
+class TestSsh(EstateSshCase):
+    """The client config with the real ssh, through a config file that includes it as the
+    ssh_config of Debian does."""
+
+    def setUp(self):
+        super().setUp()
+        self.enrol()
+        self.assertEqual(self.run_it(), 0)
+        self.user_known_hosts = self.path('user_known_hosts')
+        self.write(self.path('ssh_config'), '\n'.join([
+            f'Include {self.path("ssh", "ssh_config.d", "*.conf")}', '',
+            'Host *', f'    UserKnownHostsFile {self.user_known_hosts}',
+            f'    GlobalKnownHostsFile {self.known_hosts}', '']))
+
+    def options(self, host):
+        result = run([SSH, '-G', '-F', self.path('ssh_config'), host], check=True)
+        return dict(line.split(' ', 1) for line in result.stdout.splitlines() if ' ' in line)
+
+    def test_the_options_of_a_host_of_the_estate(self):
+        options = self.options(f'client.{DOMAIN}')
+        self.assertEqual((options['stricthostkeychecking'], options['userknownhostsfile']), ('true', 'none'))
+        self.assertEqual(options['revokedhostkeys'], self.anchors.path('host.krl'))
+        self.assertEqual(options['canonicaldomains'], DOMAIN)
+
+    def test_a_host_outside_the_estate_is_taken_on_first_use(self):
+        """SSH-3: ssh asks for a host outside the domain, and keeps it in the user's known_hosts."""
+        options = self.options('github.com')
+        self.assertEqual(options['stricthostkeychecking'], 'ask')
+        self.assertEqual(options['userknownhostsfile'], self.user_known_hosts)
+
+    @unittest.skipUnless(os.path.exists(SSHD), 'sshd is not installed')
+    def test_a_connection_through_the_certificate(self):
+        # The estate serves ssh on port 22; on another port ssh looks up [name]:port, so the
+        # connections name the host for the known hosts with HostKeyAlias.
+        port = self.sshd()
+
+        def connect(name='client'):
+            return run([SSH, '-F', self.path('ssh_config'), '-p', str(port), '-o', 'HostName=127.0.0.1',
+                        '-o', f'HostKeyAlias={name}.{DOMAIN}', '-o', 'BatchMode=yes',
+                        '-o', 'PreferredAuthentications=none', '-o', 'ConnectTimeout=10',
+                        f'nobody@{name}.{DOMAIN}', 'true'], timeout=30)
+
+        # The host key is checked through the certificate, and the login is refused after it.
+        result = connect()
+        self.assertIn('Permission denied', result.stderr)
+        self.assertNotIn('Host key verification failed', result.stderr)
+        # A personal known_hosts entry for another key does not count.
+        other = new_key(self.path('other'))
+        self.write(self.user_known_hosts, f'client.{DOMAIN} {other}\n')
+        self.assertIn('Permission denied', connect().stderr)
+        # The certificate is for client: another name is refused.
+        self.assertIn('Host key verification failed', connect('dash').stderr)
+        # The host key revoked: refused.
+        self.revoke(self.host_key + '.pub')
+        result = connect()
+        self.assertIn('Host key verification failed', result.stderr)
+        self.assertIn('revoked by file', result.stderr)
+
+    @unittest.skipUnless(os.path.exists(SSHD), 'sshd is not installed')
+    def test_a_host_of_the_estate_without_a_certificate_is_refused(self):
+        os.remove(self.host_key + '-cert.pub')
+        self.assertEqual(self.run_it(), 0)
+        port = self.sshd()
+        new_key(self.path('plain'))
+        result = run([SSH, '-F', self.path('ssh_config'), '-p', str(port), '-o', 'HostName=127.0.0.1',
+                      '-o', f'HostKeyAlias=client.{DOMAIN}', '-o', 'BatchMode=yes',
+                      '-o', 'PreferredAuthentications=none',
+                      f'nobody@client.{DOMAIN}', 'true'], timeout=30)
+        self.assertIn('Host key verification failed', result.stderr)
+
+    def sshd(self):
+        """sshd of the user on a free port, with the drop-in of hd-estate-ssh when there is one,
+        or the host key alone. Returns the port."""
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            port = probe.getsockname()[1]
+        lines = [f'Port {port}', 'ListenAddress 127.0.0.1', f'PidFile {self.dir}/sshd.pid', 'UsePAM no',
+                 'StrictModes no', 'AuthorizedKeysFile none', 'PasswordAuthentication no',
+                 'KbdInteractiveAuthentication no']
+        if os.path.exists(self.sshd_conf):
+            lines.insert(0, f'Include {self.sshd_conf}')
+        else:
+            lines.append(f'HostKey {self.host_key}')
+        self.write(self.path('sshd_config'), '\n'.join(lines) + '\n')
+        server = subprocess.Popen([SSHD, '-D', '-e', '-f', self.path('sshd_config')],
+                                  stderr=subprocess.PIPE, text=True)
+        self.addCleanup(server.stderr.close)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.terminate)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            with socket.socket() as connection:
+                if connection.connect_ex(('127.0.0.1', port)) == 0:
+                    return port
+            if server.poll() is not None:
+                self.skipTest(f'sshd does not run as this user: {server.stderr.read().strip()}')
+            time.sleep(0.1)
+        self.fail('sshd did not start')
+
+
+if __name__ == '__main__':
+    unittest.main()

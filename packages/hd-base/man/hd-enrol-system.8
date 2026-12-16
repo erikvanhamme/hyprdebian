@@ -176,7 +176,12 @@ into
 .I ~/.ssh
 of the user who ran
 .BR sudo ,
-leaving a file there with another content alone; enables
+leaving a file there with another content alone; writes the ssh config of
+the estate with
+.BR hd-estate-ssh (8)
+of the system, sshd with the host certificate and the client config and host
+CA of ssh, where hd-base has it (2.9 and later; on 1.x it comes with the
+upgrade); enables
 .B hd-cert-renew.timer
 and
 .B hd-revocation-fetch.timer
@@ -206,4 +211,5 @@ and
 .BR hd-cert-renew (8),
 .BR hd-revocation-fetch (8),
 .BR hd-issue (8),
+.BR hd-estate-ssh (8),
 .BR hd-base (7)
