@@ -1,0 +1,32 @@
+# Links the policy of Firefox that installs the estate root, or removes that link from a system
+# without the estate root. Started by hd-firefox-policy.path. Installed by hd-desktop.
+[Unit]
+Description=Give Firefox the Estate Root
+Documentation=man:hd-firefox-policy(8)
+
+# Runs as root: it writes in /etc/firefox, and nothing else. It runs to the end every time, so a
+# change during a run starts it again.
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/hd-desktop/hd-firefox-policy
+UMask=0022
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/firefox
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native

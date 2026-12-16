@@ -1,0 +1,11 @@
+# Runs hd-firefox-policy.service whenever the estate root is installed, replaced or removed:
+# enrolment and hd-ca init install it. Installed by hd-desktop.
+[Unit]
+Description=Give Firefox the Estate Root When It Changes
+Documentation=man:hd-firefox-policy(8)
+
+[Path]
+PathChanged=/etc/hyprdebian/ca/estate-root.pem
+
+[Install]
+WantedBy=paths.target

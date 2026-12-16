@@ -24,7 +24,7 @@ These were the packages `hd-art`, `hd-fonts`, `hd-menu`, `hd-theme`, `hd-screens
 
 It also installs the files that new users get in their home directory, the commands that the key bindings run, the menu of the application launcher, the dark theme for GTK applications and the sudoers rule of the mount menus.
 
-The package comes with the man pages `man 7 hd-desktop`, `man hd-desktop-render`, `man hd-launcher-cache`, `man hd-askpass`, `man hd-ssh-cert` and `man 8 hd-ssh-renew`. The man pages of the parts are listed on their pages.
+The package comes with the man pages `man 7 hd-desktop`, `man hd-desktop-render`, `man hd-launcher-cache`, `man hd-askpass`, `man hd-ssh-cert`, `man 8 hd-ssh-renew` and `man hd-firefox-policy`. The man pages of the parts are listed on their pages.
 
 ## Building the package
 The package is built from `packages/hd-desktop` in this repository:
@@ -68,6 +68,11 @@ packages/hd-desktop/usr/lib/systemd/system/hd-ssh-renew@.service
 packages/hd-desktop/usr/lib/systemd/user/hd-ssh-cert.service
 packages/hd-desktop/usr/lib/systemd/user/hd-ssh-cert.timer
 packages/hd-desktop/usr/share/hd-estate-ssh/client.d/hd-desktop.conf.j2
+packages/hd-desktop/hd-firefox-policy
+packages/hd-desktop/tests/test_firefox_policy.py
+packages/hd-desktop/usr/lib/systemd/system/hd-firefox-policy.path
+packages/hd-desktop/usr/lib/systemd/system/hd-firefox-policy.service
+packages/hd-desktop/usr/share/hd-desktop/firefox/policies.json
 packages/hd-desktop/templates/hd-theme/mako.j2
 packages/hd-desktop/etc/...
 packages/hd-desktop/usr/lib/systemd/system/greetd.service.d/hd-desktop.conf
@@ -85,11 +90,12 @@ packages/hd-desktop/man/hd-launcher-cache.1
 packages/hd-desktop/man/hd-askpass.1
 packages/hd-desktop/man/hd-ssh-cert.1
 packages/hd-desktop/man/hd-ssh-renew.8
+packages/hd-desktop/man/hd-firefox-policy.8
 ```
 
 The files of the parts are listed on their pages.
 
-`make test` runs the tests in `packages/hd-desktop/tests`, which need Python only; see [Mount menus](#mount-menus) and [Security keys and ssh](#security-keys-and-ssh).
+`make test` runs the tests in `packages/hd-desktop/tests`, which need Python only; see [Mount menus](#mount-menus), [Security keys and ssh](#security-keys-and-ssh) and [The estate root in Firefox](#the-estate-root-in-firefox).
 
 ## Booting into Hyprland
 greetd logs the user in to Hyprland on tty1 at the boot, without a password, with `uwsm start hyprland.desktop`. The output of Hyprland goes to `/var/log/hyprland.log`, which belongs to the user. greetd does this once per boot: after a logout from Hyprland, it starts the console on tty1 and stops.
@@ -244,6 +250,17 @@ hd-ssh-cert renew --force
 
 A new FIDO2 key is enrolled on a manager with `hd-manager enrol-key`; copy its key handle and `.pub` to `~/.ssh` of each desktop and run `hd-ssh-cert renew <key>` there. `make test` runs `hd-ssh-renew` and `hd-ssh-cert` against the real issuer of hd-ca on localhost, and the ssh config of the estate with the real ssh. See `man hd-ssh-cert`.
 
+## The estate root in Firefox
+In an estate, Firefox trusts the servers of the estate, such as `https://dash.<domain>/`, as the system store of [hd-base](hd-base.md) does (TLS-5 of the security spec). The name constraint of the estate root keeps it from vouching for any other name. hd-desktop ships the Firefox policy `/usr/share/hd-desktop/firefox/policies.json`:
+
+```
+{"policies": {"Certificates": {"Install": ["/etc/hyprdebian/ca/estate-root.pem"]}}}
+```
+
+Firefox reads the policy of the system at `/etc/firefox/policies/policies.json`, and at each start installs the root in the certificate store of the profile, where it stays. `hd-firefox-policy`, in `/usr/libexec/hd-desktop`, makes that file a symbolic link to the policy of hd-desktop once the estate root is installed, and removes the link, and the directory `/etc/firefox/policies` when it is empty, when the root is gone; so Firefox on a system outside an estate has no policy that names a file that is not there. The postinst runs it, and `hd-firefox-policy.path` runs it through `hd-firefox-policy.service` whenever `/etc/hyprdebian/ca/estate-root.pem` changes, as enrolment and `hd-ca init` install it. A `policies.json` that is not that link is the admin's own: it is left as it is, and the run says so in the journal; Firefox then gets no estate root from hd-desktop.
+
+There is no managed bookmark (TLS-9): after the first visit, typing `dash` in the address bar completes to the full name. `about:policies` in Firefox shows the policy it took. `make test` runs `hd-firefox-policy` in a temporary directory. See `man hd-firefox-policy`.
+
 ## Application launcher
 `SUPER + SPACE` opens the application launcher: the menu that `hd-launcher-cache` prints, in [hd-menu](hd-menu.md), 40% of the width and the height of the screen unless the key `hd-launcher` sets its size, see below. The application or item chosen is started with `uwsm app --`, as a systemd user unit of its own: its own cgroup, its output in the journal and a clean stop at the logout. The other applications of the key bindings, such as the terminal, the browser and VSCodium, are started with `uwsm app` too; the menus and short commands are not.
 
@@ -332,7 +349,7 @@ An upgrade from a version before 1.56 gives that user the two files `gtk.css`, a
 An upgrade from a version before 1.59 says to set `disable_hyprland_logo = true` in the `misc` section of `~/.config/hypr/hyprland.lua`, as in `/etc/skel`, and to run `hd-theme --apply`, so that Hyprland shows the colour `dark` of the theme instead of its logo until the wallpaper shows.
 
 ## Removing the package
-Removing the package removes the greetd config of `hd-desktop-render` and puts back the one of the package greetd, which logs nobody in. It stops `hd-ssh-renew.socket` and runs `hd-estate-ssh`, which takes the hook and the ControlMaster out of the ssh config of the estate; the certificates in `~/.ssh` stay. The files in `/etc/skel`, the dconf files, the sudoers rule, the apt hook and the menu of the launcher stay until the package is purged; the apt hook does nothing without `hd-launcher-cache`; the settings in `/etc/hyprdebian/config.json` and the caches and settings of the users in their home directories stay.
+Removing the package removes the greetd config of `hd-desktop-render` and puts back the one of the package greetd, which logs nobody in. It stops `hd-ssh-renew.socket` and `hd-firefox-policy.path`, removes the link of `hd-firefox-policy` in `/etc/firefox/policies`, and runs `hd-estate-ssh`, which takes the hook and the ControlMaster out of the ssh config of the estate; the certificates in `~/.ssh` stay. The files in `/etc/skel`, the dconf files, the sudoers rule, the apt hook and the menu of the launcher stay until the package is purged; the apt hook does nothing without `hd-launcher-cache`; the settings in `/etc/hyprdebian/config.json` and the caches and settings of the users in their home directories stay.
 
 ## Files
 | Path | Purpose |
@@ -361,6 +378,9 @@ Removing the package removes the greetd config of `hd-desktop-render` and puts b
 | `/usr/bin/hd-ssh-cert`, `/usr/lib/systemd/user/hd-ssh-cert.*` | Renews the owner's ssh certificates in `~/.ssh`, and its user timer. |
 | `/usr/libexec/hd-desktop/hd-ssh-renew`, `/usr/lib/systemd/system/hd-ssh-renew.socket`, `hd-ssh-renew@.service` | Asks the issuer for the owner's certificates of one key, for `hd-ssh-cert`. |
 | `/run/hd-ssh-renew.sock` | The socket of `hd-ssh-renew`, for the group `sudo`. |
+| `/usr/libexec/hd-desktop/hd-firefox-policy`, `/usr/lib/systemd/system/hd-firefox-policy.path`, `hd-firefox-policy.service` | Links the policy of Firefox that installs the estate root, when the root changes. |
+| `/usr/share/hd-desktop/firefox/policies.json` | The policy of Firefox that installs the estate root. |
+| `/etc/firefox/policies/policies.json` | The policy of Firefox: the link to the one of hd-desktop, on a system in an estate. |
 | `/usr/share/hd-estate-ssh/client.d/hd-desktop.conf.j2` | The ssh settings of the hosts of the estate that `hd-estate-ssh` adds to its client config: the hook of `hd-ssh-cert` and the ControlMaster. |
 | `/run/user/<uid>/ssh-<hash>` | The ControlMaster sockets of the connections to the hosts of the estate. |
 | `/etc/sudoers.d/hd-desktop` | Lets the group `sudo` run `hd-mount-helper` without a password. |

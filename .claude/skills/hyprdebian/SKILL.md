@@ -93,6 +93,7 @@ password; any other `ufw` command stays owner-only.
 | `hd-pipes` | The 3D pipes screensaver (`man 6 hd-pipes`). | `--window` U; the rest O |
 | `hd-logo` | The bouncing logo screensaver (`man 6 hd-logo`). | `--window` U; the rest O |
 | `hd-ssh-cert` | Keeps the owner's login and upload certificates of the FIDO2 keys in `~/.ssh`, from the issuer through the root service `hd-ssh-renew` (`man 8 hd-ssh-renew`, `journalctl -u 'hd-ssh-renew@*'`); its user timer `hd-ssh-cert.timer` renews them. | `status` R; `renew` U; `hook` is run by ssh |
+| `hd-firefox-policy` | `/usr/libexec/hd-desktop/hd-firefox-policy`: links the Firefox policy that installs the estate root as `/etc/firefox/policies/policies.json` once the root is there, and removes it without; the postinst and `hd-firefox-policy.path` run it, never by hand. `journalctl -u hd-firefox-policy.service` R. | O |
 
 The other `hd-*` commands of the desktop are what the key bindings run, for the owner at the
 keyboard, and `hd-askpass`, which ssh runs (`man hd-askpass`). The screensaver is set by the key `hd-screensaver` (`man 7 hd-screensaver`).

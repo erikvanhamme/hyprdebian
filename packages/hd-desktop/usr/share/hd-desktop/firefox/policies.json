@@ -1,0 +1,9 @@
+{
+    "policies": {
+        "Certificates": {
+            "Install": [
+                "/etc/hyprdebian/ca/estate-root.pem"
+            ]
+        }
+    }
+}

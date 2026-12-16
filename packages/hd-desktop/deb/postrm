@@ -10,9 +10,10 @@
 # themes of the users, the theme files and the caches of the launcher of the users stay in the
 # home directories. A removal masks the user units hd-reboot-notify.path and hd-ssh-cert.timer,
 # whose unit files are gone, so that they keep their enabled state for a reinstall, and stops and
-# masks hd-ssh-renew.socket in the same way; a purge forgets that state. A removal also runs
-# hd-estate-ssh of hd-base, which takes the ssh settings of hd-desktop out of the ssh config of the
-# estate, as their template is gone. It also finishes the removal of the conffiles that hd-desktop
+# masks hd-ssh-renew.socket and hd-firefox-policy.path in the same way; a purge forgets that state.
+# A removal also runs hd-estate-ssh of hd-base, which takes the ssh settings of hd-desktop out of
+# the ssh config of the estate, as their template is gone, and removes the policy of Firefox that
+# hd-firefox-policy linked, which points at a file that is gone. It also finishes the removal of the conffiles that hd-desktop
 # no longer has, as the preinst and the postinst.
 # Written for sh, as python3 may be gone by then.
 set -e
@@ -36,8 +37,11 @@ DCONF_DB=/etc/dconf/db/local
 DCONF_SOURCE=/etc/dconf/db/local.d
 LAUNCHER_CACHE=/var/cache/hd-launcher
 USER_UNITS="hd-reboot-notify.path hd-ssh-cert.timer"
-SYSTEM_UNITS="hd-ssh-renew.socket"
+SYSTEM_UNITS="hd-ssh-renew.socket hd-firefox-policy.path"
 ESTATE_SSH=/usr/lib/hd-base/hd-estate-ssh
+# Keep these the same as in hd-firefox-policy.
+FIREFOX_POLICY=/etc/firefox/policies/policies.json
+POLICY=/usr/share/hd-desktop/firefox/policies.json
 
 if [ "$1" = "remove" ] || [ "$1" = "abort-install" ] || [ "$1" = "disappear" ]; then
     if [ "$(dpkg-divert --listpackage "$GREETD_CONFIG")" = "hd-desktop" ]; then
@@ -58,6 +62,10 @@ if [ "$1" = "remove" ] || [ "$1" = "abort-install" ] || [ "$1" = "disappear" ]; 
     fi
     if [ -x "$ESTATE_SSH" ]; then
         "$ESTATE_SSH" || echo "hd-estate-ssh failed; the ssh config of the estate is as it was."
+    fi
+    if [ -L "$FIREFOX_POLICY" ] && [ "$(readlink "$FIREFOX_POLICY")" = "$POLICY" ]; then
+        rm -f "$FIREFOX_POLICY"
+        rmdir "$(dirname "$FIREFOX_POLICY")" 2> /dev/null || true
     fi
 fi
 

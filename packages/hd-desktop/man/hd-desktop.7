@@ -289,6 +289,22 @@ per connection in
 .IR /run/user/<uid>/ssh\-<hash> ,
 which takes new connections without a touch of the key until 2 minutes
 after the last new one.
+.SS The estate root in Firefox
+In an estate, Firefox trusts the servers of the estate, such as
+.BI https://dash. <domain> / ,
+by the policy
+.B Certificates.Install
+with the estate root
+.IR /etc/hyprdebian/ca/estate-root.pem .
+.BR hd-firefox-policy (8)
+links it as
+.I /etc/firefox/policies/policies.json
+once the root is installed, and removes the link when the root is gone;
+.B hd-firefox-policy.path
+runs it when the root changes.
+There is no managed bookmark: after the first visit, typing
+.B dash
+in the address bar completes to the full name.
 .SH MOUNT MENUS
 .B SUPER + M
 runs
@@ -576,7 +592,11 @@ Removing the package puts back the config of the package greetd, which
 logs nobody in.
 It stops
 .B hd-ssh-renew.socket
-and runs
+and
+.BR hd-firefox-policy.path ,
+removes the policy of Firefox that
+.BR hd-firefox-policy (8)
+linked, and runs
 .BR hd-estate-ssh (8),
 which takes the settings of hd-desktop out of the ssh config of the estate.
 The files in
@@ -659,12 +679,19 @@ and the
 .I /run/hd-ssh-renew.sock
 The socket of
 .BR hd-ssh-renew (8).
+.TP
+.I /etc/firefox/policies/policies.json
+The policy of Firefox that installs the estate root, a link to
+.IR /usr/share/hd-desktop/firefox/policies.json ,
+written by
+.BR hd-firefox-policy (8).
 .SH SEE ALSO
 .BR hd-desktop-render (8),
 .BR hd-launcher-cache (1),
 .BR hd-askpass (1),
 .BR hd-ssh-cert (1),
 .BR hd-ssh-renew (8),
+.BR hd-firefox-policy (8),
 .BR hd-art (7),
 .BR hd-fonts (7),
 .BR hd-menu (1),

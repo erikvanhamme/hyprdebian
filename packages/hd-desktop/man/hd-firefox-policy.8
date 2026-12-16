@@ -1,0 +1,82 @@
+.TH HD-FIREFOX-POLICY 8 "December 2026" "hd-desktop" "HyprDebian"
+.SH NAME
+hd-firefox-policy \- give Firefox the estate root on a system in an estate
+.SH SYNOPSIS
+.B /usr/libexec/hd-desktop/hd-firefox-policy
+.SH DESCRIPTION
+.B hd-firefox-policy
+gives Firefox the policy of hd-desktop that installs the estate root, so
+that Firefox trusts the servers of the estate, such as
+.BI https://dash. <domain> / ,
+as the system store does.
+The name constraint of the root keeps it from vouching for any other name.
+It is not run by hand: the postinst of hd-desktop runs it, and
+.B hd-firefox-policy.path
+runs it through
+.B hd-firefox-policy.service
+whenever
+.I /etc/hyprdebian/ca/estate-root.pem
+changes, as enrolment and
+.B hd-ca init
+install it.
+Each run makes the policy what the system needs now, so running it again
+changes nothing.
+.PP
+The policy is
+.IR /usr/share/hd-desktop/firefox/policies.json :
+.B Certificates.Install
+with
+.IR /etc/hyprdebian/ca/estate-root.pem .
+Firefox reads the policy of the system at
+.IR /etc/firefox/policies/policies.json ,
+and at each start installs the root in the certificate store of the
+profile, where it stays.
+.PP
+With the estate root installed,
+.B hd-firefox-policy
+makes
+.I /etc/firefox/policies/policies.json
+a symbolic link to the policy of hd-desktop.
+Without it, it removes that link, and the directory
+.I /etc/firefox/policies
+when it is empty, so Firefox on a system outside an estate has no policy
+that names a file that is not there.
+A
+.I /etc/firefox/policies/policies.json
+that is not that link is the admin's own: it is left as it is, and the run
+says so; Firefox then gets no estate root from hd-desktop.
+Removing hd-desktop removes the link.
+.PP
+The service runs as root and writes only in
+.IR /etc/firefox .
+.SH FILES
+.TP
+.I /usr/lib/systemd/system/hd-firefox-policy.path
+.TQ
+.I /usr/lib/systemd/system/hd-firefox-policy.service
+The path unit and the service.
+.TP
+.I /usr/share/hd-desktop/firefox/policies.json
+The policy of hd-desktop.
+.TP
+.I /etc/firefox/policies/policies.json
+The policy of Firefox: the link to the policy of hd-desktop, on a system in
+an estate.
+.TP
+.I /etc/hyprdebian/ca/estate-root.pem
+The estate root.
+.SH EXAMPLES
+What it did:
+.PP
+.EX
+journalctl \-u hd-firefox-policy
+.EE
+.PP
+The policies that Firefox took: the page
+.B about:policies
+in Firefox.
+.SH SEE ALSO
+.BR hd-desktop (7),
+.BR hd-revocation-fetch (8),
+.BR hd-enrol-system (8),
+.BR systemd.path (5)

@@ -7,8 +7,9 @@ renders the boot splash in the theme of the system with hd-plymouth-render, copi
 home directory of the user and writes its theme files, and writes the menu of the application
 launcher with hd-launcher-cache. It enables the user unit hd-reboot-notify.path, which shows a notification
 in the desktop session when a reboot is needed, the user timer hd-ssh-cert.timer and the socket
-hd-ssh-renew.socket, which renew the owner's ssh certificates, and has hd-estate-ssh add the ssh
-settings of hd-desktop to the ssh config of the estate. It also finishes the removal of the conffiles that
+hd-ssh-renew.socket, which renew the owner's ssh certificates, and the path unit
+hd-firefox-policy.path, has hd-estate-ssh add the ssh settings of hd-desktop to the ssh config of
+the estate, and has hd-firefox-policy give Firefox the estate root. It also finishes the removal of the conffiles that
 hd-desktop no longer has.
 
 greetd ships /etc/greetd/config.toml as a conffile. It is diverted to /etc/greetd/config.toml.greetd,
@@ -82,12 +83,14 @@ they are enabled for every user on their first installation, or on the upgrade t
 by their preset, and keep the state that the admin gave them over upgrades. They start at the
 next login. The unmask undoes the mask of a removal, see the postrm.
 
-hd-ssh-renew.socket gets the steps that debhelper adds for a system unit in the same way, and is
-restarted where systemd runs. The postinst then runs hd-estate-ssh of hd-base, which adds the
+hd-ssh-renew.socket and hd-firefox-policy.path get the steps that debhelper adds for a system unit
+in the same way, and are restarted where systemd runs. The postinst then runs hd-estate-ssh of hd-base, which adds the
 client settings of hd-desktop in /usr/share/hd-estate-ssh/client.d to the ssh config of the
 estate: the hook of hd-ssh-cert and the ControlMaster of the hosts of the estate. On a system
 outside an estate it writes nothing. A failure there is reported and does not fail the
-installation.
+installation. Then it runs hd-firefox-policy, which links the policy of Firefox that installs the
+estate root on a system with it; hd-firefox-policy.path runs it again whenever the root changes. A
+failure there is reported and does not fail the installation either.
 
 The conffiles in OBSOLETE_CONFFILES are removed with dpkg-maintscript-helper rm_conffile, which the
 preinst, the postinst and the postrm all run with their arguments. dpkg cannot remove their
@@ -158,9 +161,11 @@ SCALED_SINCE = "1.61~"
 
 # The user units and the system units of hd-desktop.
 USER_UNITS = ["hd-reboot-notify.path", "hd-ssh-cert.timer"]
-SYSTEM_UNITS = ["hd-ssh-renew.socket"]
+SYSTEM_UNITS = ["hd-ssh-renew.socket", "hd-firefox-policy.path"]
 # The command of hd-base that writes the ssh config of the estate.
 ESTATE_SSH = "/usr/lib/hd-base/hd-estate-ssh"
+# The command of hd-desktop that gives Firefox the estate root.
+FIREFOX_POLICY = "/usr/libexec/hd-desktop/hd-firefox-policy"
 
 
 def divert(path, diverted):
@@ -350,6 +355,8 @@ def main():
     enable_system_units()
     if subprocess.run([ESTATE_SSH]).returncode != 0:
         print("hd-estate-ssh failed; the ssh config of the estate is as it was.")
+    if subprocess.run([FIREFOX_POLICY]).returncode != 0:
+        print("hd-firefox-policy failed; the policy of Firefox is as it was.")
     if os.environ.get("DPKG_ROOT") or not os.path.isdir("/run/systemd/system"):
         return
     subprocess.run(["systemctl", "daemon-reload"], check=True)

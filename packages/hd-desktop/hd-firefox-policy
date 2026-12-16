@@ -1,0 +1,92 @@
+#!/usr/bin/python3
+"""Gives Firefox the policy of hd-desktop that installs the estate root, on a system in an estate
+(TLS-5).
+
+    hd-firefox-policy
+
+The package hd-desktop installs this as /usr/libexec/hd-desktop/hd-firefox-policy. It is not run by
+hand: the postinst of hd-desktop runs it, and hd-firefox-policy.path runs it through
+hd-firefox-policy.service whenever /etc/hyprdebian/ca/estate-root.pem changes, as enrolment and
+hd-ca init install it. Each run makes the policy what the system needs now, so running it again
+changes nothing.
+
+The policy is POLICY, which hd-desktop ships: Certificates.Install with the estate root, so that
+Firefox trusts the servers of the estate, such as https://dash.<domain>/, as the system store of
+hd-base does. The name constraint of the root keeps it from vouching for any other name. Firefox
+reads the policy of the system at FIREFOX_POLICY, and installs the root in the certificate store of
+the profile at each start.
+
+With the estate root installed, it makes FIREFOX_POLICY a symbolic link to POLICY. Without it, it
+removes that link, so Firefox on a system outside an estate has no policy that names a file that
+is not there. A FIREFOX_POLICY that is not that link is the admin's own: it is left as it is, and
+the run says so; Firefox then has no estate root from hd-desktop. The postrm of a removal
+removes the link.
+"""
+
+import argparse
+import os
+import sys
+
+sys.dont_write_bytecode = True
+from hyprdebian import estate  # noqa: E402
+
+# The policy of hd-desktop, and where Firefox reads the policy of the system.
+POLICY = "/usr/share/hd-desktop/firefox/policies.json"
+FIREFOX_POLICY = "/etc/firefox/policies/policies.json"
+
+
+def is_ours(path, policy):
+    """True when path is the link to the policy of hd-desktop."""
+    return os.path.islink(path) and os.readlink(path) == policy
+
+
+def link(path, policy):
+    """Makes path a symbolic link to policy, through a temporary link and a rename."""
+    os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+    temporary = path + ".hd-new"
+    if os.path.lexists(temporary):
+        os.remove(temporary)
+    os.symlink(policy, temporary)
+    os.replace(temporary, path)
+
+
+def update(anchors=None, firefox_policy=FIREFOX_POLICY, policy=POLICY, out=sys.stdout):
+    """Makes the policy of Firefox what the system needs. Returns what it did: "linked",
+    "removed", "kept" (the admin's own policy) or "unchanged"."""
+    anchors = anchors or estate.Anchors()
+    ours = is_ours(firefox_policy, policy)
+    if anchors.installed():
+        if ours:
+            return "unchanged"
+        if os.path.lexists(firefox_policy):
+            out.write(f"{firefox_policy} is not the policy of hd-desktop; left it as it is, so "
+                      f"Firefox does not install the estate root {anchors.root()}.\n")
+            return "kept"
+        link(firefox_policy, policy)
+        out.write(f"Firefox installs the estate root {anchors.root()}, by the policy "
+                  f"{firefox_policy}.\n")
+        return "linked"
+    if not ours:
+        return "unchanged"
+    os.remove(firefox_policy)
+    try:
+        os.rmdir(os.path.dirname(firefox_policy))
+    except OSError:
+        # It holds other files.
+        pass
+    out.write(f"Removed the policy {firefox_policy}: there is no estate root in "
+              f"{anchors.directory}.\n")
+    return "removed"
+
+
+def main():
+    argparse.ArgumentParser(
+        description="Gives Firefox the policy of hd-desktop that installs the estate root, on a "
+                    "system in an estate; run by the postinst of hd-desktop and by "
+                    "hd-firefox-policy.path.").parse_args()
+    update()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

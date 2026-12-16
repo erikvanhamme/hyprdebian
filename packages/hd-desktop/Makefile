@@ -55,6 +55,12 @@
 #                                             hd-ssh-renew@.service for
 #                                             each connection to
 #                                             hd-ssh-renew.socket
+#                 /usr/libexec/hd-desktop/hd-firefox-policy
+#                                             links the policy of Firefox
+#                                             that installs the estate
+#                                             root, on a system with it,
+#                                             run by the postinst and by
+#                                             hd-firefox-policy.service
 #                 /usr/libexec/hd-desktop/hd-shutdown
 #                                             closes the applications of
 #                                             the session, asking with
@@ -160,7 +166,11 @@
 #                                             pending reboot, the socket
 #                                             and the service of
 #                                             hd-ssh-renew, the user timer
-#                                             of hd-ssh-cert, the
+#                                             of hd-ssh-cert, the path unit
+#                                             and the service of
+#                                             hd-firefox-policy, the policy
+#                                             of Firefox that installs the
+#                                             estate root, the
 #                                             environment.d file that sets
 #                                             SSH_ASKPASS to hd-askpass,
 #                                             and the ssh settings of the
@@ -192,10 +202,11 @@
 #               theme default when none is selected, renders the boot splash
 #               with hd-plymouth-render, and writes the menu of the launcher
 #               with hd-launcher-cache, enables hd-reboot-notify.path and
-#               hd-ssh-cert.timer for every user and hd-ssh-renew.socket, and
-#               runs hd-estate-ssh, and deb/postrm, which undoes the
-#               diversions, removes the cards, masks the units and runs
-#               hd-estate-ssh on a removal, and
+#               hd-ssh-cert.timer for every user, hd-ssh-renew.socket and
+#               hd-firefox-policy.path, and runs hd-estate-ssh and
+#               hd-firefox-policy, and deb/postrm, which undoes the
+#               diversions, removes the cards, masks the units, removes the
+#               policy of Firefox and runs hd-estate-ssh on a removal, and
 #               removes the menu, the rendered boot splash and the key
 #               hd-theme on a purge.
 #               deb/preinst, deb/postinst and deb/postrm also remove the
@@ -213,7 +224,8 @@
 #               with a fake notify-send and makoctl, and run hd-ssh-renew
 #               and hd-ssh-cert against the real issuer of ../hd-ca on
 #               localhost, as the tests of hd-base do, and the ssh config
-#               of the estate with the real ssh
+#               of the estate with the real ssh, and hd-firefox-policy in
+#               a temporary directory
 #   make clean  remove build/, also the compiled hd-menu and hd-message and
 #               the downloaded zips of the fonts, and menu/build/ and
 #               message/build/ of make all in menu/ and message/
@@ -251,7 +263,7 @@ TEMPLATES := $(wildcard templates/*.j2)
 MANPAGES := man/hd-desktop.7 man/hd-desktop-render.8 man/hd-launcher-cache.1 man/hd-art.7 \
 	man/hd-fonts.7 man/hd-menu.1 man/hd-message.1 man/hd-theme.7 man/hd-theme.1 man/hd-theme-card.1 \
 	man/hd-screensaver.7 man/hd-plymouth.7 man/hd-plymouth-render.8 man/hd-askpass.1 \
-	man/hd-ssh-cert.1 man/hd-ssh-renew.8
+	man/hd-ssh-cert.1 man/hd-ssh-renew.8 man/hd-firefox-policy.8
 
 # The theme engine: the templates of the theme files, and the themes.
 THEME_TEMPLATE_DIR := /usr/share/hd-theme/templates
@@ -353,7 +365,7 @@ $(ZIP) $(SCP_ZIP): | $(BUILD)
 
 # The package is built from a staged root in build/deb. dpkg-deb makes all
 # files owned by root.
-$(DEB): $(VERSION_FILE) $(PROGRAMS) $(ZIP) $(SCP_ZIP) $(COMMANDS) hd-mount-helper hd-reboot-notify hd-plymouth-handoff hd-shutdown hd-ssh-renew lib/hd_display.py lib/hd_mount.py $(SBIN_COMMANDS) $(TEMPLATES) \
+$(DEB): $(VERSION_FILE) $(PROGRAMS) $(ZIP) $(SCP_ZIP) $(COMMANDS) hd-mount-helper hd-reboot-notify hd-plymouth-handoff hd-shutdown hd-ssh-renew hd-firefox-policy lib/hd_display.py lib/hd_mount.py $(SBIN_COMMANDS) $(TEMPLATES) \
 		$(THEME_TEMPLATES) $(THEMES) screensaver.txt $(WALLPAPERS) $(PLYMOUTH_THEME) $(PLYMOUTH_TEMPLATES) \
 		plymouth/plymouthd.conf plymouth/initramfs/hd-plymouth $(ETC) $(USR) deb/control \
 		deb/copyright deb/triggers deb/preinst deb/postinst deb/postrm $(MANPAGES) | $(BUILD)
@@ -367,6 +379,7 @@ $(DEB): $(VERSION_FILE) $(PROGRAMS) $(ZIP) $(SCP_ZIP) $(COMMANDS) hd-mount-helpe
 	install -m 0755 $(COMMANDS) $(STAGE)/usr/bin/
 	install -s -m 0755 $(PROGRAMS)/hd-menu $(PROGRAMS)/hd-message $(STAGE)/usr/bin/
 	install -m 0755 hd-mount-helper hd-reboot-notify hd-plymouth-handoff hd-shutdown hd-ssh-renew \
+		hd-firefox-policy \
 		$(STAGE)$(LIBEXEC_DIR)/
 	install -m 0644 lib/hd_display.py lib/hd_mount.py $(STAGE)$(LIB_DIR)/
 	install -m 0755 $(SBIN_COMMANDS) $(STAGE)/usr/sbin/
