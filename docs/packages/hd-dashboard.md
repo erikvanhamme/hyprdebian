@@ -96,7 +96,7 @@ Its state of `ufw` is `off`, a warning on the dashboard, as long as a rule such 
 | `GET /host/<name>` | One system, with the charts of its history, its jobs and its last report. |
 | `GET /api/hosts` | The systems, their reports, the `format` of their last report, their jobs and issues as JSON. |
 | `GET /api/jobs` | All jobs and their states as JSON, for `hd-manager jobs`. |
-| `GET /api/log` | The state of the issuance log as JSON: `number` and `hash`, of the last entry the dashboard checked, `since`, `checked`, `failure` and `failed`, `broken` and `broke`, and `level` and `issues`, see [Issuance log](#issuance-log). |
+| `GET /api/log` | The state of the issuance log as JSON: `number` and `hash`, of the last entry the dashboard checked, `since`, `checked`, `failure` and `failed`, `broken` and `broke`, and `level` and `issues`, see [Issuance log](#issuance-log). `hd-manager` compares `number` and `hash` with the log of `ca` before it signs, see [hd-manager](hd-manager.md#the-cross-check-of-the-issuance-log). |
 
 Every path is served over HTTPS alone. Only `POST /report` needs a client certificate; the jobs prove themselves by their signatures, and the pages and `/api` are open to the local network, as `hd-manager` reads them.
 

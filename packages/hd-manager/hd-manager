@@ -48,6 +48,15 @@ revokes, asks for a yes, and prints the new CRL Number and krl_version of the is
 system comes back only by enrol --replace, with new keys (REV-13), and a replacement key by
 enrol-key under a new Key ID. Both need the issuer: with ca unreachable they fail and say that ca
 is restored first (REV-14).
+
+Every command but key and jobs starts with the cross-check of the issuance log (AUD-3): it asks the
+dashboard for the number and hash of the last entry it checked, GET /api/log, then fetches the log
+from ca itself, checks its chain and compares the two, see compare_log. A broken log, or a
+dashboard that cannot be reached or differs, stops the command before it signs anything; for
+cut-off and revoke-key, which only take trust away, the dashboard is a warning. With all, it also
+warns when the hosts of GET /api/hosts differ from the systems with a valid machine certificate in
+the log that is not cut off. Before dash is enrolled, and for enrol dash, there is nothing to
+compare with.
 """
 
 import argparse
@@ -95,6 +104,12 @@ HIGHEST_SEEN = re.compile(r"the highest seen is (\d+)")
 # The first format of the reports of hd-agent, which runs jobs; hd-agent 0.22 sends format 3.
 # Systems that still run hd-report send format 1 and are left out.
 AGENT_FORMAT = 2
+# The cross-check of the issuance log (AUD-3): the dashboard may be behind ca by the entries written
+# since its last check, as it fetches the log every 15 minutes, but not by entries that were in the
+# log when it checked, give or take DASHBOARD_LOG_SLACK seconds of clocks and fetching, nor by any
+# entry after a check more than DASHBOARD_LOG_STALE seconds ago.
+DASHBOARD_LOG_SLACK = 60
+DASHBOARD_LOG_STALE = 3600
 TIME_OF_DAY = re.compile(r"^(\d{1,2}):(\d{2})$")
 # A private key in the format of OpenSSH: a header with the cipher that encrypts it, none without a
 # passphrase, and the type of each key.
@@ -537,6 +552,110 @@ def enrolled_hosts(chain, domain, now):
                   if name.endswith("." + domain)
                   and any(held["type"] == "machine" and held["state"] == "valid"
                           for held in holdings(chain, name, now)))
+
+
+# --- The cross-check of the issuance log (AUD-3) -------------------------------------------------
+
+def dashboard_enrolled(chain, domain, now):
+    """True when the issuance log holds a valid server certificate of dash.<domain>: without one,
+    no dashboard of the estate can serve, as before its enrolment or after its cut-off."""
+    return any(held["type"] == "server" and held["state"] == "valid"
+               for held in holdings(chain, f"{DASHBOARD_HOST}.{domain}", now))
+
+
+def compare_log(chain, state, now):
+    """Compares the issuance log of ca, a checked chain, with the state of GET /api/log of the
+    dashboard, fetched before it. Returns None when they agree, or the difference: the dashboard
+    found the log broken, has not checked it, has seen more entries than ca serves, another hash,
+    or is behind by entries that were in the log when it last checked it, or by any entry after a
+    check more than DASHBOARD_LOG_STALE ago. A dashboard behind by the entries written since its
+    last check, within the hour, agrees: it fetches every 15 minutes."""
+    if not isinstance(state, dict):
+        return "The dashboard sent no state of the issuance log."
+    if state.get("broken"):
+        return (f"The dashboard holds the issuance log as broken since {show_time(state.get('broke'))}: "
+                f"{state['broken']}; the log of ca checks.")
+    number, value, checked = state.get("number"), state.get("hash"), state.get("checked")
+    if number is None:
+        return "The dashboard has not checked the issuance log yet."
+    if not issuance.is_integer(number) or number < 0 or not isinstance(value, str) \
+            or not issuance.is_integer(checked):
+        return "The dashboard sent a malformed state of the issuance log."
+    if number > len(chain):
+        return (f"The dashboard has seen {number} entries of the issuance log, but ca serves {len(chain)}: "
+                "entries at the end were removed from the log of ca, or the dashboard was given another log.")
+    ours = chain.hash_at(number) if number else issuance.GENESIS
+    if ours != value:
+        return (f"Entry {number} of the issuance log has the hash {value} at the dashboard, but {ours} at "
+                "ca: one of them was given another history.")
+    if number == len(chain):
+        return None
+    missed = [entry for entry in chain.entries[number:] if entry["time"] <= checked - DASHBOARD_LOG_SLACK]
+    if missed:
+        return (f"The dashboard checked the issuance log at {show_time(checked)} and has {number} of its "
+                f"{len(chain)} entries, but entry {missed[0]['number']}, written at "
+                f"{show_time(missed[0]['time'])}, was in it then: the dashboard was given another log.")
+    if now - checked > DASHBOARD_LOG_STALE:
+        return (f"The dashboard last checked the issuance log at {show_time(checked)} and has {number} of "
+                f"its {len(chain)} entries.")
+    return None
+
+
+def compare_hosts(chain, hosts, domain, now):
+    """The warnings for all: the systems with a valid machine certificate that is not cut off in
+    the issuance log that GET /api/hosts of the dashboard leaves out, and the hosts it shows
+    without one. hosts is what GET /api/hosts gives."""
+    enrolled = set(enrolled_hosts(chain, domain, now))
+    shown = {host.get("name") for host in hosts if isinstance(host, dict) and isinstance(host.get("name"), str)}
+    warnings = []
+    missing = sorted(enrolled - shown)
+    if missing:
+        warnings.append(f"The issuance log has a valid machine certificate of {', '.join(missing)}, which the "
+                        "dashboard leaves out of its hosts.")
+    extra = sorted(shown - enrolled)
+    if extra:
+        warnings.append(f"The dashboard shows {', '.join(extra)}, without a valid machine certificate in the "
+                        "issuance log.")
+    return warnings
+
+
+def check_log(issuer, target, domain, strict=True, all_hosts=False, skip_dashboard=False, now=None):
+    """The cross-check of AUD-3, before a command signs anything: fetches the state of the
+    issuance log from the dashboard, then the log from ca and checks its chain, and compares them
+    with compare_log; for all (all_hosts), warns of the hosts compare_hosts finds. The dashboard is
+    asked first, so the log of ca is never older than what it saw. There is nothing to compare
+    with when the log holds no valid server certificate of dash.<domain>, or with skip_dashboard,
+    for the enrolment of dash itself. Raises Failure when the log of ca is broken (Unreachable when
+    ca cannot be reached), and, when strict, when the dashboard cannot be reached or differs; not
+    strict, that is a warning. Returns the chain."""
+    now = int(time.time()) if now is None else now
+    state, problem = None, None
+    if not skip_dashboard:
+        try:
+            state = request_json(target, "/api/log")
+        except Failure as error:
+            problem = str(error)
+    chain = issuer.log()
+
+    if skip_dashboard:
+        return chain
+    if not dashboard_enrolled(chain, domain, now):
+        print(f"Note: the issuance log holds no valid server certificate of {DASHBOARD_HOST}.{domain}, so there "
+              "is no dashboard to compare it with.", file=sys.stderr)
+        return chain
+    if problem is None:
+        problem = compare_log(chain, state, now)
+    if problem is None and all_hosts:
+        hosts = request_json(target, "/api/hosts")
+        if not isinstance(hosts, list):
+            raise Failure(f"The dashboard at {target.url()} sent no list of hosts.")
+        for warning in compare_hosts(chain, hosts, domain, now):
+            print(f"Warning: {warning}", file=sys.stderr)
+    if problem is not None:
+        if strict:
+            raise Failure(f"The cross-check of the issuance log failed. {problem} Nothing was signed.")
+        print(f"Warning: the cross-check of the issuance log failed. {problem}", file=sys.stderr)
+    return chain
 
 
 # --- ssh to a system ----------------------------------------------------------------------------
@@ -1285,22 +1404,41 @@ def main():
 
         if args.command == "key":
             print(make_key(settings["key"]))
-        elif args.command == "schedule":
-            for value in schedule(settings, args.job_command, args.targets, args.at, args.expires):
+            return 0
+        if args.command == "jobs":
+            list_jobs(settings, args.host)
+            return 0
+
+        # Every other command signs, or writes into the systems: the cross-check of the issuance
+        # log comes first (AUD-3). A cut-off or a revocation only takes trust away, and is what a
+        # failed check may call for, so for those a difference with the dashboard is a warning.
+        domain = estate_domain()
+        issuer = Issuer(settings, domain)
+        target = dashboard(settings, domain)
+        revoking = {"cut-off": "A cut-off", "revoke-key": "A revocation"}.get(args.command)
+        try:
+            check_log(issuer, target, domain, strict=revoking is None,
+                      all_hosts=getattr(args, "targets", None) == ["all"],
+                      skip_dashboard=args.command == "enrol" and args.host == DASHBOARD_HOST)
+        except Unreachable as error:
+            if revoking is not None:
+                raise without_issuer(revoking, error)
+            raise
+
+        if args.command == "schedule":
+            for value in schedule(settings, args.job_command, args.targets, args.at, args.expires, target=target):
                 print(f"Stored job {value['sequence']}: {value['command']} on {value['host']}, "
                       f"from {show_time(value['not_before'])} until {show_time(value['expires'])}.")
-        elif args.command == "jobs":
-            list_jobs(settings, args.host)
         elif args.command == "enrol":
-            return enrol(settings, args.host, args.address, args.dev, args.replace)
+            return enrol(settings, args.host, args.address, args.dev, args.replace, issuer=issuer, domain=domain)
         elif args.command == "enrol-key":
-            enrol_key(settings, args.public_key, args.key_id)
+            enrol_key(settings, args.public_key, args.key_id, issuer=issuer, domain=domain)
         elif args.command == "cut-off":
-            cut_off(settings, args.host)
+            cut_off(settings, args.host, issuer=issuer, domain=domain)
         elif args.command == "revoke-key":
-            revoke_key(settings, args.key_id)
+            revoke_key(settings, args.key_id, issuer=issuer, domain=domain)
         else:
-            return push_keys(settings, args.targets)
+            return push_keys(settings, args.targets, issuer=issuer, domain=domain)
     except Failure as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

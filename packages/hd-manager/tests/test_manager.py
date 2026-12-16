@@ -417,8 +417,19 @@ class TestScheduling(Home):
                     contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
                 return manager.main(), out.getvalue(), err.getvalue()
 
+        # The cross-check of the issuance log, which test_log_check.py tests against an issuer,
+        # runs before schedule, and not before jobs or key.
+        check = unittest.mock.Mock()
+        for patcher in [unittest.mock.patch.object(manager, "check_log", check),
+                        unittest.mock.patch.object(manager, "estate_domain", lambda: DOMAIN),
+                        unittest.mock.patch.object(manager, "Issuer", unittest.mock.Mock())]:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
         status, out, _ = run_main("schedule", "upgrade", "box")
         self.assertEqual(status, 0)
+        self.assertEqual(check.call_count, 1)
+        self.assertEqual(check.call_args.kwargs, {"strict": True, "all_hosts": False, "skip_dashboard": False})
         self.assertTrue(out.startswith(f"Stored job {self.now}: upgrade on box, from "))
 
         status, _, err = run_main("schedule", "upgrade", "old")
@@ -430,6 +441,7 @@ class TestScheduling(Home):
 
         status, out, _ = run_main("key")
         self.assertEqual((status, out), (0, MANAGER_KEY + "\n"))
+        self.assertEqual(check.call_count, 2)
 
 
 def wire_string(data):

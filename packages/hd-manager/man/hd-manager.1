@@ -272,6 +272,56 @@ need the issuer: with
 unreachable they fail and say that
 .B ca
 is restored first, from its backup; then run them again, which does no harm.
+.SH THE CROSS-CHECK OF THE ISSUANCE LOG
+Every command but
+.B key
+and
+.B jobs
+first asks the dashboard for the number and hash of the last entry of the
+issuance log it checked,
+.BR "GET /api/log" ,
+then fetches the log from
+.BI https://ca. domain /log
+itself, checks its chain and compares the two.
+They agree when the dashboard has the same entry at its number and is not
+behind, or is behind only by entries written since its last check, less than
+an hour ago.
+The check fails, and names the difference, when the log of
+.B ca
+is broken; when the dashboard cannot be reached, has not checked the log, or
+holds it as broken; when it has seen more entries than
+.B ca
+serves, or another hash at an entry; when it is behind by an entry written
+more than a minute before its last check; or when it is behind after a check
+more than an hour ago.
+A failed check stops the command before it signs anything.
+For
+.B cut-off
+and
+.BR revoke-key ,
+a difference with the dashboard is a warning, and the command goes on; a
+broken log of
+.B ca
+stops them too.
+.PP
+With
+.BR all ,
+of
+.B schedule
+and
+.BR push-keys ,
+it also warns, without stopping, of the systems with a valid machine
+certificate in the log that is not cut off that the hosts of
+.B GET /api/hosts
+leave out, and of the hosts shown without one.
+.PP
+As long as the log holds no valid server certificate of
+.BI dash. domain\fR,
+and for
+.BR "enrol dash" ,
+there is nothing to compare with, and the command goes on; before
+.B dash
+is enrolled, or after its cut-off, a note says so.
 .SH OPTIONS
 .TP
 .BR \-h ,\  \-\-help
