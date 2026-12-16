@@ -3,11 +3,27 @@
 
 Each argument is a package with the suites it goes to, as <suites>:<path>, the suites separated by
 commas, such as trixie,unstable:build/both/hd-installer_1.8_all.deb. It asks for the host name of the
-repository, copies the packages to the inboxes of their suites of the user repo there,
-inbox/trixie and inbox/unstable, then runs hd-repo-update there for the suites that got packages,
-which has the signing user of the repository move them into the pools and sign the indices, see
-hd-repo(7). It logs in as repo with
-ssh, so the ssh key of the user must be in the authorized_keys of repo on that host.
+repository, sends the packages to the inboxes of their suites of the user repo there,
+inbox/trixie and inbox/unstable, then asks for an update of the suites that got packages, which
+has the signing user of the repository move them into the pools and sign the indices, see
+hd-repo(7). It logs in as repo with ssh, once, and runs every step over that one connection, so a
+FIDO2 key is touched once per upload.
+
+Every step is a command of hd-repo-upload, the forced command of repo once the repository is
+enrolled (BLD-5), which allows these steps alone; a file goes over stdin:
+
+    hd-repo-upload list SUITE               the packages in the pool of a suite, for --only-new
+    hd-repo-upload put SUITE NAME           a package into the inbox of a suite
+    hd-repo-upload put-iso NAME SHA256      the live ISO, checked against its sha256
+    hd-repo-upload update SUITE...          the update, or with --sign-only or --clean
+    hd-repo-upload clean                    the packages of the inboxes and the ISO removed
+
+repo of an enrolled repository takes only an upload certificate, with the principal
+hd-repo-upload (BLD-7): every ~/.ssh/<key>-upload-cert.pub, or the ones of --certificate, goes to
+ssh with -o CertificateFile=..., with -i <key> when the private key is there. A login certificate,
+<key>-cert.pub, cannot upload. The build server needs none of them: its upload key is its
+id_ed25519, whose certificate id_ed25519-cert.pub ssh takes by itself. On a repository of 1.x,
+repo takes the keys of its authorized_keys and runs the same commands of hd-repo-upload.
 
     update-repo.py PACKAGE...             ask the host name, then upload and update
     update-repo.py --dry-run PACKAGE...   ask the host name, then only print the commands
@@ -17,6 +33,8 @@ ssh, so the ssh key of the user must be in the authorized_keys of repo on that h
                                           of their suite, by file name
     update-repo.py --iso ISO PACKAGE...   also upload the live ISO to the folder iso of the
                                           repository, with its SHA256SUMS
+    update-repo.py --certificate CERT ... upload with this certificate instead of the upload
+                                          certificates in ~/.ssh; may be given more than once
 
     update-repo.py --clean                remove every package of every suite, the packages in
                                           the inboxes and the ISO, then sign the empty indices
@@ -25,21 +43,25 @@ With --host and --yes it asks nothing, so it can run unattended, as on a build s
 takes no packages; it asks to type the host name to go ahead, also with --yes, and keeps the
 signing subkey, so the clients stay linked to the empty repository.
 
-The ISO is copied under a temporary name, checked against its sha256 on the repository and only
+The ISO goes under a temporary name, is checked against its sha256 on the repository and only
 then renamed into place, so downloads never get a half uploaded ISO. SHA256SUMS is written next
-to it, and hd-repo-update, which runs after it, signs it into SHA256SUMS.gpg (TLS-8).
+to it, and the update, which runs after it, signs it into SHA256SUMS.gpg (TLS-8).
 
 Run it with make update-repo in the root of the repository, which builds the packages first and
 takes the suites of each package from its folder in build/: both, trixie or unstable.
 """
 
 import argparse
+import collections
+import glob
 import hashlib
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 
 REPO_USER = "repo"
 SUITES = ["trixie", "unstable"]
@@ -51,6 +73,15 @@ HOST_PATTERN = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9
 REPO_DIR = "/srv/hd-repo"
 # The folder of the live ISO in the repository.
 ISO_DIR = f"{REPO_DIR}/iso"
+# The forced command of repo, which runs every step (BLD-5).
+UPLOAD = "hd-repo-upload"
+# The upload certificates of the owner's keys, next to the key: <key>-upload-cert.pub.
+UPLOAD_CERTIFICATE_SUFFIX = "-upload-cert.pub"
+# The exit status of a shell for a command that is not there: a repository without hd-repo-upload.
+NOT_FOUND = 127
+
+# A command of the upload, with the file that goes to its stdin, or None.
+Step = collections.namedtuple("Step", "command input")
 
 
 class UpdateError(Exception):
@@ -101,21 +132,83 @@ def packages_per_suite(args):
     return {suite: debs for suite, debs in per_suite.items() if debs}
 
 
-def published(host, suite):
+def upload_certificates(home=None):
+    """The upload certificates of the keys in ~/.ssh, <key>-upload-cert.pub."""
+    home = os.path.expanduser("~") if home is None else home
+    return sorted(glob.glob(os.path.join(glob.escape(home), ".ssh", f"*{UPLOAD_CERTIFICATE_SUFFIX}")))
+
+
+def certificate_options(certificates):
+    """The options of ssh for the upload certificates: -o CertificateFile=... for each, and -i with
+    its key when the private key lies next to it, as <key> of <key>-upload-cert.pub."""
+    options = []
+    for certificate in certificates:
+        if not os.path.isfile(certificate):
+            raise UpdateError(f"{certificate}: there is no such certificate")
+        options += ["-o", f"CertificateFile={certificate}"]
+        if certificate.endswith(UPLOAD_CERTIFICATE_SUFFIX):
+            key = certificate[:-len(UPLOAD_CERTIFICATE_SUFFIX)]
+            if os.path.isfile(key):
+                options += ["-i", key]
+    return options
+
+
+class Connection:
+    """The one ssh connection to repo of a run: a master that each step goes over, so a FIDO2 key
+    is touched once. Without open, as for --dry-run, the steps carry only the options."""
+
+    def __init__(self, host, options=()):
+        self.host = host
+        self.target = f"{REPO_USER}@{host}"
+        self.options = list(options)
+        self.folder = None
+
+    def command(self, *words):
+        """The ssh command of a step: hd-repo-upload with its words, over the master once open."""
+        return ["ssh", *self.options, self.target, shlex.join([UPLOAD, *words])]
+
+    def open(self):
+        """Logs in once, as a master in the background that the steps share; it ends with close, or
+        2 minutes after the last step when the run stops on the way."""
+        self.folder = tempfile.mkdtemp(prefix="update-repo-")
+        control = os.path.join(self.folder, "master")
+        master = ["ssh", *self.options, "-o", "ControlMaster=yes", "-o", f"ControlPath={control}",
+                  "-o", "ControlPersist=120", "-f", "-N", self.target]
+        if subprocess.run(master).returncode != 0:
+            shutil.rmtree(self.folder, ignore_errors=True)
+            self.folder = None
+            raise UpdateError(f"could not log in as {self.target}")
+        self.options += ["-o", "ControlMaster=no", "-o", f"ControlPath={control}"]
+
+    def close(self):
+        if self.folder is None:
+            return
+        subprocess.run(["ssh", *self.options, "-O", "exit", self.target], capture_output=True)
+        shutil.rmtree(self.folder, ignore_errors=True)
+        self.folder = None
+
+
+def published(connection, suite):
     """The file names of the packages in the pool of a suite on the repository."""
-    pool = f"{REPO_DIR}/pool/{suite}/main"
-    command = ["ssh", f"{REPO_USER}@{host}", f"ls -1 -- {shlex.quote(pool)}"]
-    result = subprocess.run(command, capture_output=True, text=True)
+    result = subprocess.run(connection.command("list", suite), capture_output=True, text=True)
     if result.returncode != 0:
-        raise UpdateError(f"could not list {pool} on {host}: {result.stderr.strip()}")
+        raise UpdateError(f"could not list the pool of {suite} on {connection.host}: "
+                          f"{result.stderr.strip()}{missing_upload(result.returncode)}")
     return set(result.stdout.split())
 
 
-def only_new(host, per_suite):
+def missing_upload(status):
+    """The hint for a repository without hd-repo-upload."""
+    if status == NOT_FOUND:
+        return f" (the repository needs hd-repo 0.9 or later, with {UPLOAD})"
+    return ""
+
+
+def only_new(connection, per_suite):
     """The packages of each suite that are not in its pool yet, leaving out suites without any."""
     new = {}
     for suite, debs in per_suite.items():
-        names = published(host, suite)
+        names = published(connection, suite)
         debs = [deb for deb in debs if os.path.basename(deb) not in names]
         if debs:
             new[suite] = debs
@@ -128,53 +221,37 @@ def sha256(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def iso_commands(host, iso, digest):
-    """The commands that upload the ISO: make the folder, copy it, then check and rename it."""
-    target = f"{REPO_USER}@{host}"
-    name = os.path.basename(iso)
-    upload = f".{name}.upload"
-    # Checks the upload against the sha256 of the local ISO before it replaces the old one.
-    publish = (f"cd {shlex.quote(ISO_DIR)}"
-               f" && echo {shlex.quote(f'{digest}  {upload}')} | sha256sum -c --quiet"
-               f" && mv -f -- {shlex.quote(upload)} {shlex.quote(name)}"
-               f" && echo {shlex.quote(f'{digest}  {name}')} > .SHA256SUMS.upload"
-               f" && mv -f .SHA256SUMS.upload SHA256SUMS")
-    return [
-        ["ssh", target, f"mkdir -p -- {shlex.quote(ISO_DIR)}"],
-        ["scp", "-q", "--", iso, f"{target}:{ISO_DIR}/{upload}"],
-        ["ssh", target, publish],
-    ]
-
-
-def clean_commands(host):
+def clean_commands(connection):
     """The commands that empty the repository: remove the packages of the inboxes and the files in
-    the folder of the ISO, which belong to repo, then hd-repo-update --clean, which removes the
+    the folder of the ISO, which belong to repo, then the update with --clean, which removes the
     packages of the pools as the signing user and signs the empty indices."""
-    target = f"{REPO_USER}@{host}"
-    debs = [f"inbox/{suite}/*.deb" for suite in SUITES]
-    # The folder of the ISO may be a ZFS dataset of its own, so only what is in it goes.
-    remove = (f"rm -f -- {' '.join(debs)}"
-              f" && if [ -d {shlex.quote(ISO_DIR)} ]; then"
-              f" find {shlex.quote(ISO_DIR)} -mindepth 1 -delete; fi")
     return [
-        ["ssh", target, remove],
-        ["ssh", target, "hd-repo-update", "--clean"],
+        Step(connection.command("clean"), None),
+        Step(connection.command("update", "--clean"), None),
     ]
 
 
-def commands(host, per_suite, iso=None, digest=None):
-    """The commands of the update: an scp to the inbox of each suite, the upload of the ISO, when
-    there is one, then hd-repo-update, which adds the packages and signs the indices and the
-    SHA256SUMS of the ISO; with an ISO alone it only signs."""
-    target = f"{REPO_USER}@{host}"
-    steps = [["scp", "-q", "--", *debs, f"{target}:inbox/{suite}/"] for suite, debs in per_suite.items()]
+def commands(connection, per_suite, iso=None, digest=None):
+    """The commands of the update: a put of each package into the inbox of each of its suites, the
+    upload of the ISO, when there is one, then the update, which adds the packages and signs the
+    indices and the SHA256SUMS of the ISO; with an ISO alone it only signs."""
+    steps = [Step(connection.command("put", suite, os.path.basename(deb)), deb)
+             for suite, debs in per_suite.items() for deb in debs]
     if iso is not None:
-        steps.extend(iso_commands(host, iso, digest))
+        steps.append(Step(connection.command("put-iso", os.path.basename(iso), digest), iso))
     if per_suite:
-        steps.append(["ssh", target, "hd-repo-update", *per_suite])
+        steps.append(Step(connection.command("update", *per_suite), None))
     elif iso is not None:
-        steps.append(["ssh", target, "hd-repo-update", "--sign-only"])
+        steps.append(Step(connection.command("update", "--sign-only"), None))
     return steps
+
+
+def show(step):
+    """A step as a line of shell, with the file that goes to its stdin."""
+    line = shlex.join(step.command)
+    if step.input is not None:
+        line += f" < {shlex.quote(step.input)}"
+    return line
 
 
 def get_host(args):
@@ -190,22 +267,38 @@ def get_host(args):
 def run_steps(steps):
     """Runs the commands one by one, and stops at the first that fails."""
     for step in steps:
-        print(f"\n{shlex.join([os.path.basename(arg) if arg.endswith(('.deb', '.iso')) else arg for arg in step])}")
-        if subprocess.run(step).returncode != 0:
-            raise UpdateError(f"{step[0]} failed")
+        words = shlex.split(step.command[-1])
+        print(f"\n{shlex.join(words[1:])}")
+        if step.input is None:
+            status = subprocess.run(step.command, stdin=subprocess.DEVNULL).returncode
+        else:
+            with open(step.input, "rb") as f:
+                status = subprocess.run(step.command, stdin=f).returncode
+        if status != 0:
+            raise UpdateError(f"{shlex.join(words[1:3])} failed{missing_upload(status)}")
 
 
-def clean(args):
+def clean(args, options):
     """Removes every package and the ISO from the repository, after the host name is typed."""
     host = get_host(args)
-    steps = clean_commands(host)
+    connection = Connection(host, options)
 
     if args.dry_run:
-        for step in steps:
-            print(shlex.join(step))
+        for step in clean_commands(connection):
+            print(show(step))
         return 0
 
-    counts = {suite: len(published(host, suite)) for suite in SUITES}
+    connection.open()
+    try:
+        return clean_over(connection)
+    finally:
+        connection.close()
+
+
+def clean_over(connection):
+    """Shows the packages of each suite, and empties the repository once its name is typed."""
+    host = connection.host
+    counts = {suite: len(published(connection, suite)) for suite in SUITES}
     print(f"\nThis removes every package and the ISO from the repository on {REPO_USER}@{host}:")
     for suite, count in counts.items():
         print(f"  {suite}: {count} packages")
@@ -214,12 +307,14 @@ def clean(args):
         print("Nothing was changed.")
         return 1
 
-    run_steps(steps)
+    run_steps(clean_commands(connection))
     print(f"\nThe repository on {host} is empty.")
     return 0
 
 
 def main():
+    # The lines of the steps come in order with what ssh prints, also into a pipe.
+    sys.stdout.reconfigure(line_buffering=True)
     parser = argparse.ArgumentParser(
         description="Uploads the HyprDebian packages to a repository, each for its suites.")
     parser.add_argument("--dry-run", action="store_true",
@@ -232,6 +327,9 @@ def main():
                         help="leave out the packages that are already in the pool of their suite")
     parser.add_argument("--iso",
                         help="the live ISO, to upload to the folder iso of the repository")
+    parser.add_argument("--certificate", action="append", metavar="CERT",
+                        help="an upload certificate to log in with, instead of those in ~/.ssh; "
+                             "may be given more than once")
     parser.add_argument("--clean", action="store_true",
                         help="remove every package and the ISO from the repository")
     parser.add_argument("packages", nargs="*", metavar="PACKAGE",
@@ -244,26 +342,32 @@ def main():
     elif not args.packages:
         parser.error("give the packages to upload, or --clean")
 
+    connection = None
     try:
+        certificates = args.certificate if args.certificate else upload_certificates()
+        options = certificate_options(certificates)
+        for certificate in certificates:
+            print(f"Uploading with the certificate {certificate}.")
         if args.clean:
-            return clean(args)
+            return clean(args, options)
         per_suite = packages_per_suite(args.packages)
         if args.iso is not None and not os.path.isfile(args.iso):
             raise UpdateError(f"{args.iso}: there is no such ISO; build it with make iso")
         host = get_host(args)
+        connection = Connection(host, options)
 
         if args.only_new:
-            per_suite = only_new(host, per_suite)
+            connection.open()
+            per_suite = only_new(connection, per_suite)
         if not per_suite and args.iso is None:
             print(f"All packages are already in the repository on {host}, nothing to upload.")
             return 0
 
         digest = sha256(args.iso) if args.iso is not None else None
-        steps = commands(host, per_suite, args.iso, digest)
 
         if args.dry_run:
-            for step in steps:
-                print(shlex.join(step))
+            for step in commands(connection, per_suite, args.iso, digest):
+                print(show(step))
             return 0
 
         for suite, debs in per_suite.items():
@@ -278,13 +382,18 @@ def main():
                 print("Nothing was changed.")
                 return 1
 
-        run_steps(steps)
+        if connection.folder is None:
+            connection.open()
+        run_steps(commands(connection, per_suite, args.iso, digest))
     except UpdateError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
     except (KeyboardInterrupt, EOFError):
         print("\nStopped.")
         return 1
+    finally:
+        if connection is not None:
+            connection.close()
 
     print(f"\nThe repository on {host} is updated.")
     return 0

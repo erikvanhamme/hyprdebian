@@ -20,6 +20,7 @@ Description: HyprDebian build server
  .
  The git repository, the branch and the host name of the package repository
  are the key hd-buildserver in /etc/hyprdebian/config.json. The build runs as
- the user hd-buildserver, which may run docker; its ssh key, generated on the
- first installation, goes in the authorized_keys of the user repo of the
- package repository. Installing the package enables hd-buildserver.timer.
+ the user hd-buildserver, which may run docker. It uploads with the upload
+ key and the certificate that enrolment in the estate gives it, under the
+ forced command of the repository, and trusts the hosts of the estate only
+ through the host CA. Installing the package enables hd-buildserver.timer.

@@ -4,7 +4,7 @@
 # packages taken from the inboxes and files there that are not packages refused, and a request
 # over the socket; the client hd-repo-update; the checks of hd-repo-key import and its choice of
 # the subkey; the units; the nginx site, on 443 alone with TLS 1.3 alone and without client
-# certificates (TLS-1, TLS-2, REV-9); and the order of the steps of update-repo.py.
+# certificates (TLS-1, TLS-2, REV-9). The uploads are in test_upload.py.
 #
 # The update and hd-repo-key run as the user of the test on copies whose paths lie in a temporary
 # folder; they need gpg, sqv, dpkg-deb and apt-ftparchive (apt-utils). The vault comes from
@@ -33,7 +33,6 @@ UPDATE = os.path.join(PACKAGE, 'update')
 HD_REPO_UPDATE = os.path.join(PACKAGE, 'hd-repo-update')
 HD_REPO_KEY = os.path.join(PACKAGE, 'hd-repo-key')
 SITE = os.path.join(PACKAGE, 'deb', 'etc', 'nginx', 'sites-available', 'hd-repo')
-UPDATE_REPO = os.path.join(PACKAGE, '..', '..', 'update-repo', 'update-repo.py')
 sys.path.insert(0, os.path.join(PACKAGE, '..', 'hd-base', 'lib'))
 sys.path.insert(0, os.path.join(PACKAGE, '..', 'hd-ca', 'lib'))
 import hd_ca_vault  # noqa: E402
@@ -468,31 +467,6 @@ class TestSite(unittest.TestCase):
         for line in self.directives:
             self.assertFalse(line.startswith(('ssl_verify_client', 'ssl_client_certificate', 'ssl_crl', 'return')),
                              line)
-
-
-class TestUpdateRepo(unittest.TestCase):
-
-    def setUp(self):
-        self.update_repo = load('update_repo', UPDATE_REPO)
-
-    def test_iso_before_signing(self):
-        steps = self.update_repo.commands('repo', {'unstable': ['a.deb']}, 'live.iso', 'f' * 64)
-        self.assertEqual(steps[-1], ['ssh', 'repo@repo', 'hd-repo-update', 'unstable'])
-        self.assertTrue(any('SHA256SUMS' in ' '.join(step) for step in steps[:-1]))
-
-    def test_iso_alone_signs(self):
-        steps = self.update_repo.commands('repo', {}, 'live.iso', 'f' * 64)
-        self.assertEqual(steps[-1], ['ssh', 'repo@repo', 'hd-repo-update', '--sign-only'])
-
-    def test_packages_alone(self):
-        steps = self.update_repo.commands('repo', {'trixie': ['a.deb']})
-        self.assertEqual(steps[-1], ['ssh', 'repo@repo', 'hd-repo-update', 'trixie'])
-        self.assertEqual(len(steps), 2)
-
-    def test_clean_leaves_the_pools_to_the_signing_user(self):
-        steps = self.update_repo.clean_commands('repo')
-        self.assertEqual(steps[-1], ['ssh', 'repo@repo', 'hd-repo-update', '--clean'])
-        self.assertNotIn('pool', ' '.join(steps[0]))
 
 
 if __name__ == '__main__':

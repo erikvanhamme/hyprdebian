@@ -121,6 +121,13 @@ RAM. Every VM and its qemu threads stay off core 0 (host CPUs 0 and 8). The cons
   boots after the disk, for the 2.0 ISO.
 - **Test vault:** `local-testvm/vault/` (in `.gitignore`) stands in for the LUKS sticks. Never the
   real vault or a real stick.
+- **Uploads after the enrolment of `repo`:** `repo` takes only upload certificates and runs only
+  `hd-repo-upload`, so `estate.py ssh --user repo` no longer works. For a test, sign one for a key
+  of beast with the user CA of the test vault, as the issuer does:
+  `ssh-keygen -s local-testvm/vault/user-ca -I rsq@test -n hd-repo-upload -V -5m:+1h -O clear key.pub`,
+  then `ssh -F local-testvm/estate/ssh_config -o CertificateFile=key-cert.pub -i key repo@repo
+  hd-repo-upload list unstable`. A key with `-n <login>` makes a login certificate, which `repo`
+  refuses.
 - **Repository keys:** `hd-ca vault repo-init local-testvm/vault` gives the test vault the keys of
   `repo` and `repo-dev`; `vault anchors` writes their keyrings, `vault repo-export` the export for
   `repo`, which takes it with `sudo hd-repo-key import` before its enrolment. Build the keyring
@@ -142,7 +149,7 @@ RAM. Every VM and its qemu threads stay off core 0 (host CPUs 0 and 8). The cons
 | `list [vm...]`, `status` | The snapshots; the state, address and snapshots of each VM. |
 | `start\|stop [vm...]` | Boots and waits for ssh (without names, all but `ca`), or shuts down. |
 | `deploy <vm> <package dir\|.deb>... [--no-build] [--no-deps] [--update]` | As `deploy-test.py`, to a VM. |
-| `ssh [--sudo] [--user <user>] <vm> ['<command>']` | As `ssh-test`; `--user repo` for uploads. |
+| `ssh [--sudo] [--user <user>] <vm> ['<command>']` | As `ssh-test`; `--user repo` for uploads to a `repo` that is not enrolled. |
 | `setup`, `freeze-v1` | The network, zvols and domains alone; copying the 1.x packages again. |
 
 The ISO goes into `ca` with `virsh -c qemu:///system change-media v2dot0-test-ca sda <iso>

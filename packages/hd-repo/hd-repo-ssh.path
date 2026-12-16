@@ -1,0 +1,12 @@
+[Unit]
+Description=Take Only Upload Certificates for repo Once the Anchors Are There
+Documentation=man:hd-repo-upload(8)
+
+# Enrolment installs the anchors and then the lists, the user KRL last; hd-repo-ssh.service then
+# installs the sshd drop-in of repo. hd-revocation-fetch replaces the KRL by a rename later, which
+# sshd reads at every login.
+[Path]
+PathExists=/etc/hyprdebian/ca/user.krl
+
+[Install]
+WantedBy=paths.target

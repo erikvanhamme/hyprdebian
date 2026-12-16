@@ -32,7 +32,8 @@
 #   make test   run the unittest tests in tests/, which need Python, git and
 #               ssh-keygen only: the checks of the signature and the descent of
 #               the head before a build, on local git repositories with
-#               throwaway ssh keys
+#               throwaway ssh keys; the ssh config written before a run, with
+#               and without the estate domain, checked with ssh -G
 #   make clean  remove build/
 
 BUILD := build

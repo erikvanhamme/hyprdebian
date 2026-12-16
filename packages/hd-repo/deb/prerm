@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# prerm of hd-repo: stops hd-repo-update.timer, hd-repo-update.socket, a signing that is running
-# and hd-repo-site.path when the package is removed.
+# prerm of hd-repo: stops hd-repo-update.timer, hd-repo-update.socket, a signing that is running,
+# hd-repo-site.path and hd-repo-ssh.path when the package is removed.
 set -euo pipefail
 
 if [[ "${1:-}" != "remove" ]]; then
@@ -9,5 +9,6 @@ fi
 
 if [[ -z "${DPKG_ROOT:-}" && -d /run/systemd/system ]]; then
     deb-systemd-invoke stop hd-repo-update.timer hd-repo-update.service hd-repo-update.socket \
-        'hd-repo-update@*.service' hd-repo-site.path hd-repo-site.service > /dev/null || true
+        'hd-repo-update@*.service' hd-repo-site.path hd-repo-site.service \
+        hd-repo-ssh.path hd-repo-ssh.service > /dev/null || true
 fi

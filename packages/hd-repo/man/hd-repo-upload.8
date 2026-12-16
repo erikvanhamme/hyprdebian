@@ -1,0 +1,234 @@
+.TH HD-REPO-UPLOAD 8 "December 2026" "hd-repo" "HyprDebian"
+.SH NAME
+hd-repo-upload \- the forced command of the upload account of the HyprDebian repository
+.SH SYNOPSIS
+.B hd-repo-upload list
+.I suite
+.br
+.B hd-repo-upload put
+.I suite name
+.br
+.B hd-repo-upload put\-iso
+.I name sha256
+.br
+.B hd-repo-upload update
+.IR suite ...
+.br
+.B hd-repo-upload update \-\-sign\-only
+.br
+.B hd-repo-upload update \-\-clean
+.br
+.B hd-repo-upload clean
+.SH DESCRIPTION
+.B hd-repo-upload
+is the one command the upload account
+.B repo
+of the HyprDebian repository runs, see
+.BR hd-repo (7).
+It allows the steps of
+.B update-repo.py
+alone, the uploader of the HyprDebian source tree that
+.B make update-repo
+and
+.BR hd-buildserver (8)
+run, and refuses everything else (BLD-5).
+.PP
+Once the system is enrolled in the estate,
+.B repo
+logs in only with an ssh certificate of the user CA of the estate whose
+principal is
+.BR hd-repo-upload ,
+never with a key of an
+.I authorized_keys
+or a password, and
+.BR sshd (8)
+runs
+.B hd-repo-upload
+for every login as its forced command, without a terminal, a
+.I ~/.ssh/rc
+or forwarding; the command the client asked for is in
+.BR SSH_ORIGINAL_COMMAND ,
+and its first word must be
+.BR hd-repo-upload .
+So no key has a shell as
+.BR repo :
+a login without a command, as
+.BR "ssh \-t repo@repo" ,
+is refused.
+The certificates are the upload certificate of the build server (BLD-6) and
+of each FIDO2 key of the owner (BLD-7); a login certificate has the login name
+as its principal and cannot log in as
+.BR repo .
+.PP
+Before the enrolment, as on a repository of 1.x,
+.B repo
+takes the keys of its
+.I authorized_keys
+and has a shell, and
+.B update-repo.py
+runs
+.B hd-repo-upload
+as a command, with the same words as arguments.
+.PP
+A file comes over stdin, under a temporary name that starts with a dot, which
+the update does not take, and is renamed into place once it is complete.
+Every request and refusal goes to the journal.
+.SH COMMANDS
+.TP
+.BI list " suite"
+Prints the file names of the packages in the pool of the suite,
+.B trixie
+or
+.BR unstable ,
+one per line, for
+.BR "update-repo.py \-\-only\-new" .
+.TP
+.BI put " suite name"
+Reads a package from stdin into the inbox of the suite,
+.IR /var/lib/hd-repo/inbox/ suite,
+as
+.IR name ,
+which must be the file name of a package,
+.IB package _ version _ arch .deb ,
+without a folder.
+An empty package or one of more than 2 GiB is refused.
+The update checks the package itself.
+.TP
+.BI put\-iso " name sha256"
+Reads the live ISO from stdin into
+.I /srv/hd-repo/iso
+as
+.IR name ,
+which must end in
+.IR .iso ,
+checks it against the sha256 in hexadecimal and only then renames it into
+place, and writes
+.I SHA256SUMS
+next to it, so a download never gets a half uploaded or a wrong ISO.
+An ISO of more than 16 GiB is refused.
+.TP
+.BI update " suite..."
+Asks for an update of the suites with
+.BR hd-repo-update (1),
+which the signing user
+.B repo\-sign
+runs.
+.TP
+.B update \-\-sign\-only
+Asks for the indices and the checksums of the ISO to be signed again.
+.TP
+.B update \-\-clean
+Asks for every package of the pools to be removed and the empty indices
+signed.
+.TP
+.B clean
+Removes the packages and the unfinished uploads of the inboxes, and
+everything in
+.IR /srv/hd-repo/iso ,
+which may be a ZFS dataset of its own, so the folder stays.
+.SH THE SSH SETUP
+.I /usr/lib/hd-repo/hd-repo-ssh
+installs the drop-in
+.I /etc/ssh/sshd_config.d/20-hd-repo-upload.conf
+from
+.I /usr/share/hd-repo/sshd-upload.conf
+while the user CA of the estate,
+.IR /etc/hyprdebian/ca/user-ca.pub ,
+and the user KRL,
+.IR /etc/hyprdebian/ca/user.krl ,
+are there, and removes it while they are not.
+For
+.B Match User repo
+it sets
+.BR "TrustedUserCAKeys" ,
+.B RevokedKeys
+for the KRL,
+.B AuthorizedPrincipalsFile
+.IR /usr/share/hd-repo/upload-principals ,
+root-owned, with the one principal
+.BR hd-repo-upload ,
+.BR "AuthorizedKeysFile none" ,
+.B ForceCommand
+.IR /usr/bin/hd-repo-upload ,
+publickey logins alone and no terminal, user rc or forwarding.
+A changed drop-in is checked with
+.BR "sshd \-t" ,
+put back when sshd refuses it, and sshd is reloaded.
+The postinst runs it, and
+.B hd-repo-ssh.path
+runs it through
+.B hd-repo-ssh.service
+as soon as enrolment installs the user KRL, the last of the anchors and the
+lists.
+The
+.I authorized_keys
+of
+.B repo
+stays on disk, unused.
+.SH EXAMPLES
+What
+.B update-repo.py
+does, by hand:
+.PP
+.RS
+.nf
+ssh repo@repo hd\-repo\-upload put unstable foo_1.0_amd64.deb < foo_1.0_amd64.deb
+ssh repo@repo hd\-repo\-upload update unstable
+ssh repo@repo hd\-repo\-upload update \-\-sign\-only
+.fi
+.RE
+.PP
+With the upload certificate of a FIDO2 key, give it to ssh:
+.PP
+.RS
+.nf
+ssh \-o CertificateFile=~/.ssh/id_ed25519_sk\-upload\-cert.pub \e
+    repo@repo hd\-repo\-upload update \-\-sign\-only
+.fi
+.RE
+.SH EXIT STATUS
+0 when the step succeeded, 1 when it failed, 2 for a refusal; the
+.B update
+commands end with the status of
+.BR hd-repo-update (1).
+.SH FILES
+.TP
+.I /usr/bin/hd-repo-upload
+This command.
+.TP
+.I /usr/lib/hd-repo/hd-repo-ssh
+Installs or removes the sshd drop-in.
+.TP
+.I /usr/share/hd-repo/sshd-upload.conf
+.TQ
+.I /etc/ssh/sshd_config.d/20-hd-repo-upload.conf
+The sshd drop-in, and where it is installed.
+.TP
+.I /usr/share/hd-repo/upload-principals
+The principal that
+.B repo
+takes.
+.TP
+.I /usr/lib/systemd/system/hd-repo-ssh.path
+.TQ
+.I /usr/lib/systemd/system/hd-repo-ssh.service
+Run
+.B hd-repo-ssh
+once enrolment installs the user KRL.
+.TP
+.I /var/lib/hd-repo/inbox/trixie
+.TQ
+.I /var/lib/hd-repo/inbox/unstable
+The inboxes.
+.TP
+.I /srv/hd-repo/iso
+The live ISO and its
+.IR SHA256SUMS .
+.SH SEE ALSO
+.BR hd-repo (7),
+.BR hd-repo-update (1),
+.BR hd-buildserver (8),
+.BR hd-cert-renew (8),
+.BR sshd_config (5)
+.SH AUTHOR
+Erik Van Hamme <erik.vanhamme@gmail.com>

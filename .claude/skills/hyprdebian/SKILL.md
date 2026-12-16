@@ -121,6 +121,7 @@ keyboard, and `hd-askpass`, which ssh runs (`man hd-askpass`). The screensaver i
 | Command | What it does | Tier |
 | --- | --- | --- |
 | `hd-repo-update` | Asks the signing user `repo-sign` to add uploaded packages to the repository and sign it; `--sign-only` only signs it again; every run also signs `iso/SHA256SUMS`. | O |
+| `hd-repo-upload` | The forced command of the upload account `repo` (`man hd-repo-upload`): allows the steps of `update-repo.py` alone, `list`, `put`, `put-iso`, `update`, `clean`; an enrolled repository takes for `repo` only upload certificates, never a login certificate, and gives no shell. | O |
 | `hd-repo-key` | The signing subkeys of a repository host: `show`; `import` takes the export of a vault session (`repo-signing.age`, its passphrase typed there). | O |
 | `hd-buildserver` | Builds HyprDebian and updates a repository. | O |
 | `hd-installer` | Installs HyprDebian from a live system. | O |

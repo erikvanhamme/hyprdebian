@@ -1,0 +1,274 @@
+#!/usr/bin/python3
+"""The forced command of the upload account repo: allows the steps of update-repo.py alone (BLD-5).
+
+The package hd-repo installs this as /usr/bin/hd-repo-upload. Once the anchors of the estate are
+installed, sshd runs it for every login of repo, which takes only a certificate with the principal
+hd-repo-upload, see hd-repo-ssh; the command the client asked for is then in SSH_ORIGINAL_COMMAND.
+Before that, on a repository of 1.x, repo logs in with a key of its authorized_keys and a shell,
+and update-repo.py runs the same command as a program, with its words as arguments. It runs as
+repo alone, and refuses anything but these, with the first word hd-repo-upload:
+
+    hd-repo-upload list SUITE               print the file names of the packages in the pool of
+                                            the suite, one per line
+    hd-repo-upload put SUITE NAME           read a package from stdin into the inbox of the suite
+                                            as NAME, <package>_<version>_<arch>.deb
+    hd-repo-upload put-iso NAME SHA256      read the live ISO from stdin into the folder iso as
+                                            NAME, <name>.iso, check it against its sha256 and write
+                                            SHA256SUMS next to it
+    hd-repo-upload update SUITE...          ask for an update of these suites with hd-repo-update
+    hd-repo-upload update --sign-only       ask for the indices to be signed again
+    hd-repo-upload update --clean           ask for every package of the pools to be removed
+    hd-repo-upload clean                    remove the packages in the inboxes and everything in
+                                            the folder iso
+
+A file comes in under a temporary name that starts with a dot, which the update does not take,
+and is renamed into place once it is complete: the ISO only after its sha256 matched, so
+downloads never get a half uploaded or a wrong ISO. Every request and refusal goes to the journal.
+The exit status is 0 when the step succeeded, 1 when it failed and 2 for a refusal.
+"""
+
+import argparse
+import hashlib
+import os
+import pwd
+import re
+import shlex
+import shutil
+import sys
+import syslog
+import tempfile
+
+PROGRAM = "hd-repo-upload"
+REPO_USER = "repo"
+REPO_DIR = "/srv/hd-repo"
+INBOX_DIR = "/var/lib/hd-repo/inbox"
+ISO_DIR = "/srv/hd-repo/iso"
+HD_REPO_UPDATE = "/usr/bin/hd-repo-update"
+SUITES = ["trixie", "unstable"]
+# The largest package and ISO that are taken, in bytes.
+MAX_PACKAGE = 2 * 1024 ** 3
+MAX_ISO = 16 * 1024 ** 3
+# The file name of a package as dpkg-deb names it, <package>_<version>_<arch>.deb, and of an ISO.
+PACKAGE_FILE = re.compile(r"^[a-z0-9][a-z0-9.+-]*_[A-Za-z0-9.+~-]+_[a-z0-9-]+\.deb$")
+ISO_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.iso$")
+MAX_NAME = 200
+SHA256 = re.compile(r"^[0-9a-f]{64}$")
+CHUNK = 1024 * 1024
+
+
+class Refused(Exception):
+    """A request that is not one of the steps of update-repo.py."""
+
+
+class UploadError(Exception):
+    """A step that failed, with the message for the client."""
+
+
+class Parser(argparse.ArgumentParser):
+    """Raises Refused instead of printing the usage and exiting."""
+
+    def error(self, message):
+        raise Refused(message)
+
+
+def log(message):
+    syslog.syslog(syslog.LOG_INFO, message)
+
+
+def file_name(pattern, what):
+    """An argparse type: a file name of the pattern, without a path."""
+    def check(value):
+        if len(value) > MAX_NAME or not pattern.match(value):
+            raise argparse.ArgumentTypeError(f"{value!r} is not the file name of {what}")
+        return value
+    return check
+
+
+def sha256(value):
+    if not SHA256.match(value):
+        raise argparse.ArgumentTypeError(f"{value!r} is not a sha256 in hexadecimal")
+    return value
+
+
+def parser():
+    """The parser of the steps; it refuses everything else."""
+    top = Parser(prog=PROGRAM, add_help=False, allow_abbrev=False)
+    steps = top.add_subparsers(dest="step", required=True, parser_class=Parser)
+    step = steps.add_parser("list", add_help=False, allow_abbrev=False)
+    step.add_argument("suite", choices=SUITES)
+    step = steps.add_parser("put", add_help=False, allow_abbrev=False)
+    step.add_argument("suite", choices=SUITES)
+    step.add_argument("name", type=file_name(PACKAGE_FILE, "a package"))
+    step = steps.add_parser("put-iso", add_help=False, allow_abbrev=False)
+    step.add_argument("name", type=file_name(ISO_FILE, "an ISO"))
+    step.add_argument("sha256", type=sha256)
+    step = steps.add_parser("update", add_help=False, allow_abbrev=False)
+    group = step.add_mutually_exclusive_group()
+    group.add_argument("--sign-only", action="store_true")
+    group.add_argument("--clean", action="store_true")
+    step.add_argument("suites", nargs="*", choices=SUITES, metavar="SUITE")
+    steps.add_parser("clean", add_help=False, allow_abbrev=False)
+    return top
+
+
+def request(argv, environ):
+    """The words of the request: the arguments, or as the forced command of sshd, which gives none,
+    the command the client asked for, whose first word must be hd-repo-upload."""
+    if len(argv) > 1:
+        return argv[1:]
+    command = environ.get("SSH_ORIGINAL_COMMAND")
+    if command is None:
+        raise Refused("this account only takes the uploads of update-repo.py; it has no shell")
+    try:
+        words = shlex.split(command)
+    except ValueError as error:
+        raise Refused(f"the command cannot be read: {error}")
+    if not words or words[0] != PROGRAM:
+        raise Refused("this account only runs hd-repo-upload, for the steps of update-repo.py")
+    return words[1:]
+
+
+def parse(words):
+    """The step of the words, checked; Refused for anything else."""
+    args = parser().parse_args(words)
+    if args.step == "update":
+        if (args.sign_only or args.clean) and args.suites:
+            raise Refused("update --sign-only and --clean take no suites")
+        if not (args.sign_only or args.clean or args.suites):
+            raise Refused("update takes suites, --sign-only or --clean")
+    return args
+
+
+def receive(folder, name, limit, stream, digest=None):
+    """Writes the data of the stream to a new temporary file in the folder and renames it to the
+    name once it is complete, and when a digest is given, only when its sha256 is that. Returns
+    the sha256."""
+    if not os.path.isdir(folder):
+        raise UploadError(f"{folder} does not exist; reinstall the package hd-repo")
+    fd, temporary = tempfile.mkstemp(dir=folder, prefix=f".{name}.", suffix=".upload")
+    try:
+        hasher = hashlib.sha256()
+        size = 0
+        with os.fdopen(fd, "wb") as f:
+            while True:
+                chunk = stream.read(CHUNK)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > limit:
+                    raise UploadError(f"{name} is larger than {limit} bytes")
+                hasher.update(chunk)
+                f.write(chunk)
+            f.flush()
+            os.fsync(f.fileno())
+        if size == 0:
+            raise UploadError(f"no data came for {name}")
+        if digest is not None and hasher.hexdigest() != digest:
+            raise UploadError(f"{name} does not match its sha256: the upload is broken")
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, os.path.join(folder, name))
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+    return hasher.hexdigest()
+
+
+def write_sums(name, digest):
+    """Writes SHA256SUMS of the ISO under a temporary name and renames it into place."""
+    fd, temporary = tempfile.mkstemp(dir=ISO_DIR, prefix=".SHA256SUMS.", suffix=".upload")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(f"{digest}  {name}\n")
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, os.path.join(ISO_DIR, "SHA256SUMS"))
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def list_pool(suite, out):
+    pool = os.path.join(REPO_DIR, "pool", suite, "main")
+    try:
+        names = sorted(entry.name for entry in os.scandir(pool) if entry.name.endswith(".deb"))
+    except FileNotFoundError:
+        names = []
+    for name in names:
+        out.write(name + "\n")
+
+
+def remove(path):
+    """Removes a file, a symlink or a folder with what is in it, never following a symlink."""
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    else:
+        os.unlink(path)
+
+
+def clean():
+    """Removes the packages and the unfinished uploads of the inboxes, and everything in the folder
+    of the ISO, which may be a ZFS dataset of its own, so the folder itself stays."""
+    for suite in SUITES:
+        inbox = os.path.join(INBOX_DIR, suite)
+        if not os.path.isdir(inbox):
+            continue
+        for entry in os.scandir(inbox):
+            if entry.name.endswith((".deb", ".upload")):
+                remove(entry.path)
+    if os.path.isdir(ISO_DIR):
+        for entry in os.scandir(ISO_DIR):
+            remove(entry.path)
+
+
+def run(args, stdin, out):
+    """Runs a checked step. update replaces this process with hd-repo-update."""
+    if args.step == "list":
+        list_pool(args.suite, out)
+    elif args.step == "put":
+        receive(os.path.join(INBOX_DIR, args.suite), args.name, MAX_PACKAGE, stdin)
+        log(f"received {args.name} for {args.suite}")
+    elif args.step == "put-iso":
+        receive(ISO_DIR, args.name, MAX_ISO, stdin, args.sha256)
+        write_sums(args.name, args.sha256)
+        log(f"received the ISO {args.name}, sha256 {args.sha256}")
+    elif args.step == "clean":
+        clean()
+        log("removed the packages of the inboxes and the ISO")
+    else:
+        words = ["--sign-only"] if args.sign_only else ["--clean"] if args.clean else args.suites
+        out.flush()
+        os.execv(HD_REPO_UPDATE, [HD_REPO_UPDATE, *words])
+
+
+def main(argv=None, environ=None, stdin=None, out=None):
+    argv = sys.argv if argv is None else argv
+    environ = os.environ if environ is None else environ
+    stdin = sys.stdin.buffer if stdin is None else stdin
+    out = sys.stdout if out is None else out
+    syslog.openlog(PROGRAM, syslog.LOG_PID, syslog.LOG_AUTH)
+    try:
+        user = pwd.getpwuid(os.getuid()).pw_name
+        if user != REPO_USER:
+            raise Refused(f"this runs as {REPO_USER}, not as {user}")
+        words = request(argv, environ)
+        args = parse(words)
+        log(f"request: {shlex.join(words)}")
+        run(args, stdin, out)
+    except Refused as error:
+        log(f"refused: {error}")
+        print(f"{PROGRAM}: refused: {error}", file=sys.stderr)
+        return 2
+    except (UploadError, OSError) as error:
+        log(f"failed: {error}")
+        print(f"{PROGRAM}: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Lets the upload account repo log in only with an upload certificate of the estate, under the
+# forced command hd-repo-upload (BLD-5), once the anchors are installed: then it installs the
+# sshd drop-in of hd-repo; without them it removes it, so a repository that is not enrolled yet
+# takes the keys of the authorized_keys of repo, as in 1.x. A changed drop-in is checked with
+# sshd -t, put back when sshd refuses it, and sshd is reloaded.
+#
+# The package hd-repo installs this as /usr/lib/hd-repo/hd-repo-ssh. The postinst runs it, and
+# hd-repo-ssh.path runs it through hd-repo-ssh.service as soon as enrolment installs the user KRL,
+# the last of the anchors and the lists. Run it as root.
+set -euo pipefail
+
+ANCHORS_DIR="/etc/hyprdebian/ca"
+USER_CA="${ANCHORS_DIR}/user-ca.pub"
+# sshd refuses every key while RevokedKeys names a file that is not there (SSH-14).
+USER_KRL="${ANCHORS_DIR}/user.krl"
+SOURCE="/usr/share/hd-repo/sshd-upload.conf"
+DROP_IN_DIR="/etc/ssh/sshd_config.d"
+DROP_IN="${DROP_IN_DIR}/20-hd-repo-upload.conf"
+SSHD="/usr/sbin/sshd"
+
+TMP_DIR=$(mktemp -d)
+trap 'rm -rf "${TMP_DIR}"' EXIT
+
+changed=0
+if [[ -e "${DROP_IN}" ]]; then
+    cp -p "${DROP_IN}" "${TMP_DIR}/old"
+fi
+
+if [[ -s "${USER_CA}" && -f "${USER_KRL}" ]]; then
+    if ! cmp -s "${SOURCE}" "${DROP_IN}"; then
+        echo "repo now takes only upload certificates of the estate, under hd-repo-upload: ${DROP_IN}."
+        install -d -m 0755 "${DROP_IN_DIR}"
+        install -m 0644 "${SOURCE}" "${DROP_IN}.new"
+        mv -f "${DROP_IN}.new" "${DROP_IN}"
+        changed=1
+    fi
+else
+    if [[ -e "${DROP_IN}" ]]; then
+        echo "Removing ${DROP_IN}: there is no user CA in ${ANCHORS_DIR}."
+        rm -f "${DROP_IN}"
+        changed=1
+    else
+        echo "repo takes the keys of its authorized_keys until the system is enrolled: there is no user CA in ${ANCHORS_DIR}."
+    fi
+fi
+
+if [[ "${changed}" -eq 0 ]]; then
+    exit 0
+fi
+if [[ ! -x "${SSHD}" ]]; then
+    echo "openssh-server is not installed; sshd takes ${DROP_IN} when it is."
+    exit 0
+fi
+if ! "${SSHD}" -t; then
+    if [[ -e "${TMP_DIR}/old" ]]; then
+        cp -p "${TMP_DIR}/old" "${DROP_IN}"
+    else
+        rm -f "${DROP_IN}"
+    fi
+    echo "Error: sshd does not accept ${DROP_IN}; the old configuration is back." >&2
+    exit 1
+fi
+if [[ -z "${DPKG_ROOT:-}" && -d /run/systemd/system ]]; then
+    systemctl try-reload-or-restart ssh.service
+fi

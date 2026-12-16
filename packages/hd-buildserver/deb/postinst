@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # postinst of hd-buildserver: stores the default settings in the key hd-buildserver of
 # /etc/hyprdebian/config.json when there are none, creates the user hd-buildserver in the group
-# docker, its ssh key and ssh config when there are none, the directory of the allowed signers
-# file, and enables and starts hd-buildserver.timer.
+# docker, its ssh key when there is none, the directory of the allowed signers file, and enables
+# and starts hd-buildserver.timer. hd-buildserver writes its ssh config before every run.
 set -euo pipefail
 
 CONFIG_FILE="/etc/hyprdebian/config.json"
@@ -12,7 +12,6 @@ BUILD_USER="hd-buildserver"
 BUILD_HOME="/var/lib/hd-buildserver"
 SSH_DIR="${BUILD_HOME}/.ssh"
 SSH_KEY="${SSH_DIR}/id_ed25519"
-SSH_CONFIG="${SSH_DIR}/config"
 SIGNERS_DIR="/etc/hyprdebian/hd-buildserver"
 SIGNERS_FILE="${SIGNERS_DIR}/allowed_signers"
 UNIT="hd-buildserver.timer"
@@ -52,6 +51,8 @@ install -d -o "${BUILD_USER}" -g "${BUILD_USER}" -m 0750 "${BUILD_HOME}"
 install -d -o "${BUILD_USER}" -g "${BUILD_USER}" -m 0700 "${SSH_DIR}"
 
 # The key has no passphrase, so the nightly upload can log in as repo without asking for one.
+# Enrolment replaces it with a new upload key and its certificate (BLD-6); this one serves a
+# repository of 1.x, which takes it in the authorized_keys of repo.
 if [[ -s "${SSH_KEY}" ]]; then
     echo "Keeping the ssh key in ${SSH_KEY}."
 else
@@ -61,17 +62,14 @@ else
         -C "${BUILD_USER}@${host}" -f "${SSH_KEY}"
 fi
 
-# Nobody answers ssh at night: it takes the host key of a new host, and fails instead of asking
-# for a password.
-if [[ ! -e "${SSH_CONFIG}" ]]; then
-    printf 'Host *\n    StrictHostKeyChecking accept-new\n    BatchMode yes\n' > "${SSH_CONFIG}"
-    chown "${BUILD_USER}:${BUILD_USER}" "${SSH_CONFIG}"
-    chmod 0600 "${SSH_CONFIG}"
+if [[ -s "${SSH_KEY}-cert.pub" ]]; then
+    echo "${BUILD_USER} uploads with the upload key of its enrolment and its certificate."
+else
+    echo "${BUILD_USER} uploads with the upload certificate that enrolment from a manager gives it"
+    echo "(hd-manager enrol). A repository of 1.x takes this key in the authorized_keys of the"
+    echo "user repo instead, see hd-buildserver(8):"
+    cat "${SSH_KEY}.pub"
 fi
-
-echo "Let ${BUILD_USER} upload to the package repository: add this key to the authorized_keys"
-echo "of the user repo there, see hd-buildserver(8):"
-cat "${SSH_KEY}.pub"
 
 # The allowed signers file holds the ssh keys whose signed commits hd-buildserver builds. The
 # owner writes it; without it, hd-buildserver builds nothing.

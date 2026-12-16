@@ -37,12 +37,16 @@ The upload account
 and root may ask;
 .B repo
 can neither read the subkey nor run the update itself.
-It is usually run over ssh, after uploading the packages with scp:
+Over ssh,
+.B repo
+asks for it with
+.BR "hd-repo-upload update" (8),
+its forced command, after the upload of the packages:
 .PP
 .RS
 .nf
-scp foo_1.0_amd64.deb repo@repo.example:inbox/unstable/
-ssh repo@repo.example hd-repo-update
+ssh repo@repo.example hd\-repo\-upload put unstable foo_1.0_amd64.deb < foo_1.0_amd64.deb
+ssh repo@repo.example hd\-repo\-upload update unstable
 .fi
 .RE
 .PP
@@ -196,6 +200,7 @@ hd-repo-update \-\-sign\-only
 .SH SEE ALSO
 .BR hd-repo (7),
 .BR hd-repo-key (8),
+.BR hd-repo-upload (8),
 .BR apt-ftparchive (1),
 .BR gpg (1),
 .BR zfs-snapshot (8)

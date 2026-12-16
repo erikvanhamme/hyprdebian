@@ -183,13 +183,22 @@ them too.
 An upgrade without the allowed signers file stops the nightly builds until it
 is there.
 .PP
-The owner signs every commit with an ssh key on the dev machine:
+The owner signs every commit with the commit signing key of the machine it is
+made on (BLD-8): one Ed25519 key per machine the owner commits from, made
+there, with a passphrase, unlocked once per session in
+.BR ssh-agent (1),
+and used for nothing else.
+The owner logs in and uploads with the FIDO2 keys and their certificates; the
+old ssh key of the owner (K15) neither signs commits nor uploads (BLD-9).
+On each such machine:
 .PP
 .RS
 .nf
+ssh\-keygen \-t ed25519 \-C "commits@$(hostname)" \-f ~/.ssh/commit\-signing
 git config \-\-global gpg.format ssh
-git config \-\-global user.signingkey ~/.ssh/id_ed25519.pub
+git config \-\-global user.signingkey ~/.ssh/commit\-signing.pub
 git config \-\-global commit.gpgsign true
+ssh\-add ~/.ssh/commit\-signing
 .fi
 .RE
 .PP
@@ -205,25 +214,49 @@ in
 .BR ssh-keygen (1):
 a line per key with the email address of the committer, then the public key.
 Lines that are empty or start with # are skipped.
-Write it as root, with the public key of the dev machine:
+It is kept by hand and trusts no CA: one line for the commit signing key of
+each machine.
+Write it as root:
 .PP
 .RS
 .nf
-echo "owner@example.org $(cat id_ed25519.pub)" |
-    sudo tee /etc/hyprdebian/hd-buildserver/allowed_signers
+echo "owner@example.org $(cat commit\-signing.pub)" |
+    sudo tee \-a /etc/hyprdebian/hd-buildserver/allowed_signers
 .fi
 .RE
+.PP
+When a machine is lost or stolen, remove its line.
+The build server checks the head alone, so that invalidates nothing that was
+built; only a head signed with that key is no longer built.
 .PP
 The build container has the docker socket, so code in the checkout is root on
 the build server; the check of the signature is what keeps code the owner did
 not sign out of it.
-.SH THE SSH KEY
+.SH UPLOADS
 The uploads log in as the user
 .B repo
-of the package repository with the ssh key in
+of the package repository with the upload key
 .IR /var/lib/hd-buildserver/.ssh/id_ed25519 ,
-which the installation generates when there is none.
-Add its public key to the
+without a passphrase, and its certificate
+.IR id_ed25519\-cert.pub ,
+which ssh takes by itself (BLD-6).
+The enrolment of the build server makes them, with the role
+.BR buildserver :
+an ssh user certificate of the estate whose only principal is
+.BR hd-repo-upload ,
+valid for 12 weeks, which
+.BR hd-cert-renew (8)
+renews at 8 weeks; a cut-off of the build server revokes it.
+The repository takes only such certificates for
+.B repo
+and runs the forced command
+.BR hd-repo-upload (8)
+for them.
+When the certificate has expired, the upload fails, the build does not count
+as the last build, and the next night uploads again with the renewed one.
+.PP
+A repository of 1.x, which is not enrolled, takes the key that the
+installation generated instead: add it to the
 .I authorized_keys
 of
 .B repo
@@ -234,10 +267,27 @@ there, see
 sudo cat /var/lib/hd-buildserver/.ssh/id_ed25519.pub
 .RE
 .PP
-The ssh config of
+Before each run,
 .B hd-buildserver
-takes the host key of a host it has not seen yet without asking, and never
-asks for a password.
+writes its ssh config
+.I /var/lib/hd-buildserver/.ssh/config
+from the estate domain of the key
+.B hd-network
+of the configuration; changes by hand do not last.
+It never asks for a password
+.RB ( BatchMode ),
+and takes the host key of a host outside the estate it has not seen yet
+without asking
+.RB ( "StrictHostKeyChecking accept\-new" ),
+in a
+.B Match final
+block for the hosts outside
+.BI *. domain\fR.
+A host of the estate gets the
+.B StrictHostKeyChecking yes
+of the ssh config of the estate in hd-base, which trusts its host key only
+through the host CA (SSH-3).
+Without a domain, every host is taken on first use.
 A git repository that needs a login over ssh takes the same key.
 .SH EXIT STATUS
 0 when the build was uploaded or there was nothing to build, 1 on an error,
@@ -280,7 +330,7 @@ changed since the one before.
 Keeps two runs from building at the same time.
 .TP
 .I /var/lib/hd-buildserver/.ssh
-The ssh key and the ssh config.
+The upload key, its certificate and the ssh config that every run writes.
 .TP
 .I /usr/lib/systemd/system/hd-buildserver.timer
 .TQ
@@ -288,6 +338,9 @@ The ssh key and the ssh config.
 Run hd-buildserver every night.
 .SH SEE ALSO
 .BR hd-repo (7),
+.BR hd-repo-upload (8),
+.BR hd-cert-renew (8),
+.BR hd-manager (1),
 .BR hd-kernel (7),
 .BR hd-kernel-desktop (7),
 .BR hd-kernel-server (7),

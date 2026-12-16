@@ -9,11 +9,12 @@ Installing the package sets everything up:
 - the nginx site `/etc/nginx/sites-available/hd-repo`, which serves `/srv/hd-repo` on port 443 alone, with TLS 1.3 alone, once the server certificate of the role is there, see [HTTPS](#https); the default site of nginx, on port 80, is disabled;
 - `hd-repo-update.socket`, through which `repo` asks for an update, which `hd-repo-update@.service` runs as `repo-sign`;
 - `hd-repo-update.timer`, which signs the repository again every day at 23:00, see [Signing again every day](#signing-again-every-day);
-- `hd-repo-site.path`, which enables the nginx site as soon as enrolment installs the server certificate.
+- `hd-repo-site.path`, which enables the nginx site as soon as enrolment installs the server certificate;
+- `hd-repo-upload`, the forced command of `repo`, and `hd-repo-ssh.path`, which lets `repo` log in only with an upload certificate of the estate as soon as enrolment installs the anchors, see [Uploads](#uploads).
 
 The package makes no key: the signing subkey comes from the offline vault with `hd-repo-key import`, and the indices are made and signed during the installation only when there is one. An upgrade from a version before 0.8 hands the pool and the indices to `repo-sign`, removes the public key that 1.x exported for `hd-link-repo` from `/var/lib/hd-repo` (and before 0.5 from the web root), and puts the key of 1.x in `/etc/hyprdebian/hd-repo/gnupg` out of the reach of `repo`, root 0700: nothing signs with it any more, and the systems of the estate no longer trust it once they are enrolled. Delete it once every system is enrolled.
 
-The package comes with three man pages: `man hd-repo` describes the repository and how to use it, `man hd-repo-update` the command that updates it, `man hd-repo-key` the signing subkeys.
+The package comes with four man pages: `man hd-repo` describes the repository and how to use it, `man hd-repo-update` the command that updates it, `man hd-repo-key` the signing subkeys, `man hd-repo-upload` the forced command of the uploads.
 
 ## Building the package
 The package is built from `packages/hd-repo` in this repository:
@@ -32,6 +33,7 @@ The files involved are:
 packages/hd-repo/Makefile
 packages/hd-repo/version.json
 packages/hd-repo/hd-repo-update
+packages/hd-repo/hd-repo-upload
 packages/hd-repo/update
 packages/hd-repo/hd-repo-key
 packages/hd-repo/hd-repo-update.socket
@@ -41,6 +43,11 @@ packages/hd-repo/hd-repo-update.timer
 packages/hd-repo/hd-repo-site
 packages/hd-repo/hd-repo-site.path
 packages/hd-repo/hd-repo-site.service
+packages/hd-repo/hd-repo-ssh
+packages/hd-repo/hd-repo-ssh.path
+packages/hd-repo/hd-repo-ssh.service
+packages/hd-repo/ssh/sshd-upload.conf
+packages/hd-repo/ssh/upload-principals
 packages/hd-repo/deb/control
 packages/hd-repo/deb/postinst
 packages/hd-repo/deb/prerm
@@ -49,10 +56,12 @@ packages/hd-repo/deb/etc/nginx/sites-available/hd-repo
 packages/hd-repo/man/hd-repo.7
 packages/hd-repo/man/hd-repo-update.1
 packages/hd-repo/man/hd-repo-key.8
+packages/hd-repo/man/hd-repo-upload.8
 packages/hd-repo/tests/test_repo.py
+packages/hd-repo/tests/test_upload.py
 ```
 
-`make test` runs the tests in `tests/`, with the keys of a test vault that `hd-ca vault` of `../hd-ca` makes in a temporary folder: the update as the signing user, on a copy of `update` whose paths lie in that folder, with the subkeys of the export of the vault; the indices and the signature of `iso/SHA256SUMS` checked with `sqv` against the keyring, as apt and a download check them; packages taken from the inboxes, and a symlink or a file that is not a package refused; the request over the socket; which subkey signs, a new subkey taking over 30 days before the old one expires, and a revoked one refused; the checks of `hd-repo-key import`; the client `hd-repo-update` against a socket; the units; the nginx site, on 443 alone with TLS 1.3 alone and without client certificates; and the order of the steps of `update-repo.py`. They need `gpg`, `sqv`, `dpkg-deb` and `apt-ftparchive` (apt-utils), and skip the update without them.
+`make test` runs the tests in `tests/`, with the keys of a test vault that `hd-ca vault` of `../hd-ca` makes in a temporary folder: the update as the signing user, on a copy of `update` whose paths lie in that folder, with the subkeys of the export of the vault; the indices and the signature of `iso/SHA256SUMS` checked with `sqv` against the keyring, as apt and a download check them; packages taken from the inboxes, and a symlink or a file that is not a package refused; the request over the socket; which subkey signs, a new subkey taking over 30 days before the old one expires, and a revoked one refused; the checks of `hd-repo-key import`; the client `hd-repo-update` against a socket; the units; the nginx site, on 443 alone with TLS 1.3 alone and without client certificates; `hd-repo-upload`, which refuses every command but the steps of `update-repo.py` and carries those out, on a copy with a fake `hd-repo-update`; `update-repo.py` against it over a fake ssh, which runs it as sshd runs a forced command, over one connection, and the upload certificates it picks; and the sshd drop-in of `repo`, as `sshd -T` reads it when sshd is there. They need `gpg`, `sqv`, `dpkg-deb` and `apt-ftparchive` (apt-utils), and skip the update without them.
 
 ## Setting up
 Take the signing subkey from the offline vault first, see [The signing subkeys](#the-signing-subkeys), before the enrolment of the host, whose last step runs `apt-get update` against the repository.
@@ -64,7 +73,7 @@ sudo hd-harden --ufw
 
 A repository upgraded from 1.x lets only ports 22 and 80 in through ufw, so until then no system reaches the repository on 443, and the enrolment of every other system stops at `apt-get update`. `hd-harden --ufw` also deletes the rule of 1.x for port 80, see [HTTPS](#https).
 
-`repo` logs in with ssh using a key; it has no password. Add the public keys of the people who may upload packages to `/var/lib/hd-repo/.ssh/authorized_keys`, owned by `repo` with mode 0600:
+`repo` logs in with ssh; it has no password. Once the host is enrolled, it takes only upload certificates of the estate, those of the build server and of the owner's FIDO2 keys, and every login runs `hd-repo-upload`, see [Uploads](#uploads); nothing has to be set up for them. Before that, as on a repository of 1.x, it takes the public keys in `/var/lib/hd-repo/.ssh/authorized_keys`, owned by `repo` with mode 0600:
 ```
 sudo install -o repo -g repo -m 0600 id_ed25519.pub \
     /var/lib/hd-repo/.ssh/authorized_keys
@@ -73,10 +82,10 @@ sudo install -o repo -g repo -m 0600 id_ed25519.pub \
 The SSH server is recommended, not required, by `hd-repo`; install `openssh-server` when it is missing.
 
 ## Adding packages
-Copy the packages to the inbox of their suite, then ask for an update with `hd-repo-update` as `repo`:
+Send the packages to the inbox of their suite, then ask for an update, with `hd-repo-upload` as `repo`, see [Uploads](#uploads):
 ```
-scp foo_1.0_amd64.deb repo@repo.example:inbox/unstable/
-ssh repo@repo.example hd-repo-update
+ssh repo@repo.example hd-repo-upload put unstable foo_1.0_amd64.deb < foo_1.0_amd64.deb
+ssh repo@repo.example hd-repo-upload update unstable
 ```
 
 The inboxes are `inbox/trixie` and `inbox/unstable` in the home directory of `repo`. A package built for trixie goes in the first, one built for unstable in the second; a package that fits both is copied to both.
@@ -89,7 +98,7 @@ From the root of this repository:
 make update-repo
 ```
 
-This builds every package into `build/`, then runs `update-repo/update-repo.py` with every package there, also the kernels that `make kernel` built, see [hd-kernel](hd-kernel.md). Each package goes to the suites of its folder: `build/both` to trixie and unstable, `build/trixie` and `build/unstable` to one. update-repo.py asks for the host name of the repository, `repo` by default, shows the packages of each suite and asks for a go-ahead. It then copies each package to the inboxes of its suites, `inbox/trixie`, `inbox/unstable` or both, and runs `hd-repo-update` for the suites that got packages there, all as `repo` over ssh, so your ssh key must be in the `authorized_keys` of `repo`.
+This builds every package into `build/`, then runs `update-repo/update-repo.py` with every package there, also the kernels that `make kernel` built, see [hd-kernel](hd-kernel.md). Each package goes to the suites of its folder: `build/both` to trixie and unstable, `build/trixie` and `build/unstable` to one. update-repo.py asks for the host name of the repository, `repo` by default, shows the packages of each suite and asks for a go-ahead. It then sends each package to the inboxes of its suites, `inbox/trixie`, `inbox/unstable` or both, and asks for an update of the suites that got packages there, all with `hd-repo-upload` as `repo` over one ssh connection, so a FIDO2 key is touched once per upload. It logs in with the upload certificates in `~/.ssh`, see [Uploads](#uploads); on a repository of 1.x with your key in the `authorized_keys` of `repo`.
 
 A build server with [hd-buildserver](hd-buildserver.md) does the same every night, unattended, with the options below, and also uploads the live ISO.
 
@@ -108,7 +117,8 @@ Some more options of `update-repo.py`, also given before the packages:
 - `--host <host>` uploads to that host, without asking for the host name.
 - `--yes` uploads without asking for a go-ahead. With `--host` as well, it asks nothing, so it can run unattended, as on a build server.
 - `--only-new` leaves out every package whose file name is already in the pool of its suite, so a rebuild of a version that is already in the repository never replaces it.
-- `--iso <path>` also uploads the live ISO to `/srv/hd-repo/iso`, where it can be downloaded from `https://repo.<domain>/iso/`. It is copied under a temporary name, checked against its sha256 on the repository and only then renamed into place, with a `SHA256SUMS` next to it. `hd-repo-update` runs after it, with `--sign-only` when there are no packages, and signs `SHA256SUMS` into `SHA256SUMS.gpg`, see [The live ISO](#the-live-iso).
+- `--certificate <file>` logs in with this upload certificate instead of the ones in `~/.ssh`; it may be given more than once.
+- `--iso <path>` also uploads the live ISO to `/srv/hd-repo/iso`, where it can be downloaded from `https://repo.<domain>/iso/`. It is sent under a temporary name, checked against its sha256 on the repository and only then renamed into place, with a `SHA256SUMS` next to it. `hd-repo-update` runs after it, with `--sign-only` when there are no packages, and signs `SHA256SUMS` into `SHA256SUMS.gpg`, see [The live ISO](#the-live-iso).
 
 ### Emptying the repository
 From the root of this repository:
@@ -116,7 +126,7 @@ From the root of this repository:
 make clean-repo
 ```
 
-This runs `update-repo.py --clean`, which asks for the host name of the repository, shows how many packages each suite has and asks to type the host name again. Then it removes every package from the inboxes and everything in `/srv/hd-repo/iso`, which belong to `repo`, and runs `hd-repo-update --clean`, which removes every package from the pools as `repo-sign` and signs the empty indices. The signing subkey stays, so the clients stay linked and only find no packages; nothing is removed from them. Use it to start a repository over, such as the dev repository before you fill it again with `make update-repo`.
+This runs `update-repo.py --clean`, which asks for the host name of the repository, shows how many packages each suite has and asks to type the host name again. Then it removes every package from the inboxes and everything in `/srv/hd-repo/iso`, which belong to `repo`, with `hd-repo-upload clean`, and asks for `hd-repo-update --clean` with `hd-repo-upload update --clean`, which removes every package from the pools as `repo-sign` and signs the empty indices. The signing subkey stays, so the clients stay linked and only find no packages; nothing is removed from them. Use it to start a repository over, such as the dev repository before you fill it again with `make update-repo`.
 
 The update only takes a ZFS snapshot when it adds packages, so emptying takes none. To be able to undo it, take one first, on the repository host:
 ```
@@ -124,6 +134,26 @@ sudo zfs snapshot rpool/hd-repo@before-clean
 ```
 
 `--clean` takes no packages, `--iso` or `--only-new`. With `--host` it does not ask for the host name, but it always asks to type it again, also with `--yes`.
+
+## Uploads
+The upload account `repo` runs one command, `hd-repo-upload`, which allows the steps of `update-repo.py` alone (BLD-5), see `man hd-repo-upload`:
+```
+hd-repo-upload list <suite>                the packages in the pool of a suite, for --only-new
+hd-repo-upload put <suite> <name>          a package from stdin into the inbox of a suite
+hd-repo-upload put-iso <name> <sha256>     the live ISO from stdin, checked against its sha256
+hd-repo-upload update <suite>...           ask for an update; or --sign-only, or --clean
+hd-repo-upload clean                       remove the packages of the inboxes and the ISO
+```
+
+A name must be the file name of a package, `<package>_<version>_<arch>.deb`, or of an ISO, without a folder; a package of more than 2 GiB or an ISO of more than 16 GiB is refused. A file comes in under a temporary name that starts with a dot, which the update does not take, and is renamed into place once it is complete, the ISO only once its sha256 matched. Everything else is refused, with exit status 2: a shell, `scp`, `sftp`, another command. Every request and refusal goes to the journal, next to the line of sshd with the Key ID and the serial of the certificate.
+
+Once the host is enrolled, `repo` logs in only with an ssh certificate of the user CA of the estate whose only principal is `hd-repo-upload`, checked against the user KRL, never with a key of an `authorized_keys` or a password, and every login runs `hd-repo-upload` as its forced command, without a terminal, a `~/.ssh/rc` or forwarding. So no key has a shell as `repo`: `ssh -t repo@repo` is refused. A login certificate has the login name as its principal and cannot log in as `repo`. `/usr/lib/hd-repo/hd-repo-ssh` installs the drop-in `/etc/ssh/sshd_config.d/20-hd-repo-upload.conf` for `Match User repo` (`TrustedUserCAKeys`, `RevokedKeys`, `AuthorizedPrincipalsFile /usr/share/hd-repo/upload-principals`, root-owned, `AuthorizedKeysFile none`, `ForceCommand /usr/bin/hd-repo-upload`) while the user CA and the user KRL are in `/etc/hyprdebian/ca`, and removes it while they are not; it checks it with `sshd -t` and reloads sshd. The postinst runs it, and `hd-repo-ssh.path` runs it through `hd-repo-ssh.service` as soon as enrolment installs the user KRL. The `authorized_keys` of `repo` stays on disk, unused.
+
+The certificates that upload:
+- **The build server** (BLD-6): its enrolment, with the role `buildserver`, makes the upload key `/var/lib/hd-buildserver/.ssh/id_ed25519` with its certificate `id_ed25519-cert.pub`, which ssh takes by itself; `hd-cert-renew` renews it at 8 weeks of 12, and a cut-off of the build server revokes it. When it has expired, the upload fails and the build server tries again the next night, see [hd-buildserver](hd-buildserver.md#uploads).
+- **The owner** (BLD-7): the upload certificate of each FIDO2 key, `~/.ssh/<key>-upload-cert.pub` next to its key handle, which the issuer signs at `hd-manager enrol-key`. `update-repo.py` gives each one to ssh with `-o CertificateFile=...` and `-i <key>`, or the ones of `--certificate`, and runs every step over one connection: one touch per upload.
+
+On a repository of 1.x, before its enrolment, `repo` has a shell and takes the keys of its `authorized_keys`, and `update-repo.py` runs the same `hd-repo-upload` as a command, so the upload from 1.x to 2.0 works the same way. `update-repo.py` of 2.0 needs `hd-repo-upload` on the repository, from hd-repo 0.9 on: install that version on the repository host by hand first, `sudo apt install ./hd-repo_<version>_all.deb`; without it, the upload stops with an error that says so.
 
 ## hd-repo-update
 ```
@@ -155,7 +185,7 @@ The repository is signed again every day by `hd-repo-update.timer`, which runs `
 
 When the repository is not signed again in time, as when the host is off for more than 7 days, `apt-get update` fails on every client for the HyprDebian source, with an error that its Release file is expired, so `hd-up` and the upgrade jobs fail until the repository is signed again. Sign it by hand, or start the service:
 ```
-ssh repo@repo.example hd-repo-update --sign-only
+ssh repo@repo.example hd-repo-upload update --sign-only
 sudo systemctl start hd-repo-update.service
 ```
 
@@ -214,7 +244,7 @@ A rollover:
 
 A stolen subkey: `hd-ca vault repo-revoke` and a new subkey in the same session, then the new keyring package, as above; the import on the repository host waits until that package has reached the systems, as from then on only the new subkey signs.
 
-Removing the package keeps everything, but masks the timer, the socket and `hd-repo-site.path`. Purging it removes the users `repo` and `repo-sign` with their homes, the inboxes and the subkeys, and the nginx site, but keeps `/srv/hd-repo`. The subkeys come back from the vault with `hd-repo-key import`.
+Removing the package keeps everything, but masks the timer, the socket, `hd-repo-site.path` and `hd-repo-ssh.path`, and removes the sshd drop-in of `repo`. Purging it removes the users `repo` and `repo-sign` with their homes, the inboxes and the subkeys, and the nginx site, but keeps `/srv/hd-repo`. The subkeys come back from the vault with `hd-repo-key import`.
 
 ## HTTPS
 nginx serves the repository on port 443 alone, with TLS 1.3 alone, with the server certificate of the role `repo` or `repo-dev`, `/etc/hyprdebian/ca/server/certificate.pem` with its intermediate and `key.pem`, root 0600. Enrolment from a manager installs it and reloads nginx; `hd-cert-renew` of hd-base renews it at 8 weeks of 12 and reloads nginx. Nothing listens on port 80: HTTP is refused at once, not redirected. The repository asks for no client certificate: the installer and the download of the ISO work before enrolment, and a system that is cut off can still download packages, which hold no secrets.
@@ -236,6 +266,11 @@ sha256sum -c SHA256SUMS
 | `/etc/hyprdebian/ca/server` | The server key and certificate that nginx serves with. |
 | `/usr/lib/hd-repo/hd-repo-site` | Enables the nginx site while the certificate is there. |
 | `/usr/lib/systemd/system/hd-repo-site.path`, `hd-repo-site.service` | Run `hd-repo-site` once the certificate is there. |
+| `/usr/bin/hd-repo-upload` | The forced command of `repo`: the steps of `update-repo.py` alone. |
+| `/usr/lib/hd-repo/hd-repo-ssh` | Installs the sshd drop-in of `repo` while the anchors are there. |
+| `/usr/lib/systemd/system/hd-repo-ssh.path`, `hd-repo-ssh.service` | Run `hd-repo-ssh` once enrolment installs the user KRL. |
+| `/usr/share/hd-repo/sshd-upload.conf`, `/etc/ssh/sshd_config.d/20-hd-repo-upload.conf` | The sshd drop-in of `repo`, and where it is installed. |
+| `/usr/share/hd-repo/upload-principals` | The one principal `repo` takes, `hd-repo-upload`. |
 | `/var/lib/hd-repo` | The home directory of `repo`. |
 | `/var/lib/hd-repo/inbox/trixie`, `/var/lib/hd-repo/inbox/unstable` | The inboxes, owned by `repo`, group `repo-sign`, emptied by a successful update. |
 | `/var/lib/hd-repo-sign` | The home directory of `repo-sign`, 0700. |

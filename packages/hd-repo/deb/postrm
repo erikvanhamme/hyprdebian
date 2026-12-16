@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# postrm of hd-repo: a removal masks hd-repo-update.timer, hd-repo-update.socket and
-# hd-repo-site.path, whose unit files are gone, so that they keep their enabled state for a
-# reinstall. A purge also forgets that state, stops nginx from serving the repository, and removes
+# postrm of hd-repo: a removal masks hd-repo-update.timer, hd-repo-update.socket,
+# hd-repo-site.path and hd-repo-ssh.path, whose unit files are gone, so that they keep their
+# enabled state for a reinstall, and removes the sshd drop-in of repo, whose forced command is
+# gone. A purge also forgets that state, stops nginx from serving the repository, and removes
 # the user repo with its home and the inboxes, and the signing user repo-sign with its home and
 # the subkeys in it: a user made later may get its number, and the subkeys come back from the
 # offline vault with hd-repo-key import. The repository in /srv/hd-repo stays.
@@ -12,7 +13,8 @@ REPO_HOME="/var/lib/hd-repo"
 SIGN_USER="repo-sign"
 SIGN_HOME="/var/lib/hd-repo-sign"
 SITE="hd-repo"
-UNITS=(hd-repo-update.timer hd-repo-update.socket hd-repo-site.path)
+UNITS=(hd-repo-update.timer hd-repo-update.socket hd-repo-site.path hd-repo-ssh.path)
+SSHD_DROP_IN="/etc/ssh/sshd_config.d/20-hd-repo-upload.conf"
 
 case "${1:-}" in
     remove | purge) ;;
@@ -21,6 +23,13 @@ esac
 
 if [[ -d /run/systemd/system ]]; then
     systemctl --system daemon-reload || true
+fi
+
+if [[ -e "${SSHD_DROP_IN}" ]]; then
+    rm -f "${SSHD_DROP_IN}"
+    if [[ -d /run/systemd/system ]]; then
+        systemctl try-reload-or-restart ssh.service || true
+    fi
 fi
 
 if [[ "$1" == "remove" ]]; then

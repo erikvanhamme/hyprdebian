@@ -23,6 +23,14 @@ it every night as the user hd-buildserver. A run:
   5. uploads the packages that are not in the repository yet and the ISO with update-repo.py of
      the checkout, see hd-repo(7), and stores the commit and the versions as the last build.
 
+The upload logs in as repo with the upload key ~/.ssh/id_ed25519 of hd-buildserver and its
+certificate id_ed25519-cert.pub, with the only principal hd-repo-upload, which enrolment gives the
+build server and hd-cert-renew renews (BLD-6). When the certificate has expired, the upload fails,
+the build does not count as the last build, and the next night tries again. Before each run it
+writes ~/.ssh/config: nobody answers ssh at night, so BatchMode, and a host outside the estate
+domain, such as GitHub, is taken on first use (accept-new), while a host of the estate is trusted
+only through the host CA of the system ssh config of hd-base (SSH-3).
+
     hd-buildserver           build and upload when the branch or the sources have moved
     hd-buildserver --force   build and upload also when they have not
 
@@ -30,8 +38,8 @@ it every night as the user hd-buildserver. A run:
 /etc/hyprdebian/config.json over the defaults in /usr/share/hd-buildserver/defaults.json: git, the
 URL of the git repository, branch, the branch to build, repo, the host name of the package
 repository, and allowed_signers, the allowed signers file of git with the ssh keys whose signed
-commits it builds, a file of root. Run it as the user hd-buildserver: the checkout and the ssh key
-belong to that user.
+commits it builds, a file of root: one commit signing key per machine the owner commits from
+(BLD-8). Run it as the user hd-buildserver: the checkout and the ssh key belong to that user.
 """
 
 import argparse
@@ -47,6 +55,8 @@ import sys
 USER = "hd-buildserver"
 CONFIG_FILE = "/etc/hyprdebian/config.json"
 CONFIG_KEY = "hd-buildserver"
+# The estate domain, in the key hd-network of the configuration (DOM-1).
+NETWORK_KEY = "hd-network"
 DEFAULTS_FILE = "/usr/share/hd-buildserver/defaults.json"
 STATE_DIR = "/var/lib/hd-buildserver"
 CHECKOUT = f"{STATE_DIR}/checkout"
@@ -60,6 +70,10 @@ KERNEL_CACHE = f"{STATE_DIR}/hd-kernel"
 KERNEL_WORK = f"{STATE_DIR}/kernel-work"
 KERNEL_PACKAGE = "packages/hd-kernel"
 LOCK_FILE = f"{STATE_DIR}/build.lock"
+# The ssh config of hd-buildserver, written before every run.
+SSH_CONFIG = f"{STATE_DIR}/.ssh/config"
+# An estate domain as hd-network-domain takes it: lower-case labels, at least two.
+DOMAIN_PATTERN = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$")
 DOCKER_SOCKET = "/var/run/docker.sock"
 # The build environment: the build image of trixie, from buildenv/Dockerfile of the checkout, as
 # buildenv/buildenv.mk builds it. Its images carry the label, so the images that a new build
@@ -120,6 +134,64 @@ def settings():
     if not isinstance(allowed_signers, str) or not os.path.isabs(allowed_signers):
         raise BuildError(f"no valid allowed_signers in the settings of {CONFIG_KEY} in {CONFIG_FILE}")
     return git, branch, repo, allowed_signers
+
+
+def estate_domain():
+    """The estate domain of the configuration, None when the system has none."""
+    config = read_json(CONFIG_FILE)
+    network = config.get(NETWORK_KEY) if isinstance(config, dict) else None
+    domain = network.get("domain") if isinstance(network, dict) else None
+    if domain is None:
+        return None
+    if not isinstance(domain, str) or not DOMAIN_PATTERN.match(domain):
+        raise BuildError(f"the domain in the key {NETWORK_KEY} of {CONFIG_FILE} is not valid")
+    return domain
+
+
+def ssh_config(domain):
+    """The ssh config of hd-buildserver for the estate domain, or for none.
+
+    ssh takes the first value it reads, and this file before the system config. So it sets
+    StrictHostKeyChecking only for hosts outside the domain, in the final pass, after the system
+    config of hd-base has made a short name the full one (SSH-2): a host of the estate gets the
+    StrictHostKeyChecking yes of the system config, and its host key is trusted only through the
+    host CA (SSH-3). Without a domain every host is taken on first use, as in 1.x.
+    """
+    lines = ["# Written by hd-buildserver before every run, see hd-buildserver(8). Nobody answers ssh",
+             "# at night: BatchMode, and a host outside the estate is taken on first use.",
+             "Host *",
+             "    BatchMode yes"]
+    if domain is None:
+        lines += ["    StrictHostKeyChecking accept-new"]
+    else:
+        lines += ["",
+                  f"# The hosts of the estate, *.{domain}, are trusted only through the host CA (SSH-3).",
+                  f"Match final host !*.{domain},*",
+                  "    StrictHostKeyChecking accept-new"]
+    return "\n".join(lines) + "\n"
+
+
+def write_ssh_config(domain, path=None):
+    """Writes the ssh config for the domain when it differs, through a temporary file and a
+    rename."""
+    path = SSH_CONFIG if path is None else path
+    text = ssh_config(domain)
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.read() == text:
+                return
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as e:
+        raise BuildError(f"could not read {path}: {e}")
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with open(f"{path}.tmp", "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(f"{path}.tmp", 0o600)
+        os.replace(f"{path}.tmp", path)
+    except OSError as e:
+        raise BuildError(f"could not write {path}: {e}")
 
 
 def run(command, cwd=None, capture=False):
@@ -329,6 +401,7 @@ def main():
                 raise BuildError("another hd-buildserver is running")
 
             git, branch, repo, allowed_signers = settings()
+            write_ssh_config(estate_domain())
             commit = fetch(git, branch)
             last = last_built()
             # Before anything of the commit runs or is checked out, also with --force and on a

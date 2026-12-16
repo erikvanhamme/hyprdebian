@@ -61,7 +61,18 @@ which signs the repository again every day at 23:00, see
 .IP \(bu 2
 .BR hd-repo-site.path ,
 which enables the nginx site as soon as enrolment installs the server
-certificate.
+certificate;
+.IP \(bu 2
+.BR hd-repo-upload (8),
+the forced command of
+.BR repo ,
+and
+.BR hd-repo-ssh.path ,
+which lets
+.B repo
+log in only with an upload certificate of the estate as soon as enrolment
+installs the anchors, see
+.BR UPLOADS .
 .PP
 The package makes no key: the signing subkey comes from the offline vault
 with
@@ -79,9 +90,13 @@ root 0700; delete it once every system is enrolled.
 .SH SETTING UP
 .B repo
 logs in with
-.BR ssh (1)
-using a key; it has no password.
-Add the public keys of the people who may upload packages to
+.BR ssh (1);
+it has no password.
+Once the host is enrolled, it takes only upload certificates of the estate,
+those of the build server and of the owner's FIDO2 keys, see
+.BR UPLOADS ;
+nothing has to be set up for them.
+Before that, as on a repository of 1.x, it takes the public keys in
 .IR /var/lib/hd-repo/.ssh/authorized_keys ,
 owned by
 .B repo
@@ -113,15 +128,16 @@ until then no system reaches the repository on 443, and the enrolment of every
 other system stops at
 .BR "apt\-get update" .
 .SH ADDING PACKAGES
-Copy the packages to the inbox of their suite, then ask for an update with
-.BR hd-repo-update (1)
+Send the packages to the inbox of their suite, then ask for an update, with
+.BR hd-repo-upload (8)
 as
 .BR repo :
 .PP
 .RS
 .nf
-scp foo_1.0_amd64.deb repo@repo.example:inbox/unstable/
-ssh repo@repo.example hd-repo-update
+ssh repo@repo.example hd\-repo\-upload put unstable foo_1.0_amd64.deb \e
+    < foo_1.0_amd64.deb
+ssh repo@repo.example hd\-repo\-upload update unstable
 .fi
 .RE
 .PP
@@ -140,6 +156,75 @@ checks every package in the inboxes, moves them into the pool of their suite,
 replacing older versions of the same package, and makes and signs the indices.
 A package that is not valid, or not for amd64 or all, stops the update before
 anything changes.
+.PP
+.B make update\-repo
+in the HyprDebian source tree runs
+.B update\-repo/update\-repo.py
+with every package it built: it logs in as
+.B repo
+once, with the upload certificates
+.IR ~/.ssh/ key \-upload\-cert.pub
+given to ssh with
+.BR "\-o CertificateFile=" ,
+or those of
+.BR \-\-certificate ,
+and runs every step of
+.B hd-repo-upload
+over that one connection, so a FIDO2 key is touched once per upload.
+.SH UPLOADS
+The upload account
+.B repo
+runs one command,
+.BR hd-repo-upload (8),
+which allows the steps of
+.B update-repo.py
+alone (BLD-5):
+.BR list ,
+.BR put ,
+.BR put\-iso ,
+.B update
+and
+.BR clean .
+Once the host is enrolled,
+.B repo
+logs in only with an ssh certificate of the user CA of the estate whose only
+principal is
+.BR hd-repo-upload ,
+checked against the user KRL, never with a key of an
+.I authorized_keys
+or a password, and every login runs
+.B hd-repo-upload
+as its forced command, without a terminal or forwarding; no key has a shell as
+.BR repo ,
+and a login certificate cannot log in as
+.BR repo .
+.I /usr/lib/hd-repo/hd-repo-ssh
+installs the sshd drop-in for it while the user CA and the user KRL are in
+.IR /etc/hyprdebian/ca ;
+the postinst runs it, and
+.B hd-repo-ssh.path
+as soon as enrolment installs the user KRL.
+The
+.I authorized_keys
+of
+.B repo
+stays on disk, unused.
+.PP
+The build server uploads with the upload key of its enrolment and its
+certificate, which
+.BR hd-cert-renew (8)
+renews (BLD-6); an expired one fails the upload until the next night after
+the renewal.
+The owner uploads with the upload certificate of a FIDO2 key (BLD-7).
+On a repository of 1.x,
+.B repo
+takes the keys of its
+.I authorized_keys
+and runs
+.B hd-repo-upload
+as a command;
+.B update-repo.py
+of 2.0 needs hd-repo 0.9 or later on the repository.
 .SH SIGNING AGAIN EVERY DAY
 Each
 .I Release
@@ -180,7 +265,7 @@ Sign it by hand, or start the service:
 .PP
 .RS
 .nf
-ssh repo@repo.example hd\-repo\-update \-\-sign\-only
+ssh repo@repo.example hd\-repo\-upload update \-\-sign\-only
 sudo systemctl start hd\-repo\-update.service
 .fi
 .RE
@@ -282,8 +367,12 @@ expires, once the new version of
 with it has reached the systems.
 A revoked subkey never signs.
 .PP
-Removing the package keeps everything, but masks the timer, the socket and
-.BR hd-repo-site.path .
+Removing the package keeps everything, but masks the timer, the socket,
+.B hd-repo-site.path
+and
+.BR hd-repo-ssh.path ,
+and removes the sshd drop-in of
+.BR repo .
 Purging it removes the users
 .B repo
 and
@@ -384,6 +473,27 @@ Run
 .B hd-repo-site
 once the certificate is there.
 .TP
+.I /usr/bin/hd-repo-upload
+The forced command of
+.BR repo .
+.TP
+.I /usr/lib/hd-repo/hd-repo-ssh
+.TQ
+.I /usr/lib/systemd/system/hd-repo-ssh.path
+.TQ
+.I /usr/lib/systemd/system/hd-repo-ssh.service
+Install the sshd drop-in of
+.B repo
+once enrolment installs the user KRL.
+.TP
+.I /etc/ssh/sshd_config.d/20-hd-repo-upload.conf
+The sshd drop-in of
+.BR repo ,
+from
+.IR /usr/share/hd-repo/sshd-upload.conf ,
+with the principal of
+.IR /usr/share/hd-repo/upload-principals .
+.TP
 .I /srv/hd-repo/iso
 The live ISO,
 .I SHA256SUMS
@@ -414,6 +524,7 @@ Sign the repository again every day at 23:00, as
 .SH SEE ALSO
 .BR hd-repo-update (1),
 .BR hd-repo-key (8),
+.BR hd-repo-upload (8),
 .BR hyprdebian-archive-keyring (7),
 .BR apt-ftparchive (1),
 .BR hd-link-repo (8),

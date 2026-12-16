@@ -106,5 +106,5 @@ A HyprDebian desktop on unstable has all of these.
 ## Uploading to the repository: make update-repo
 `make update-repo` builds every package, then runs `update-repo/update-repo.py` with them and the kernels that `make kernel` built, which needs:
 - Everything `make all` needs.
-- `ssh` and `scp` (openssh-client).
-- An ssh key of the user in the `authorized_keys` of the user `repo` on the HyprDebian repository, a computer with `hd-repo`.
+- `ssh` (openssh-client).
+- On an enrolled repository, a computer with `hd-repo`, the upload certificate of a FIDO2 key of the owner, `~/.ssh/<key>-upload-cert.pub` next to its key handle, which `update-repo.py` gives to ssh with `-o CertificateFile=...`, see [hd-repo](../packages/hd-repo.md#uploads); on a repository of 1.x, an ssh key of the user in the `authorized_keys` of the user `repo`.

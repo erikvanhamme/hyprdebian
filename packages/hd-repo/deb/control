@@ -13,10 +13,12 @@ Description: HyprDebian package repository
  the server certificate that enrolment in the estate installs; without it the
  repository serves nothing. Nothing is served on port 80.
  .
- The user repo uploads packages with scp to /var/lib/hd-repo/inbox/<suite>
- and asks for an update with hd-repo-update. The signing user repo-sign,
- which repo cannot reach, moves the packages into the pool, makes the
- indices and signs them with the signing subkey of the repository, which
+ The user repo uploads packages to /var/lib/hd-repo/inbox/<suite> and asks
+ for an update with hd-repo-update. Once the system is enrolled, repo logs
+ in only with an ssh certificate of the estate for hd-repo-upload, and every
+ login runs hd-repo-upload, which allows the steps of update-repo.py alone.
+ The signing user repo-sign, which repo cannot reach, moves the packages
+ into the pool, makes the indices and signs them with the signing subkey of the repository, which
  hd-repo-key import takes from the export of the offline vault, where the
  primary key stays. A new subkey takes over by itself 30 days before the old
  one expires. When /srv/hd-repo is a ZFS dataset, every update that adds

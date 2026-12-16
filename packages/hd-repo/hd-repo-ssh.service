@@ -1,0 +1,10 @@
+[Unit]
+Description=Take Only Upload Certificates for the Upload Account repo
+Documentation=man:hd-repo-upload(8)
+After=ssh.service
+
+# Stays active after it ran, so hd-repo-ssh.path does not start it again while the KRL is there.
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/hd-repo/hd-repo-ssh

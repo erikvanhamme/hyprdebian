@@ -2,7 +2,9 @@
 # ssh key of the allowed signers file, and descend from the commit of the last build. The git
 # repositories and the ssh keys are made in a temporary directory, and git reads no configuration
 # of the user or the system. main runs against a local repository with build and upload replaced,
-# to show that --force and a night on which only the kernel sources moved skip no check.
+# to show that --force and a night on which only the kernel sources moved skip no check. The ssh
+# config written before a run is checked with ssh -G: a host of the estate domain is never taken
+# on first use (SSH-3).
 
 import contextlib
 import importlib.machinery
@@ -203,6 +205,45 @@ class TestDescent(Case):
         self.assertIn("not valid", self.refused(head, last=""))
 
 
+class TestSshConfig(unittest.TestCase):
+    """The ssh config of hd-buildserver, as ssh reads it after it, with the system config of
+    hd-base for the estate (SSH-2)."""
+
+    SYSTEM = "Host *.hdtest.internal\n    StrictHostKeyChecking yes\n    UserKnownHostsFile none\n"
+
+    def effective(self, config, host):
+        path = os.path.join(TMP.name, "ssh_config")
+        write(path, config + self.SYSTEM)
+        result = subprocess.run(["ssh", "-G", "-F", path, host], capture_output=True, text=True,
+                                stdin=subprocess.DEVNULL)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return dict(line.split(" ", 1) for line in result.stdout.splitlines() if " " in line)
+
+    def test_estate_hosts_only_through_the_host_ca(self):
+        config = bs.ssh_config("hdtest.internal")
+        estate = self.effective(config, "repo.hdtest.internal")
+        self.assertEqual((estate["stricthostkeychecking"], estate["batchmode"]), ("true", "yes"))
+        for host in ("github.com", "repo.example.org"):
+            other = self.effective(config, host)
+            self.assertEqual((other["stricthostkeychecking"], other["batchmode"]), ("accept-new", "yes"), host)
+
+    def test_without_a_domain_as_in_1x(self):
+        config = bs.ssh_config(None)
+        self.assertEqual(self.effective(config, "repo")["stricthostkeychecking"], "accept-new")
+
+    def test_domain_from_the_configuration(self):
+        path = os.path.join(TMP.name, "config.json")
+        with unittest.mock.patch.object(bs, "CONFIG_FILE", path):
+            write(path, json.dumps({"hd-network": {"domain": "hdtest.internal"}}))
+            self.assertEqual(bs.estate_domain(), "hdtest.internal")
+            write(path, json.dumps({"hd-network": {}}))
+            self.assertIsNone(bs.estate_domain())
+            for bad in ("Upper.example", "nodots", "a.b\nHost *", 5):
+                write(path, json.dumps({"hd-network": {"domain": bad}}))
+                with self.assertRaises(bs.BuildError):
+                    bs.estate_domain()
+
+
 class TestMain(Case):
     """main against a local repository as the git setting, with build and upload replaced."""
 
@@ -212,7 +253,9 @@ class TestMain(Case):
         os.mkdir(self.state)
         config = os.path.join(self.dir, "config.json")
         write(config, json.dumps({"hd-buildserver": {
-            "git": self.repo, "branch": "main", "repo": "repo", "allowed_signers": self.signers}}))
+            "git": self.repo, "branch": "main", "repo": "repo", "allowed_signers": self.signers},
+            "hd-network": {"domain": "hdtest.internal"}}))
+        self.ssh_config = os.path.join(self.state, ".ssh", "config")
         self.last_built = os.path.join(self.state, "last-built")
         self.built = []
         for name, value in {
@@ -223,6 +266,7 @@ class TestMain(Case):
             "CHECKOUT": os.path.join(self.state, "checkout"),
             "LAST_BUILT": self.last_built,
             "LOCK_FILE": os.path.join(self.state, "build.lock"),
+            "SSH_CONFIG": self.ssh_config,
             "build": lambda: self.built.append("build"),
             "upload": lambda repo: self.built.append("upload"),
             "kernel_sources": lambda: self.sources,
@@ -247,6 +291,9 @@ class TestMain(Case):
         head = commit(self.repo, "one", OWNER)
         self.assertEqual(self.main()[0], 0)
         self.assertEqual(self.built, ["build", "upload"])
+        with open(self.ssh_config) as f:
+            self.assertEqual(f.read(), bs.ssh_config("hdtest.internal"))
+        self.assertEqual(os.stat(self.ssh_config).st_mode & 0o777, 0o600)
         self.assertEqual(self.stored()["commit"], head)
         self.assertEqual(git(bs.CHECKOUT, "rev-parse", "HEAD"), head)
 

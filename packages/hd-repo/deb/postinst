@@ -4,8 +4,10 @@
 # when there is a subkey; lets nginx serve the repository on 443 once the server certificate is
 # there; and enables and starts hd-repo-update.timer, which signs it again every night,
 # hd-repo-update.socket, through which repo asks for an update, and hd-repo-site.path, which
-# enables the nginx site when enrolment installs the certificate. Running it again, on an upgrade
-# or a reinstall, keeps the subkeys and the packages.
+# enables the nginx site when enrolment installs the certificate; once the anchors of the estate
+# are there, repo logs in only with an upload certificate, under the forced command hd-repo-upload,
+# which hd-repo-ssh.path sets up as soon as enrolment installs them. Running it again, on an
+# upgrade or a reinstall, keeps the subkeys and the packages.
 #
 # The subkeys come from the offline vault with hd-repo-key import (BLD-1); the package makes no
 # key. The key of a 1.x repository, in OLD_GNUPGHOME and owned by repo, is put out of the reach of
@@ -21,7 +23,7 @@ GNUPGHOME="${SIGN_HOME}/gnupg"
 SUITES=(trixie unstable)
 REPO_DIR="/srv/hd-repo"
 ISO_DIR="${REPO_DIR}/iso"
-UNITS=(hd-repo-update.timer hd-repo-update.socket hd-repo-site.path)
+UNITS=(hd-repo-update.timer hd-repo-update.socket hd-repo-site.path hd-repo-ssh.path)
 # What versions before 0.8 had: the key of the repository, made on the host, and its public key,
 # exported for hd-link-repo of 1.x; and before 0.5 the public key in the web root.
 OLD_GNUPGHOME="/etc/hyprdebian/hd-repo/gnupg"
@@ -35,7 +37,9 @@ if [[ "${1:-}" != "configure" ]]; then
     exit 0
 fi
 
-# repo logs in with ssh to upload packages and to ask for an update, so it has a shell.
+# repo logs in with ssh to upload packages and to ask for an update. sshd runs the forced command
+# hd-repo-upload with its shell once the anchors are there; before that, on a repository of 1.x,
+# update-repo.py runs hd-repo-upload as a command.
 if ! id -u "${REPO_USER}" > /dev/null 2>&1; then
     echo "Creating the user ${REPO_USER}..."
     useradd --system --user-group --home-dir "${REPO_HOME}" --shell /bin/bash \
@@ -102,6 +106,11 @@ fi
 # on port 80: the site is enabled while the certificate is there, and the default site of nginx,
 # on port 80, is disabled, also on an upgrade from a version that served over HTTP (TLS-1, ENR-3).
 /usr/lib/hd-repo/hd-repo-site
+
+# Once the anchors of the estate are there, repo takes only upload certificates, and every login
+# runs hd-repo-upload, which allows the steps of update-repo.py alone (BLD-5); the keys of its
+# authorized_keys no longer log in.
+/usr/lib/hd-repo/hd-repo-ssh
 
 # The same steps as the ones debhelper adds for a timer: each unit is enabled on the first
 # installation, by its preset, and keeps the enabled state the admin gave it over upgrades and

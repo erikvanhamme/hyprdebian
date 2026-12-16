@@ -50,7 +50,10 @@
 #                   build/ to it, each only for the repos of its folder
 #                   (update-repo/update-repo.py), so also the kernels that
 #                   make kernel put there. It does not build the kernels: run
-#                   make kernel first for new ones
+#                   make kernel first for new ones. It logs in as repo once,
+#                   with the upload certificates ~/.ssh/<key>-upload-cert.pub
+#                   of the FIDO2 keys (-o CertificateFile=...), and runs every
+#                   step of hd-repo-upload there
 #   make clean-repo ask for the host name of a HyprDebian repository and
 #                   remove every package of every suite and the live ISO from
 #                   it, after the host name is typed again, keeping the
