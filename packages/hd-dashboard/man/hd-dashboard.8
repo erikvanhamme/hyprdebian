@@ -1,6 +1,6 @@
 .TH HD-DASHBOARD 8 "December 2026" "hd-dashboard" "HyprDebian"
 .SH NAME
-hd-dashboard \- run the hyprdebian dashboard, list and forget its hosts
+hd-dashboard \- run the hyprdebian dashboard, list and forget its hosts, reset its issuance log
 .SH SYNOPSIS
 .B hd-dashboard
 .RB [ \-\-config
@@ -23,6 +23,13 @@ hd-dashboard \- run the hyprdebian dashboard, list and forget its hosts
 .IR file ]
 .B forget
 .I host
+.br
+.B hd-dashboard
+.RB [ \-\-config
+.IR file ]
+.RB [ \-\-database
+.IR file ]
+.B reset-log
 .SH DESCRIPTION
 .B hd-dashboard
 is the hyprdebian dashboard, see
@@ -46,7 +53,11 @@ It ends with an error when the estate domain is not set or the server key or
 certificate cannot be read.
 On
 .B SIGHUP
-it builds a new TLS context with the CRL file as it is then.
+it builds a new TLS context with the CRL file as it is then, and reads the
+serials in it, for the systems that are cut off.
+It fetches the issuance log of
+.BI https://ca. <domain> /log
+at its start and every 15 minutes, in a thread of its own.
 It makes the database when it does not exist yet.
 .TP
 .B hosts
@@ -54,14 +65,28 @@ Lists the systems with their level, HyprDebian version and address, and when
 they last reported.
 .TP
 .B forget \fIhost\fR
-Removes a system, its history and its jobs; when it reports again, its next
-report registers it again.
-The highest sequence number seen stays.
+Removes a system, its history, its jobs and its firmware key pin; when it
+reports again, its next report registers it again and pins its firmware keys
+anew.
+Run it after the owner changed PK, KEK or db of the system, option ROM hashes
+included.
+The highest sequence number seen stays, and so do the certificates the system
+reported.
+.TP
+.B reset-log
+Forgets the issuance log the dashboard checked, also when its chain broke,
+so the next fetch takes the log as it is then, as after
+.B ca
+was installed anew.
+Certificates issued before that fetch are no longer judged.
+It also forgets the newest versions of the revocation lists, which the next
+reports bring again.
 .PP
 Run
-.B hosts
-and
+.BR hosts ,
 .B forget
+and
+.B reset-log
 as root: the database is in
 .IR /var/lib/private ,
 which only root can open.
@@ -104,7 +129,9 @@ The server key and certificate.
 .I /etc/hyprdebian/ca/estate-root.pem
 .TQ
 .I /etc/hyprdebian/ca/crl.pem
-The estate root and the CRL.
+The estate root, also the anchor for
+.BR ca ,
+and the CRL.
 .SH EXAMPLES
 List the systems:
 .PP
@@ -116,6 +143,14 @@ Remove a system that is gone for good:
 .PP
 .RS
 sudo hd-dashboard forget box
+.RE
+.PP
+Take the issuance log of a
+.B ca
+that was installed anew:
+.PP
+.RS
+sudo hd-dashboard reset-log
 .RE
 .PP
 Try the dashboard without installing it:

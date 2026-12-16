@@ -8,7 +8,8 @@
 #
 #   hd-dashboard serve           runs the dashboard, see hd-dashboard.service
 #   hd-dashboard hosts           lists the known hosts and when they last reported
-#   hd-dashboard forget <host>   forgets a host, its history and its jobs
+#   hd-dashboard forget <host>   forgets a host, its history, its jobs and its firmware key pin
+#   hd-dashboard reset-log       forgets the issuance log it checked, after ca was installed anew
 #
 # It serves HTTPS alone, TLS 1.3 on port 443, with the server certificate of dash (EST-5). It asks
 # every client for a certificate without requiring one, and requires a valid one only for a
@@ -16,12 +17,21 @@
 # CRL file, has clientAuth and names one system of the estate domain. The host of the report is
 # that name without the domain (EST-6); a report with another host is refused, and the first
 # report of an unknown host registers it. The jobs of the managers and every read stay open to
-# any client over TLS (EST-7). The settings are the key hd-dashboard in /etc/hyprdebian/config.json;
-# a setting that is not there has its value from /usr/share/hd-dashboard/defaults.json.
+# any client over TLS (EST-7).
+#
+# Besides the state of each system, it watches the estate: it pins the hash of the firmware keys
+# each system reports first (BOOT-5), shows a system whose lists lag or whose machine certificate
+# is in its CRL file (REV-12) and one whose certificates fail to renew or end within a day (CRT-7),
+# and fetches the issuance log of ca every 15 minutes, checks its chain and finds the certificates
+# no system reports using (AUD-2).
+#
+# The settings are the key hd-dashboard in /etc/hyprdebian/config.json; a setting that is not
+# there has its value from /usr/share/hd-dashboard/defaults.json.
 
 import argparse
 import datetime
 import html
+import http.client
 import json
 import math
 import os
@@ -41,10 +51,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # the repository when the dashboard runs from there.
 sys.dont_write_bytecode = True
 try:
-    from hyprdebian import estate, job
+    from hyprdebian import estate, issuance, job
 except ImportError:
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hd-base", "lib"))
-    from hyprdebian import estate, job
+    from hyprdebian import estate, issuance, job
 
 CONFIG_FILE = "/etc/hyprdebian/config.json"
 CONFIG_KEY = "hd-dashboard"
@@ -62,8 +72,11 @@ SERVER_KEY = "key.pem"
 SERVER_CERTIFICATE = "certificate.pem"
 
 # The newest layout of a report this dashboard knows. Reports with a newer format are refused.
-# Format 2, from hd-agent, adds the jobs; format 1 is that of hd-report.
-FORMAT = 2
+# Format 2, from hd-agent, adds the jobs; format 1 is that of hd-report. Format 3 adds what the
+# dashboard watches the estate with (EST-4): the firmware key pin hash, the versions of the
+# revocation lists, the certificates of the system and the ssh certificates of its users.
+FORMAT = 3
+ESTATE_FORMAT = 3
 
 MAX_REPORT_SIZE = 256 * 1024
 # The largest integer SQLite stores; a sequence number or time above it is refused.
@@ -72,6 +85,31 @@ MAX_INTEGER = 2 ** 63 - 1
 MAX_DEPTH = 16
 HOST_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,62}$")
 SERIAL = re.compile(r"^[0-9A-Fa-f]{1,40}$")
+# The firmware key pin hash, a SHA-256 in lower-case hex (BOOT-4).
+PIN_HASH = re.compile(r"^[0-9a-f]{64}$")
+# What the issuance log names a certificate by: the serial of an X.509 certificate in lower-case
+# hex, or the SHA-256 of the blob of an ssh certificate (§18.6).
+FINGERPRINT = re.compile(r"^[0-9a-f]{1,64}$")
+# The most fingerprints of certificates of one report that are recorded as used.
+MAX_FINGERPRINTS = 128
+
+# The revocation lists in a report, see REV-12: a system whose list is older than the newest the
+# dashboard has seen for longer than LIST_LAG seconds gets a warning.
+LISTS = {"crl": "CRL", "crl_root": "CRL of the root", "host_krl": "host KRL", "user_krl": "user KRL"}
+LIST_LAG = 3600
+# A certificate that ends within this many seconds is an error (CRT-7).
+CERTIFICATE_DUE = 86400
+# The issuance log of ca (AUD-2): fetched every LOG_INTERVAL seconds. A certificate in it that no
+# report names LOG_GRACE seconds after it was issued is an error; a log that could not be fetched
+# for LOG_STALE seconds is a warning. Fingerprints no report named for USED_DAYS days are dropped:
+# the certificates they stand for ended long before.
+LOG_INTERVAL = 15 * 60
+LOG_GRACE = 86400
+LOG_STALE = 3600
+USED_DAYS = 400
+LOG_PATH = "log"
+# The types of the X.509 certificates in the log; the others are ssh certificates.
+X509_TYPES = ("machine", "server")
 
 # A system that was not upgraded for this long gets a warning.
 UPGRADE_DAYS = 14
@@ -115,6 +153,11 @@ REPORT_FIELDS = {
     "snapshot": {"name": str, "time": NUMBER},
     "timers": [{"unit": str, "service": str, "last": NUMBER, "next": NUMBER, "result": str}],
     "hardening": STATES,
+    "firmware_keys": str,
+    "lists": {name: NUMBER for name in LISTS},
+    "certificates": [{"type": str, "path": str, "serial": str, "fingerprint": str, "not_after": NUMBER,
+                      "error": str, "renewal": {"time": NUMBER, "result": str, "error": str}}],
+    "ssh_certificates": [{"path": str, "fingerprint": str}],
 }
 
 # The levels of the issues, from good to bad.
@@ -133,7 +176,8 @@ JOB_STATES = {"waiting": "info", "scheduled": "info", "ok": "ok", "failed": "bad
 
 # serial is the serial of the machine certificate behind the last report of a host, and behind each
 # report of the history (EST-10), in the form of the issuance log: lower-case hex without leading
-# zeros.
+# zeros. pin is the firmware key pin hash of the host and pinned when it was pinned (BOOT-5); forget
+# clears them with the host.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS hosts (
     name TEXT PRIMARY KEY,
@@ -141,7 +185,9 @@ CREATE TABLE IF NOT EXISTS hosts (
     last_seen INTEGER NOT NULL,
     address TEXT NOT NULL,
     report TEXT NOT NULL,
-    serial TEXT
+    serial TEXT,
+    pin TEXT,
+    pinned INTEGER
 );
 CREATE TABLE IF NOT EXISTS history (
     host TEXT NOT NULL,
@@ -169,6 +215,42 @@ CREATE INDEX IF NOT EXISTS jobs_host ON jobs (host);
 CREATE TABLE IF NOT EXISTS sequence (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     highest INTEGER NOT NULL
+);
+-- The newest version of each revocation list a report brought, and when it was first seen (REV-12).
+CREATE TABLE IF NOT EXISTS lists (
+    name TEXT PRIMARY KEY,
+    version INTEGER NOT NULL,
+    seen INTEGER NOT NULL
+);
+-- The certificates the reports name, by the fingerprint of the issuance log (AUD-2).
+CREATE TABLE IF NOT EXISTS used (
+    fingerprint TEXT PRIMARY KEY,
+    host TEXT NOT NULL,
+    first_seen INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL
+);
+-- When a host that reported an older format first reported its certificates, with a report of
+-- format 3, or 0 for a host whose first report had format 3; certificates of a host issued before
+-- that are not judged. forget leaves it, so forgetting a host hides no certificate.
+CREATE TABLE IF NOT EXISTS reporting (
+    host TEXT PRIMARY KEY,
+    since INTEGER NOT NULL
+);
+-- The issuance log as last checked (AUD-2): its text, the number and hash of its last entry, since,
+-- when it was first fetched (certificates issued before are not judged), checked, when a fetch
+-- last passed the check, failure, why the last fetch failed, and broken, why the chain broke or
+-- went back, which stays until reset-log.
+CREATE TABLE IF NOT EXISTS issuance (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    log BLOB NOT NULL,
+    number INTEGER NOT NULL,
+    hash TEXT NOT NULL,
+    since INTEGER NOT NULL,
+    checked INTEGER NOT NULL,
+    failure TEXT,
+    failed INTEGER,
+    broken TEXT,
+    broke INTEGER
 );
 """
 
@@ -257,13 +339,16 @@ def hyprdebian_version(path=VERSION_FILE):
 
 def migrate(db):
     """Brings a database of an older dashboard to the schema: the token of a host goes, as the
-    machine certificate took its place (EST-6), and the serial of that certificate comes."""
-    for table in ("hosts", "history"):
+    machine certificate took its place (EST-6), the serial of that certificate comes, and the
+    firmware key pin of a host (BOOT-5)."""
+    for table, added in (("hosts", ["serial", "pin", "pinned"]), ("history", ["serial"])):
         columns = [row[1] for row in db.execute(f"PRAGMA table_info({table})")]
         if "token" in columns:
             db.execute(f"ALTER TABLE {table} DROP COLUMN token")
-        if "serial" not in columns:
-            db.execute(f"ALTER TABLE {table} ADD COLUMN serial TEXT")
+        for column in added:
+            if column not in columns:
+                kind = "INTEGER" if column == "pinned" else "TEXT"
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
     db.commit()
 
 
@@ -494,6 +579,49 @@ def report_identity(peer, domain):
     return host, format(int(serial, 16), "x")
 
 
+def pin_of(report):
+    """The firmware key pin hash a report brings, when Secure Boot is on, or None: a system with
+    Secure Boot off, in setup mode or without UEFI pins nothing (BOOT-5)."""
+    shaped = shape(report)
+    value = shaped.get("firmware_keys")
+    if (shaped.get("os") or {}).get("secure_boot") != "on" or not isinstance(value, str) or not PIN_HASH.match(value):
+        return None
+    return value
+
+
+def reported_fingerprints(report, serial=None):
+    """The fingerprints of the certificates a report names, as the issuance log has them: those of
+    the certificates of the system and of the ssh certificates of its users, and the serial of the
+    machine certificate behind it."""
+    shaped = shape(report)
+    found = set() if serial is None else {serial}
+    for entry in (shaped.get("certificates") or []) + (shaped.get("ssh_certificates") or []):
+        value = entry.get("fingerprint")
+        if value is not None and FINGERPRINT.match(value):
+            found.add(value)
+    return sorted(found)[:MAX_FINGERPRINTS]
+
+
+def record_estate(db, host, report, serial, now, upgraded):
+    """Records what a report of format 3 tells of the estate: that the host reports its
+    certificates, from now on when upgraded, as its last report had an older format, or else
+    from its start; the certificates it uses; and the newest version of each list. Run it in a
+    transaction."""
+    db.execute("INSERT OR IGNORE INTO reporting (host, since) VALUES (?, ?)", (host, now if upgraded else 0))
+
+    for fingerprint in reported_fingerprints(report, serial):
+        db.execute("INSERT INTO used (fingerprint, host, first_seen, last_seen) VALUES (?, ?, ?, ?) "
+                   "ON CONFLICT (fingerprint) DO UPDATE SET host = excluded.host, last_seen = excluded.last_seen",
+                   (fingerprint, host, now, now))
+    db.execute("DELETE FROM used WHERE last_seen < ?", (now - USED_DAYS * 86400,))
+
+    for name, version in (shape(report).get("lists") or {}).items():
+        if job.is_integer(version):
+            db.execute("INSERT INTO lists (name, version, seen) VALUES (?, ?, ?) "
+                       "ON CONFLICT (name) DO UPDATE SET version = excluded.version, seen = excluded.seen "
+                       "WHERE excluded.version > lists.version", (name, version, now))
+
+
 def accept_report(db, body, peer, domain, address, now, history_days):
     """Checks a report and stores it, with the states of its jobs and the serial of the machine
     certificate behind it. peer is the client certificate, see report_identity. Returns the reply,
@@ -529,14 +657,26 @@ def accept_report(db, body, peer, domain, address, now, history_days):
         reported = report.get("jobs")
         check_reported_jobs(reported)
 
+    # The first hash of the firmware keys a report of a system with Secure Boot on brings is its pin
+    # (BOOT-5); it is never changed, only forget clears it.
+    pin = pin_of(report)
+    pinned = None if pin is None else now
+
     with db:
+        known = db.execute("SELECT report FROM hosts WHERE name = ?", (host,)).fetchone()
+        # A host whose last report had an older format, with an agent that was upgraded since.
+        upgraded = known is not None and (load_report(known["report"]).get("format") or 0) < ESTATE_FORMAT
         # An unknown host is registered by its first report (EST-6).
-        if db.execute("SELECT 1 FROM hosts WHERE name = ?", (host,)).fetchone() is None:
-            db.execute("INSERT INTO hosts (name, first_seen, last_seen, address, report, serial) "
-                       "VALUES (?, ?, ?, ?, ?, ?)", (host, now, now, address, body.decode(), serial))
+        if known is None:
+            db.execute("INSERT INTO hosts (name, first_seen, last_seen, address, report, serial, pin, pinned) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (host, now, now, address, body.decode(), serial, pin, pinned))
         else:
-            db.execute("UPDATE hosts SET last_seen = ?, address = ?, report = ?, serial = ? WHERE name = ?",
-                       (now, address, body.decode(), serial, host))
+            db.execute("UPDATE hosts SET last_seen = ?, address = ?, report = ?, serial = ?, "
+                       "pinned = CASE WHEN pin IS NULL THEN ? ELSE pinned END, pin = coalesce(pin, ?) WHERE name = ?",
+                       (now, address, body.decode(), serial, pinned, pin, host))
+
+        if report["format"] >= ESTATE_FORMAT:
+            record_estate(db, host, report, serial, now, upgraded)
 
         db.execute("INSERT INTO history (host, time, load, memory, pool, serial) VALUES (?, ?, ?, ?, ?, ?)",
                    (host, now) + metrics(report) + (serial,))
@@ -750,6 +890,62 @@ def assess_jobs(jobs):
     return issues
 
 
+def assess_estate(host, report, now, newest_lists, revoked):
+    """Returns the issues of a host that come from the estate: its firmware key pin (BOOT-5), its
+    machine certificate in the CRL file of the dashboard, revoked (REV-12), and for a report of
+    format 3 the lag of its lists behind newest_lists, {name: (version, seen)} (REV-12), and its
+    certificates (CRT-7)."""
+    shaped = shape(report)
+    issues = []
+
+    if host.get("serial") is not None and host["serial"] in revoked:
+        issues.append(("bad", f"Cut off: its machine certificate {host['serial']} is revoked"))
+
+    if host.get("pin") is not None:
+        value = shaped.get("firmware_keys")
+        since = show_date(host["pinned"])
+        if value is None:
+            issues.append(("bad", f"Firmware keys not reported, pinned since {since}"))
+        elif value != host["pin"]:
+            issues.append(("bad", f"Firmware keys changed: PK, KEK or db differ from the pin of {since}"))
+
+    if not isinstance(report.get("format"), int) or report["format"] < ESTATE_FORMAT:
+        return issues
+
+    lists = shaped.get("lists") or {}
+    behind = []
+    for name, (version, seen) in newest_lists.items():
+        own = lists.get(name)
+        if (own is None or own < version) and now - seen > LIST_LAG:
+            behind.append(f"{LISTS.get(name, name)} {'none' if own is None else own} of {version}")
+    if behind:
+        oldest = min(seen for name, (version, seen) in newest_lists.items()
+                     if lists.get(name) is None or lists[name] < version)
+        issues.append(("warn", f"Lists behind for {age(now - oldest)}: {', '.join(behind)}"))
+
+    for certificate in shaped.get("certificates") or []:
+        kind = certificate.get("type") or "?"
+        if "error" in certificate:
+            issues.append(("warn", f"The {kind} certificate cannot be read: {certificate['error']}"))
+            continue
+        renewal = certificate.get("renewal") or {}
+        if renewal.get("result") == "failed":
+            issues.append(("warn", f"The renewal of the {kind} certificate failed"
+                                   + (f": {renewal['error']}" if renewal.get("error") else "")))
+        end = certificate.get("not_after")
+        if end is not None and end - now < CERTIFICATE_DUE:
+            serial = certificate.get("serial") or "?"
+            issues.append(("bad", f"The {kind} certificate {serial} expired {age(now - end)} ago" if end <= now
+                           else f"The {kind} certificate {serial} ends in {age(end - now)}"))
+
+    return issues
+
+
+def newest_lists(db):
+    """The newest version of each list the reports brought, and when it was first seen."""
+    return {row["name"]: (row["version"], row["seen"]) for row in db.execute("SELECT name, version, seen FROM lists")}
+
+
 def level_of(issues):
     """The level of a host: its worst issue. Notes, like upgradable packages, leave a host good."""
     worst = "ok"
@@ -761,14 +957,16 @@ def level_of(issues):
     return worst
 
 
-def load_hosts(db, now, stale_minutes, offline_days, hardening_exceptions=None):
+def load_hosts(db, now, stale_minutes, offline_days, hardening_exceptions=None, revoked=frozenset()):
     """Returns the hosts with their report, the format of the report, their jobs and issues, the
-    worst first. hardening_exceptions has the parts of hd-harden that are not judged per host."""
+    worst first. hardening_exceptions has the parts of hd-harden that are not judged per host;
+    revoked has the serials in the CRL file of the dashboard, see revoked_serials."""
     hosts = []
     # Read for every page, so an upgrade of the dashboard's system shows without a restart.
     dashboard_version = hyprdebian_version()
+    lists = newest_lists(db)
 
-    for row in db.execute("SELECT name, first_seen, last_seen, address, report, serial FROM hosts"):
+    for row in db.execute("SELECT name, first_seen, last_seen, address, report, serial, pin, pinned FROM hosts"):
         report = load_report(row["report"])
         hosts.append({
             "name": row["name"],
@@ -777,6 +975,10 @@ def load_hosts(db, now, stale_minutes, offline_days, hardening_exceptions=None):
             "address": row["address"],
             # The serial of the machine certificate behind the last report.
             "serial": row["serial"],
+            # The firmware key pin hash and when it was pinned, or None.
+            "pin": row["pin"],
+            "pinned": row["pinned"],
+            "cut_off": row["serial"] is not None and row["serial"] in revoked,
             # 1 from hd-report, 2 from hd-agent, so hd-manager can leave out the systems that cannot
             # run jobs.
             "format": report.get("format"),
@@ -790,8 +992,9 @@ def load_hosts(db, now, stale_minutes, offline_days, hardening_exceptions=None):
     for host in hosts:
         host["jobs"] = jobs.get(host["name"], [])
         host["hardening_exceptions"] = (hardening_exceptions or {}).get(host["name"], [])
-        host["issues"] = (assess(host["report"], host["last_seen"], now, stale_minutes, offline_days, dashboard_version,
-                                 host["hardening_exceptions"]) + assess_jobs(host["jobs"]))
+        host["issues"] = (assess_estate(host, host["report"], now, lists, revoked)
+                          + assess(host["report"], host["last_seen"], now, stale_minutes, offline_days, dashboard_version,
+                                   host["hardening_exceptions"]) + assess_jobs(host["jobs"]))
         host["level"] = level_of(host["issues"])
 
     hosts.sort(key=lambda host: (-LEVELS.index(host["level"]), host["name"]))
@@ -801,6 +1004,200 @@ def load_hosts(db, now, stale_minutes, offline_days, hardening_exceptions=None):
 def load_history(db, host, since):
     return db.execute("SELECT time, load, memory, pool FROM history WHERE host = ? AND time >= ? ORDER BY time",
                       (host, since)).fetchall()
+
+
+def revoked_serials(crl_file):
+    """The serials in every CRL of the CRL file, in the form of the issuance log; an empty set
+    without the file. Raises estate.EstateError when it cannot be read."""
+    try:
+        with open(crl_file) as f:
+            text = f.read()
+    except FileNotFoundError:
+        return frozenset()
+    except (OSError, UnicodeDecodeError) as error:
+        raise estate.EstateError(f"cannot read {crl_file}: {error}") from None
+
+    serials = set()
+    for block in estate.pem_blocks(text, "X509 CRL"):
+        listing = estate.openssl(["crl", "-noout", "-text"], input=block)
+        serials.update(format(int(value, 16), "x")
+                       for value in re.findall(r"^\s*Serial Number: ([0-9A-Fa-f]+)\s*$", listing, re.M))
+    return frozenset(serials)
+
+
+# --- The issuance log ---------------------------------------------------------------------------
+
+def take_log(db, data, now):
+    """Takes a fetched issuance log (AUD-2): checks its chain, and that it still holds the last
+    entry the dashboard saw, then keeps it. A log that fails the check is not kept, and the
+    dashboard stays broken until reset-log: the chain broke or went back, the history was
+    rewritten. Returns the error, or None."""
+    row = db.execute("SELECT number, hash, broken FROM issuance WHERE id = 1").fetchone()
+    if row is not None and row["broken"] is not None:
+        return row["broken"]
+
+    try:
+        chain = issuance.verify(data, None if row is None else (row["number"], row["hash"]))
+    except issuance.LogError as error:
+        with db:
+            db.execute("UPDATE issuance SET broken = ?, broke = ? WHERE id = 1", (str(error), now))
+            if row is None:
+                # Broken on the first fetch: nothing to keep but the reason.
+                db.execute("INSERT INTO issuance (id, log, number, hash, since, checked, broken, broke) "
+                           "VALUES (1, '', 0, ?, ?, ?, ?, ?)", (issuance.GENESIS, now, now, str(error), now))
+        return str(error)
+
+    data = data.encode() if isinstance(data, str) else data
+    with db:
+        db.execute("INSERT INTO issuance (id, log, number, hash, since, checked) VALUES (1, ?, ?, ?, ?, ?) "
+                   "ON CONFLICT (id) DO UPDATE SET log = excluded.log, number = excluded.number, hash = excluded.hash, "
+                   "checked = excluded.checked, failure = NULL, failed = NULL",
+                   (data, len(chain), chain.last_hash, now, now))
+    return None
+
+
+def log_failed(db, error, now):
+    """Records a fetch of the log that failed, as ca could not be reached."""
+    with db:
+        db.execute("UPDATE issuance SET failure = ?, failed = ? WHERE id = 1", (str(error), now))
+
+
+def fetch_log(domain, root_file):
+    """The issuance log of https://ca.<domain>/log, with the server checked against the estate
+    root alone. Raises OSError, ssl.SSLError, http.client.HTTPException or estate.EstateError."""
+    return estate.Issuer(domain, estate.tls_context(root_file)).get(LOG_PATH)
+
+
+def watch_log(database, fetch, interval=LOG_INTERVAL, stop=None):
+    """Fetches the issuance log every interval seconds with fetch() and takes it, until stop is
+    set. Runs in a thread of its own."""
+    stop = stop or threading.Event()
+    while not stop.is_set():
+        now = int(time.time())
+        try:
+            db = connect(database)
+        except sqlite3.Error as error:
+            sys.stderr.write(f"cannot open the database to take the issuance log: {error}\n")
+        else:
+            try:
+                try:
+                    data = fetch()
+                except (OSError, ssl.SSLError, http.client.HTTPException, estate.EstateError) as error:
+                    log_failed(db, error, now)
+                else:
+                    error = take_log(db, data, now)
+                    if error is not None:
+                        sys.stderr.write(f"the issuance log does not check: {error}\n")
+            finally:
+                db.close()
+        stop.wait(interval)
+
+
+def short_name(name, domain):
+    """A full name of the estate domain without the domain, or None for another name."""
+    if isinstance(name, str) and domain and name.endswith("." + domain):
+        return name[:-len(domain) - 1]
+    return None
+
+
+def assess_log(db, now, domain, history_days):
+    """Returns the state of the issuance log as (level, issues) (AUD-2): an error when the chain
+    broke or went back, or for a certificate that no report names a day after it was issued, while
+    it is valid; a warning when the log could not be fetched for an hour; and a note for every
+    enrolment and cut-off of the last history_days days, the newest first.
+
+    Certificates issued before the dashboard first fetched the log are not judged, nor those of a
+    host that reported an older format from before its first report of format 3; those of a known
+    host that reports an older format give one note."""
+    row = db.execute("SELECT * FROM issuance WHERE id = 1").fetchone()
+    if row is None:
+        return "ok", [("info", f"The issuance log of ca.{domain} has not been fetched yet")]
+
+    issues = []
+    if row["broken"] is not None:
+        issues.append(("bad", f"The issuance log is broken: {row['broken']}. Checked last {show_date(row['checked'])}"))
+    if row["failure"] is not None and now - row["checked"] > LOG_STALE:
+        issues.append(("warn", f"The issuance log was not fetched for {age(now - row['checked'])}: {row['failure']}"))
+
+    try:
+        entries = issuance.verify(row["log"]).entries
+    except issuance.LogError:
+        entries = []
+
+    used = {fingerprint for (fingerprint,) in db.execute("SELECT fingerprint FROM used")}
+    reporting = {host: since for host, since in db.execute("SELECT host, since FROM reporting")}
+    known = {name for (name,) in db.execute("SELECT name FROM hosts")}
+    machines = {}
+    revoked_serials_ = set()
+    revoked_keys = set()
+    for entry in entries:
+        if entry["event"] == "issue" and entry.get("type") == "machine":
+            machines[entry.get("serial")] = short_name(entry.get("name"), domain)
+        elif entry["event"] == "revoke":
+            if entry.get("type") in X509_TYPES:
+                revoked_serials_.add(entry.get("serial"))
+            else:
+                revoked_keys.add(entry.get("key"))
+
+    unreported = []
+    waiting = set()
+    notes = []
+    for entry in entries:
+        if entry["event"] == "request" and entry.get("kind") in ("enrol", "cut-off") and now - entry["time"] <= history_days * 86400:
+            what = "Enrolled" if entry["kind"] == "enrol" else "Cut off"
+            notes.append(("info", f"{show_date(entry['time'])}: {what} {entry.get('name')} "
+                                  f"by {entry.get('authorised_by')}"))
+        if entry["event"] != "issue" or entry["time"] < row["since"] or now - entry["time"] <= LOG_GRACE:
+            continue
+        if entry.get("fingerprint") in used or not job.is_integer(entry.get("not_after")) or entry["not_after"] <= now:
+            continue
+        if (entry.get("serial") in revoked_serials_ if entry.get("type") in X509_TYPES
+                else entry.get("key") in revoked_keys):
+            continue
+
+        # The host that should report it: the system it belongs to, or the one whose machine
+        # certificate asked for it, such as for the login certificate of a key of the owner.
+        host = short_name(entry.get("system"), domain)
+        if host is None and entry.get("type") in ("machine", "server", "host"):
+            host = short_name(entry.get("name"), domain)
+        authorised = entry.get("authorised_by")
+        if host is None and isinstance(authorised, str) and authorised.startswith("machine:"):
+            host = machines.get(authorised[len("machine:"):])
+        if host is not None and host in known and host not in reporting:
+            waiting.add(host)
+            continue
+        if host is not None and host in reporting and entry["time"] < reporting[host]:
+            continue
+
+        unreported.append(("bad", f"The {entry.get('type')} certificate {entry.get('serial')} of {entry.get('name')}, "
+                                  f"issued {show_date(entry['time'])}, is used by no system"))
+
+    issues += unreported
+    if waiting:
+        issues.append(("info", "Certificates not judged until these report them with hd-agent: "
+                               + ", ".join(sorted(waiting))))
+    issues += list(reversed(notes))
+    return level_of(issues), issues
+
+
+def log_state(db, now, domain, history_days):
+    """The state of the issuance log for GET /api/log: the number and hash of the last entry the
+    dashboard checked, for the cross-check of hd-manager (AUD-3), with the times, the errors and
+    the issues."""
+    level, issues = assess_log(db, now, domain, history_days)
+    row = db.execute("SELECT number, hash, since, checked, failure, failed, broken, broke FROM issuance WHERE id = 1").fetchone()
+    state = {key: None for key in ("number", "hash", "since", "checked", "failure", "failed", "broken", "broke")}
+    if row is not None:
+        state.update(dict(row))
+    state.update(level=level, issues=issues)
+    return state
+
+
+def show_date(timestamp):
+    try:
+        return datetime.datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M")
+    except (OverflowError, OSError, ValueError, TypeError):
+        return "?"
 
 
 # --- Pages -------------------------------------------------------------------------------------
@@ -982,6 +1379,23 @@ def host_rows(host, history, now):
             f'{esc(part)}{"" if state == "on" else " " + esc(state)}{", exception" if part in exceptions else ""}</span>'
             for part, state in hardening.items())))
 
+    if host.get("pin") is not None:
+        rows.append(("Firmware", f'keys pinned <span class="dim">{when(host.get("pinned"), now)}</span>'))
+    elif report.get("firmware_keys") is not None:
+        rows.append(("Firmware", '<span class="dim">keys not pinned: Secure Boot is not on</span>'))
+
+    lists = report.get("lists")
+    if lists:
+        rows.append(("Lists", esc(" · ".join(f"{LISTS[name]} {lists[name]}" for name in LISTS if name in lists))))
+
+    for certificate in report.get("certificates") or []:
+        renewal = certificate.get("renewal") or {}
+        result = renewal.get("result")
+        rows.append((esc(certificate.get("type") or "?"),
+                     f'{esc(certificate.get("serial") or certificate.get("error") or "?")} '
+                     f'<span class="dim">ends {when(certificate.get("not_after"), now)}</span>'
+                     + (f' <span class="{"bad" if result == "failed" else "ok"}">{esc(result)}</span>' if result else "")))
+
     snapshot = report.get("snapshot")
     if snapshot is not None:
         rows.append(("Snapshot", f'{esc(snapshot.get("name"))} <span class="dim">{when(snapshot.get("time"), now)}</span>'))
@@ -1021,11 +1435,24 @@ def issue_list(issues):
     return '<ul class="issues">' + "".join(f'<li class="{level}">{esc(message)}</li>' for level, message in issues) + "</ul>"
 
 
-def overview_page(db, now, stale_minutes, offline_days, hardening_exceptions=None):
-    hosts = load_hosts(db, now, stale_minutes, offline_days, hardening_exceptions)
+def log_card(db, now, domain, history_days):
+    """The card of the issuance log, first on the overview."""
+    level, issues = assess_log(db, now, domain, history_days)
+    row = db.execute("SELECT number, checked FROM issuance WHERE id = 1").fetchone()
+    detail = "" if row is None else f'{row["number"]} entries, checked {when(row["checked"], now)}'
+    if level == "ok" and not issues:
+        issues = [("ok", "Every certificate issued is in use")]
+    return (f'<div class="card level-{level}"><div class="title"><h2>Issuance log</h2>'
+            f'<span class="dim">ca.{esc(domain)}/log · {detail}</span></div>'
+            f'{issue_list(issues)}</div>')
+
+
+def overview_page(db, now, stale_minutes, offline_days, hardening_exceptions=None, revoked=frozenset(), domain=None,
+                  history_days=30):
+    hosts = load_hosts(db, now, stale_minutes, offline_days, hardening_exceptions, revoked)
     counts = {level: sum(1 for host in hosts if host["level"] == level) for level in LEVELS}
 
-    cards = []
+    cards = [] if domain is None else [log_card(db, now, domain, history_days)]
     for host in hosts:
         fqdn = shape(host["report"]).get("fqdn")
         history = load_history(db, host["name"], now - 86400)
@@ -1048,8 +1475,9 @@ def overview_page(db, now, stale_minutes, offline_days, hardening_exceptions=Non
     return page("HyprDebian Dashboard", body + f'<div class="grid">{"".join(cards)}</div>')
 
 
-def host_page(db, name, now, stale_minutes, offline_days, history_days, hardening_exceptions=None):
-    hosts = [host for host in load_hosts(db, now, stale_minutes, offline_days, hardening_exceptions)
+def host_page(db, name, now, stale_minutes, offline_days, history_days, hardening_exceptions=None,
+              revoked=frozenset()):
+    hosts = [host for host in load_hosts(db, now, stale_minutes, offline_days, hardening_exceptions, revoked)
              if host["name"] == name]
     if not hosts:
         return None
@@ -1272,6 +1700,8 @@ class Handler(BaseHTTPRequestHandler):
         stale = self.config["stale_minutes"]
         offline = self.config["offline_days"]
         exceptions = self.config["hardening_exceptions"]
+        history_days = self.config["history_days"]
+        revoked = self.server.revoked
 
         db = self.database()
         try:
@@ -1279,18 +1709,24 @@ class Handler(BaseHTTPRequestHandler):
                 tidy_jobs(db, now, self.config["history_days"])
 
             if path == "/":
-                return self.respond(200, "text/html; charset=utf-8", overview_page(db, now, stale, offline, exceptions))
+                return self.respond(200, "text/html; charset=utf-8",
+                                    overview_page(db, now, stale, offline, exceptions, revoked, self.server.domain,
+                                                  history_days))
 
             if path == "/api/hosts":
-                hosts = load_hosts(db, now, stale, offline, exceptions)
+                hosts = load_hosts(db, now, stale, offline, exceptions, revoked)
                 return self.respond(200, "application/json", json.dumps(hosts, indent=2))
 
             if path == "/api/jobs":
                 return self.respond(200, "application/json", json.dumps(load_jobs(db), indent=2))
 
+            if path == "/api/log":
+                state = log_state(db, now, self.server.domain, history_days)
+                return self.respond(200, "application/json", json.dumps(state, indent=2))
+
             if path.startswith("/host/"):
                 name = urllib.parse.unquote(path[6:])
-                body = host_page(db, name, now, stale, offline, self.config["history_days"], exceptions)
+                body = host_page(db, name, now, stale, offline, history_days, exceptions, revoked)
                 if body is not None:
                     return self.respond(200, "text/html; charset=utf-8", body)
         finally:
@@ -1330,18 +1766,24 @@ class Server(ThreadingHTTPServer):
         self.files = files
         self.domain = domain
         self.context = make_context(files)
+        # The serials in the CRL file, for the systems that are cut off (REV-12).
+        self.revoked = revoked_serials(files.crl)
         self.address_family = socket.getaddrinfo(address[0], address[1], type=socket.SOCK_STREAM)[0][0]
         super().__init__(address, handler)
 
     def reload(self):
-        """A new TLS context, with the CRL file as it is now (EST-9). The old one stays when the
-        new one cannot be made."""
+        """A new TLS context, with the CRL file as it is now (EST-9), and the serials in it. The old
+        ones stay when the new ones cannot be made."""
         try:
             self.context = make_context(self.files)
         except (OSError, ssl.SSLError) as error:
             sys.stderr.write(f"kept the TLS context: a new one failed: {error}\n")
             return False
 
+        try:
+            self.revoked = revoked_serials(self.files.crl)
+        except estate.EstateError as error:
+            sys.stderr.write(f"kept the revoked serials: {error}\n")
         return True
 
     def process_request(self, request, client_address):
@@ -1381,9 +1823,10 @@ def serve(config, database, config_file=CONFIG_FILE):
     Handler.config = config
     Handler.database_path = database
     try:
+        files = TlsFiles.of_system()
         server = Server((config["listen"], config["port"]), Handler, config["read_seconds"],
-                        config["connection_seconds"], config["max_connections"], TlsFiles.of_system(), domain)
-    except (OSError, ssl.SSLError) as error:
+                        config["connection_seconds"], config["max_connections"], files, domain)
+    except (OSError, ssl.SSLError, estate.EstateError) as error:
         print(f"Error: Cannot serve TLS with the server certificate of dash and the estate root: {error}",
               file=sys.stderr)
         return 1
@@ -1393,18 +1836,25 @@ def serve(config, database, config_file=CONFIG_FILE):
             print("hd-dashboard made a new TLS context", file=sys.stderr, flush=True)
 
     signal.signal(signal.SIGHUP, reload)
+    threading.Thread(target=watch_log, args=(database, lambda: fetch_log(domain, files.root)), daemon=True).start()
     print(f"hd-dashboard listening on {config['listen']}:{config['port']} for {domain}, database {database}",
           flush=True)
     server.serve_forever()
     return 0
 
 
-def list_hosts(config, database):
+def list_hosts(config, database, crl_file=None):
     db = connect_existing(database)
     now = int(time.time())
     with db:
         tidy_jobs(db, now, config["history_days"])
-    for host in load_hosts(db, now, config["stale_minutes"], config["offline_days"], config["hardening_exceptions"]):
+    try:
+        revoked = revoked_serials(crl_file or estate.Anchors().path(estate.CRL))
+    except estate.EstateError as error:
+        print(f"Warning: {error}; the systems that are cut off are not shown.", file=sys.stderr)
+        revoked = frozenset()
+    for host in load_hosts(db, now, config["stale_minutes"], config["offline_days"], config["hardening_exceptions"],
+                           revoked):
         version = (shape(host["report"]).get("hyprdebian") or {}).get("version") or "?"
         print(f'{host["name"]:<24} {host["level"]:<5} {version:<8} {host["address"]:<16} seen {age(now - host["last_seen"])} ago')
     return 0
@@ -1421,7 +1871,23 @@ def forget(database, name):
         print(f"Error: Unknown host {name}.", file=sys.stderr)
         return 1
 
-    print(f"Forgot {name} and its jobs. Its next report registers it again.")
+    print(f"Forgot {name}, its jobs and its firmware key pin. Its next report registers it again and pins "
+          "its firmware keys anew.")
+    return 0
+
+
+def reset_log(database):
+    """Forgets the issuance log the dashboard checked, so the next fetch takes the log as it is,
+    as after ca was installed anew. Certificates issued before that fetch are no longer judged.
+    The newest versions of the lists go too: the next reports bring them again."""
+    db = connect_existing(database)
+    with db:
+        removed = db.execute("DELETE FROM issuance").rowcount
+        db.execute("DELETE FROM lists")
+    if not removed:
+        print("The dashboard has no issuance log yet.")
+        return 0
+    print("Forgot the issuance log. The next fetch, within 15 minutes, takes the log as it is then.")
     return 0
 
 
@@ -1434,8 +1900,9 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("serve", help="run the dashboard, as hd-dashboard.service does")
     commands.add_parser("hosts", help="list the known hosts and when they last reported")
-    forget_parser = commands.add_parser("forget", help="forget a host, its history and its jobs")
+    forget_parser = commands.add_parser("forget", help="forget a host, its history, its jobs and its firmware key pin")
     forget_parser.add_argument("host", help="the host name")
+    commands.add_parser("reset-log", help="forget the issuance log it checked, after ca was installed anew")
     args = parser.parse_args()
 
     try:
@@ -1455,6 +1922,9 @@ def main():
 
     if args.command == "hosts":
         return list_hosts(config, args.database)
+
+    if args.command == "reset-log":
+        return reset_log(args.database)
 
     return forget(args.database, args.host)
 

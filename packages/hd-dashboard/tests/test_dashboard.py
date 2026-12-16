@@ -8,6 +8,7 @@ import importlib.util
 import contextlib
 import gc
 import http.client
+import http.server
 import io
 import json
 import os
@@ -218,7 +219,7 @@ class TestAccept(unittest.TestCase):
 
             db = dash.connect(path)
             self.assertEqual([row[1] for row in db.execute("PRAGMA table_info(hosts)")],
-                             ["name", "first_seen", "last_seen", "address", "report", "serial"])
+                             ["name", "first_seen", "last_seen", "address", "report", "serial", "pin", "pinned"])
             self.assertEqual(db.execute("SELECT name, serial FROM hosts").fetchone()[:], ("box", None))
             post(db, healthy())
             self.assertEqual(db.execute("SELECT serial FROM hosts").fetchone()[0], SERIAL)
@@ -897,6 +898,355 @@ def https(port, context):
     return connection
 
 
+def estate_report(host="box", firmware_keys="a" * 64, lists=None, certificates=None, ssh_certificates=(),
+                  secure_boot="on"):
+    """A report of hd-agent of format 3, with the parts of the estate."""
+    report = healthy(host)
+    report["os"]["secure_boot"] = secure_boot
+    report.update(format=3, jobs=[], firmware_keys=firmware_keys,
+                  lists=lists or {"crl": 4, "crl_root": 1, "host_krl": 2, "user_krl": 3},
+                  certificates=[] if certificates is None else certificates,
+                  ssh_certificates=list(ssh_certificates))
+    return report
+
+
+def certificate(kind="machine", serial="1a2b", not_after=NOW + 12 * 7 * 86400, renewal=None, fingerprint=None):
+    return {"type": kind, "path": f"/etc/{kind}.pem", "serial": serial, "fingerprint": fingerprint or serial,
+            "not_after": not_after, "renewal": renewal}
+
+
+def issues_of(db, host="box", now=NOW, revoked=frozenset()):
+    """The issues of a host, without the version of the dashboard and with a stale time of a week, so
+    only the estate and the report count."""
+    with unittest.mock.patch.object(dash, "hyprdebian_version", return_value=None):
+        hosts = dash.load_hosts(db, now, 7 * 24 * 60, 14, revoked=revoked)
+    for entry in hosts:
+        if entry["name"] == host:
+            return entry["issues"]
+    raise KeyError(host)
+
+
+class TestFirmwareKeyPin(unittest.TestCase):
+    """BOOT-5: the first hash is pinned; another one, or none, is an error until forget."""
+
+    def setUp(self):
+        self.db = dash.connect(":memory:")
+
+    def pin(self):
+        return tuple(self.db.execute("SELECT pin, pinned FROM hosts WHERE name = 'box'").fetchone())
+
+    def test_the_first_hash_is_pinned_and_never_changed(self):
+        post(self.db, estate_report())
+        self.assertEqual(self.pin(), ("a" * 64, NOW))
+        self.assertEqual(issues_of(self.db), [])
+
+        post(self.db, estate_report(firmware_keys="b" * 64), now=NOW + 900)
+        self.assertEqual(self.pin(), ("a" * 64, NOW))
+        self.assertIn(("bad", "Firmware keys changed: PK, KEK or db differ from the pin of "
+                              f"{dash.show_date(NOW)}"), issues_of(self.db, now=NOW + 900))
+
+        # The pinned hash again is all good again.
+        post(self.db, estate_report(), now=NOW + 1800)
+        self.assertEqual(issues_of(self.db, now=NOW + 1800), [])
+
+    def test_no_hash_once_one_is_pinned_is_an_error(self):
+        post(self.db, estate_report())
+        post(self.db, estate_report(firmware_keys=None))
+        self.assertIn(("bad", f"Firmware keys not reported, pinned since {dash.show_date(NOW)}"), issues_of(self.db))
+
+        # Nor does a report of an older agent bring one.
+        post(self.db, agent_report())
+        self.assertIn(("bad", f"Firmware keys not reported, pinned since {dash.show_date(NOW)}"), issues_of(self.db))
+
+    def test_secure_boot_off_pins_nothing(self):
+        for state in ("off", "setup", "legacy"):
+            with self.subTest(state=state):
+                db = dash.connect(":memory:")
+                post(db, estate_report(secure_boot=state))
+                self.assertEqual(tuple(db.execute("SELECT pin, pinned FROM hosts").fetchone()), (None, None))
+                self.assertEqual([message for level, message in issues_of(db) if "Firmware" in message], [])
+
+        post(self.db, estate_report(secure_boot="off"))
+        self.assertIn(("bad", "Secure Boot is off"), issues_of(self.db))
+        # Once Secure Boot is on, the next report pins.
+        post(self.db, estate_report(), now=NOW + 900)
+        self.assertEqual(self.pin(), ("a" * 64, NOW + 900))
+
+    def test_a_malformed_hash_pins_nothing(self):
+        for value in ("A" * 64, "a" * 63, 5, ["a" * 64]):
+            with self.subTest(value=value):
+                db = dash.connect(":memory:")
+                post(db, estate_report(firmware_keys=value))
+                self.assertIsNone(db.execute("SELECT pin FROM hosts").fetchone()[0])
+
+    def test_a_cut_off_leaves_the_pin(self):
+        post(self.db, estate_report())
+        self.assertIn(("bad", f"Cut off: its machine certificate {SERIAL} is revoked"),
+                      issues_of(self.db, revoked={SERIAL}))
+        self.assertEqual(self.pin(), ("a" * 64, NOW))
+        hosts = dash.load_hosts(self.db, NOW, 45, 14, revoked={SERIAL})
+        self.assertTrue(hosts[0]["cut_off"])
+        # An older serial of the system in the CRL is not its machine certificate now.
+        self.assertEqual(issues_of(self.db, revoked={"ffff"}), [])
+
+    def test_the_page_shows_the_pin(self):
+        post(self.db, estate_report())
+        self.assertIn("keys pinned", dash.host_page(self.db, "box", NOW, 45, 14, 30))
+
+
+class TestEstateStates(unittest.TestCase):
+    """REV-12 and CRT-7: the lag of the lists and the certificates of a system."""
+
+    def setUp(self):
+        self.db = dash.connect(":memory:")
+
+    def test_lists_more_than_an_hour_behind_are_a_warning(self):
+        post(self.db, estate_report())
+        post(self.db, estate_report("web", lists={"crl": 5, "crl_root": 1, "host_krl": 2, "user_krl": 3}))
+        self.assertEqual(dash.newest_lists(self.db)["crl"], (5, NOW))
+
+        self.assertEqual(issues_of(self.db, now=NOW + 3600), [])
+        self.assertIn(("warn", "Lists behind for 61 min: CRL 4 of 5"), issues_of(self.db, now=NOW + 3660))
+        self.assertEqual(issues_of(self.db, "web", now=NOW + 3660), [])
+
+        # A list the system lacks is behind too.
+        post(self.db, estate_report(lists={"crl": 5, "crl_root": 1, "host_krl": None, "user_krl": 3}))
+        self.assertIn(("warn", "Lists behind for 2 h: host KRL none of 2"), issues_of(self.db, now=NOW + 7200))
+
+        # Once it has the newest, it is good again.
+        post(self.db, estate_report(lists={"crl": 5, "crl_root": 1, "host_krl": 2, "user_krl": 3}), now=NOW + 7200)
+        self.assertEqual(issues_of(self.db, now=NOW + 7200), [])
+
+    def test_an_older_version_does_not_lower_the_newest(self):
+        post(self.db, estate_report(lists={"crl": 5, "crl_root": 1, "host_krl": 2, "user_krl": 3}))
+        post(self.db, estate_report("web"), now=NOW + 60)
+        self.assertEqual(dash.newest_lists(self.db)["crl"], (5, NOW))
+
+    def test_a_failed_renewal_is_a_warning_and_a_certificate_due_within_a_day_an_error(self):
+        failed = {"time": NOW - 60, "result": "failed", "error": "the issuer refused (403): revoked"}
+        post(self.db, estate_report(certificates=[certificate(renewal=failed)]))
+        self.assertEqual(issues_of(self.db),
+                         [("warn", "The renewal of the machine certificate failed: the issuer refused (403): revoked")])
+
+        post(self.db, estate_report(certificates=[certificate(renewal={"time": NOW, "result": "renewed"})]))
+        self.assertEqual(issues_of(self.db), [])
+
+        post(self.db, estate_report(certificates=[certificate("host", "17", NOW + 86400 - 1)]))
+        self.assertEqual(issues_of(self.db), [("bad", "The host certificate 17 ends in 24 h")])
+        post(self.db, estate_report(certificates=[certificate("server", "2c", NOW - 7200)]))
+        self.assertEqual(issues_of(self.db), [("bad", "The server certificate 2c expired 2 h ago")])
+
+        post(self.db, estate_report(certificates=[{"type": "upload", "path": "/x", "error": "no such file"}]))
+        self.assertEqual(issues_of(self.db), [("warn", "The upload certificate cannot be read: no such file")])
+
+    def test_an_old_format_is_still_accepted_and_not_judged_for_the_estate(self):
+        post(self.db, estate_report(lists={"crl": 9, "crl_root": 1, "host_krl": 2, "user_krl": 3}))
+        for report in (healthy("web"), agent_report("web")):
+            with self.subTest(format=report["format"]):
+                self.assertEqual(post(self.db, report), {"jobs": [], "open": []})
+                self.assertEqual(issues_of(self.db, "web", now=NOW + 7200), [])
+        self.assertEqual(dict(self.db.execute("SELECT host, since FROM reporting").fetchall()), {"box": 0})
+        # web reported format 1 and 2 before; its first report of format 3 is its start.
+        post(self.db, estate_report("web"), now=NOW + 60)
+        self.assertEqual(self.db.execute("SELECT since FROM reporting WHERE host = 'web'").fetchone()[0], NOW + 60)
+
+    def test_the_certificates_a_report_names_are_recorded_as_used(self):
+        report = estate_report(certificates=[certificate(fingerprint="77")],
+                               ssh_certificates=[{"path": "/home/erik/.ssh/id-cert.pub", "fingerprint": "f" * 64},
+                                                 {"path": "/x", "fingerprint": "not hex"}])
+        post(self.db, report)
+        self.assertEqual(sorted(row[0] for row in self.db.execute("SELECT fingerprint FROM used")),
+                         ["1a2b", "77", "f" * 64])
+
+    def test_the_page_shows_the_lists_and_the_certificates(self):
+        post(self.db, estate_report(certificates=[certificate(renewal={"time": NOW, "result": "renewed"})]))
+        page = dash.host_page(self.db, "box", NOW, 45, 14, 30)
+        self.assertIn("CRL 4 · CRL of the root 1 · host KRL 2 · user KRL 3", page)
+        self.assertIn("renewed", page)
+
+
+class Log:
+    """An issuance log as the issuer writes it, entry by entry."""
+
+    def __init__(self):
+        self.lines = []
+
+    def data(self):
+        return b"".join(line + b"\n" for line in self.lines)
+
+    def add(self, time_, event, **fields):
+        chain = dash.issuance.verify(self.data())
+        entry, line = dash.issuance.append_entry(chain, time_, event, fields)
+        self.lines.append(line)
+        return entry
+
+    def issue(self, type_, name, serial, time_=NOW, not_after=None, fingerprint=None, **fields):
+        return self.add(time_, "issue", type=type_, name=name, serial=serial, fingerprint=fingerprint or serial,
+                        key="SHA256:" + serial, not_before=time_, not_after=not_after or time_ + 12 * 7 * 86400,
+                        **fields)
+
+
+def log_issues(db, now):
+    return dash.assess_log(db, now, DOMAIN, 30)
+
+
+class TestIssuanceLog(unittest.TestCase):
+    """AUD-2: the chain of the log, the certificates nobody reports, and the notes."""
+
+    def setUp(self):
+        self.db = dash.connect(":memory:")
+        self.log = Log()
+        self.log.add(NOW - 100, "request", kind="enrol", name=f"box.{DOMAIN}", authorised_by="manager:SHA256:m")
+        self.log.issue("machine", f"box.{DOMAIN}", SERIAL, NOW - 100, system=f"box.{DOMAIN}", authorised_by="manager:SHA256:m")
+        # The first fetch, before which no certificate is judged.
+        self.assertIsNone(dash.take_log(self.db, self.log.data(), NOW - 200))
+
+    def test_a_good_log_is_kept_with_its_last_hash(self):
+        chain = dash.issuance.verify(self.log.data())
+        state = dash.log_state(self.db, NOW, DOMAIN, 30)
+        self.assertEqual((state["number"], state["hash"], state["since"]), (2, chain.last_hash, NOW - 200))
+        self.assertIsNone(state["broken"])
+        self.assertEqual(state["level"], "ok")
+        self.assertEqual(state["issues"], [("info", f"{dash.show_date(NOW - 100)}: Enrolled box.{DOMAIN} by manager:SHA256:m")])
+
+    def test_a_broken_chain_is_an_error_until_reset(self):
+        edited = self.log.data().replace(b"manager:SHA256:m", b"manager:SHA256:x", 1)
+        self.assertIn("entry 2 does not hold the hash", dash.take_log(self.db, edited, NOW))
+        level, issues = log_issues(self.db, NOW)
+        self.assertEqual(level, "bad")
+        self.assertTrue(issues[0][1].startswith("The issuance log is broken: entry 2 does not hold the hash"))
+
+        # The log it kept stays, and a good log does not clear it: only reset-log does.
+        self.assertEqual(dash.take_log(self.db, self.log.data(), NOW + 900)[:31], "entry 2 does not hold the hash ")
+        self.assertEqual(self.db.execute("SELECT number FROM issuance").fetchone()[0], 2)
+        self.assertEqual(log_issues(self.db, NOW + 900)[0], "bad")
+
+        self.db.execute("DELETE FROM issuance")
+        self.assertIsNone(dash.take_log(self.db, self.log.data(), NOW + 1800))
+        self.assertEqual(log_issues(self.db, NOW + 1800)[0], "ok")
+
+    def test_a_log_that_goes_back_is_an_error(self):
+        self.log.issue("host", f"box.{DOMAIN}", "5", NOW, fingerprint="c" * 64, system=f"box.{DOMAIN}")
+        self.assertIsNone(dash.take_log(self.db, self.log.data(), NOW))
+        shortened = b"".join(line + b"\n" for line in self.log.lines[:-1])
+        self.assertIn("entries at the end were removed", dash.take_log(self.db, shortened, NOW + 900))
+        self.assertEqual(log_issues(self.db, NOW + 900)[0], "bad")
+
+        # Rewritten from an entry on, with the same length: another hash at the last entry seen.
+        db = dash.connect(":memory:")
+        dash.take_log(db, self.log.data(), NOW)
+        other = Log()
+        other.lines = self.log.lines[:2]
+        other.issue("host", f"box.{DOMAIN}", "6", NOW, fingerprint="d" * 64)
+        self.assertIn("has another hash than seen before", dash.take_log(db, other.data(), NOW + 900))
+
+    def test_a_certificate_no_system_reports_is_an_error_after_a_day(self):
+        self.log.issue("login", "erik@fido-a", "9", NOW, fingerprint="e" * 64, authorised_by="manager:SHA256:m")
+        dash.take_log(self.db, self.log.data(), NOW)
+        post(self.db, estate_report(), now=NOW - 50)
+
+        self.assertEqual(log_issues(self.db, NOW + 86400)[0], "ok")
+        level, issues = log_issues(self.db, NOW + 86401)
+        self.assertEqual(level, "bad")
+        self.assertIn(("bad", f"The login certificate 9 of erik@fido-a, issued {dash.show_date(NOW)}, is used by no system"),
+                      issues)
+
+        # Once a system reports it, it is in use, also when it no longer reports it later.
+        post(self.db, estate_report("mgr", ssh_certificates=[{"path": "/home/erik/.ssh/id-cert.pub",
+                                                              "fingerprint": "e" * 64}]), now=NOW + 90000)
+        post(self.db, estate_report("mgr"), now=NOW + 91000)
+        self.assertEqual(log_issues(self.db, NOW + 92000)[0], "ok")
+
+    def test_revoked_expired_and_earlier_certificates_are_not_judged(self):
+        self.log.issue("machine", f"web.{DOMAIN}", "a1", NOW, system=f"web.{DOMAIN}")
+        self.log.add(NOW + 10, "revoke", type="machine", name=f"web.{DOMAIN}", serial="a1", key="SHA256:a1")
+        self.log.issue("host", f"web.{DOMAIN}", "7", NOW, fingerprint="b" * 64, system=f"web.{DOMAIN}",
+                       public_key="ssh-ed25519 AAAA")
+        self.log.add(NOW + 10, "revoke", type="host-key", name=f"web.{DOMAIN}", key="SHA256:7", krl="host")
+        self.log.issue("server", f"repo.{DOMAIN}", "a2", NOW - 90 * 86400, not_after=NOW - 86400)
+        # Issued before the first fetch of the log.
+        self.log.issue("machine", f"old.{DOMAIN}", "a3", NOW - 300, system=f"old.{DOMAIN}")
+        dash.take_log(self.db, self.log.data(), NOW)
+        post(self.db, estate_report(), now=NOW - 50)
+        self.assertEqual(log_issues(self.db, NOW + 2 * 86400)[0], "ok")
+
+    def test_certificates_of_a_host_are_judged_from_its_first_report_of_format_3(self):
+        # web still runs an older hd-agent: its certificates wait, with a note.
+        post(self.db, agent_report("web"), now=NOW - 50)
+        self.log.issue("machine", f"web.{DOMAIN}", "b1", NOW, system=f"web.{DOMAIN}")
+        # A login certificate asked for with the machine certificate of web is web's to report.
+        self.log.issue("login", "erik@fido-a", "11", NOW, fingerprint="1" * 64, authorised_by="machine:b1")
+        dash.take_log(self.db, self.log.data(), NOW)
+        post(self.db, estate_report(), now=NOW - 50)
+        self.assertIn(("info", "Certificates not judged until these report them with hd-agent: web"),
+                      log_issues(self.db, NOW + 2 * 86400)[1])
+        self.assertEqual(log_issues(self.db, NOW + 2 * 86400)[0], "ok")
+
+        # Its first report of format 3 comes after they were issued: they are not judged.
+        post(self.db, estate_report("web"), now=NOW + 3600)
+        self.assertEqual(log_issues(self.db, NOW + 2 * 86400)[0], "ok")
+        # One issued after that is.
+        self.log.issue("host", f"web.{DOMAIN}", "12", NOW + 7200, fingerprint="2" * 64, system=f"web.{DOMAIN}")
+        dash.take_log(self.db, self.log.data(), NOW + 7200)
+        self.assertEqual(log_issues(self.db, NOW + 7200 + 86401)[0], "bad")
+
+    def test_certificates_of_a_new_system_are_judged_from_its_enrolment(self):
+        # Enrolled after the first fetch, its certificates come before its first report.
+        self.log.issue("machine", f"new.{DOMAIN}", "d1", NOW, system=f"new.{DOMAIN}")
+        self.log.issue("host", f"new.{DOMAIN}", "13", NOW, fingerprint="3" * 64, system=f"new.{DOMAIN}")
+        dash.take_log(self.db, self.log.data(), NOW)
+        post(self.db, estate_report(), now=NOW - 50)
+        post(self.db, estate_report("new", certificates=[certificate(serial="d1")]), now=NOW + 900)
+        self.assertEqual(dict(self.db.execute("SELECT host, since FROM reporting").fetchall()), {"box": 0, "new": 0})
+        self.assertEqual([message for level, message in log_issues(self.db, NOW + 86401)[1] if level == "bad"],
+                         [f"The host certificate 13 of new.{DOMAIN}, issued {dash.show_date(NOW)}, is used by no system"])
+
+    def test_a_certificate_for_a_system_the_dashboard_never_saw_is_judged(self):
+        self.log.issue("machine", f"evil.{DOMAIN}", "c1", NOW, system=f"evil.{DOMAIN}", authorised_by="console")
+        dash.take_log(self.db, self.log.data(), NOW)
+        self.assertIn(("bad", f"The machine certificate c1 of evil.{DOMAIN}, issued {dash.show_date(NOW)}, "
+                              "is used by no system"), log_issues(self.db, NOW + 86401)[1])
+
+    def test_notes_for_enrolments_and_cut_offs(self):
+        self.log.add(NOW, "request", kind="cut-off", name=f"box.{DOMAIN}", authorised_by="manager:SHA256:m")
+        self.log.add(NOW, "request", kind="enrol-key", key_id="erik@fido-a", authorised_by="manager:SHA256:m")
+        dash.take_log(self.db, self.log.data(), NOW)
+        post(self.db, estate_report(), now=NOW)
+        notes = [message for level, message in log_issues(self.db, NOW)[1] if level == "info"]
+        self.assertEqual(notes, [f"{dash.show_date(NOW)}: Cut off box.{DOMAIN} by manager:SHA256:m",
+                                 f"{dash.show_date(NOW - 100)}: Enrolled box.{DOMAIN} by manager:SHA256:m"])
+        # Older than history_days, they are dropped.
+        self.assertEqual(log_issues(self.db, NOW + 31 * 86400)[1], [])
+
+    def test_a_log_that_cannot_be_fetched_is_a_warning_after_an_hour(self):
+        stop = threading.Event()
+
+        def fetch():
+            stop.set()
+            raise OSError("Connection refused")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            database = os.path.join(tmp, "dashboard.db")
+            db = dash.connect(database)
+            dash.take_log(db, self.log.data(), NOW)
+            dash.watch_log(database, fetch, 0, stop)
+            self.assertEqual(db.execute("SELECT failure FROM issuance").fetchone()[0], "Connection refused")
+            checked = db.execute("SELECT checked FROM issuance").fetchone()[0]
+            self.assertEqual(log_issues(db, checked + 3600)[0], "ok")
+            self.assertIn(("warn", "The issuance log was not fetched for 61 min: Connection refused"),
+                          log_issues(db, checked + 3660)[1])
+            db.close()
+
+    def test_no_log_yet_is_a_note(self):
+        self.assertEqual(log_issues(dash.connect(":memory:"), NOW),
+                         ("ok", [("info", f"The issuance log of ca.{DOMAIN} has not been fetched yet")]))
+
+    def test_the_overview_shows_the_log_first(self):
+        post(self.db, estate_report())
+        page = dash.overview_page(self.db, NOW, 45, 14, domain=DOMAIN)
+        self.assertLess(page.index("Issuance log"), page.index('href="/host/box"'))
+
+
 class TestServer(unittest.TestCase):
     def setUp(self):
         # The databases other tests left open warn when they are collected, which would show in the
@@ -1009,6 +1359,64 @@ class TestServer(unittest.TestCase):
             # Other systems still report, and the pages stay open.
             self.assertEqual(self.request("/report", json.dumps(healthy("web")).encode(), host="web")[0], 200)
             self.assertEqual(self.request("/", host=None)[0], 200)
+
+            # The card of the system stays, cut off, as its own CRL lists its serial (REV-12).
+            hosts = {host["name"]: host for host in json.loads(self.request("/api/hosts", host=None)[1])}
+            self.assertTrue(hosts["box"]["cut_off"])
+            self.assertFalse(hosts["web"]["cut_off"])
+            self.assertIn(["bad", f"Cut off: its machine certificate {issued.serial} is revoked"], hosts["box"]["issues"])
+
+    def test_the_serials_in_the_crl_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pki = pki_fixture.Pki(tmp)
+            self.assertEqual(dash.revoked_serials(pki.crl_file()), frozenset())
+            serial = pki.issue(f"box.{DOMAIN}").serial
+            pki.revoke(serial)
+            self.assertEqual(dash.revoked_serials(pki.crl_file()), {serial})
+            self.assertEqual(dash.revoked_serials(os.path.join(tmp, "missing.pem")), frozenset())
+
+    def test_the_issuance_log_is_fetched_from_ca_over_tls_and_shown_in_the_api(self):
+        log = Log()
+        log.add(NOW, "request", kind="enrol", name=f"box.{DOMAIN}", authorised_by="manager:SHA256:m")
+        data = log.data()
+
+        class Ca(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200 if self.path == "/log" else 404)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key, certificate = PKI.issue(f"ca.{DOMAIN}", "server").write(tmp)
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(certificate, key)
+            ca = http.server.HTTPServer(("127.0.0.1", 0), Ca)
+            ca.socket = context.wrap_socket(ca.socket, server_side=True)
+            threading.Thread(target=ca.serve_forever, daemon=True).start()
+            self.addCleanup(ca.server_close)
+            self.addCleanup(ca.shutdown)
+
+            def fetch():
+                return dash.estate.Issuer(DOMAIN, dash.estate.tls_context(PKI.root_file()), "127.0.0.1",
+                                          ca.server_port).get(dash.LOG_PATH)
+
+            stop = threading.Event()
+            dash.watch_log(dash.Handler.database_path, lambda: (stop.set(), fetch())[1], 0, stop)
+
+        state = json.loads(self.request("/api/log", host=None)[1])
+        self.assertEqual((state["number"], state["hash"]), (1, dash.issuance.verify(data).last_hash))
+        self.assertIn("Issuance log", self.request("/", host=None)[1])
+
+        # A server of another root is never asked: the estate root alone is trusted.
+        with tempfile.TemporaryDirectory() as tmp:
+            other = pki_fixture.Pki(tmp)
+            with self.assertRaises(ssl.SSLCertVerificationError):
+                dash.estate.Issuer(DOMAIN, dash.estate.tls_context(other.root_file()), "127.0.0.1",
+                                   ca.server_port).get(dash.LOG_PATH)
 
     def test_a_failed_reload_keeps_the_context(self):
         files = tls_files()
@@ -1317,6 +1725,43 @@ class TestCommands(unittest.TestCase):
         self.assertEqual(db.execute("SELECT COUNT(*) FROM history").fetchone()[0], 0)
         self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
         self.assertEqual(dash.highest_sequence(db), 1)
+
+    def test_forget_clears_the_firmware_key_pin(self):
+        db = dash.connect(self.database)
+        post(db, estate_report())
+        post(db, estate_report(firmware_keys="b" * 64))
+        self.assertIn("Firmware keys changed", " ".join(message for _, message in issues_of(db)))
+        db.close()
+
+        self.assertEqual(self.run_main("forget", "box"), 0)
+
+        db = dash.connect(self.database)
+        post(db, estate_report(firmware_keys="b" * 64), now=NOW + 900)
+        self.assertEqual(db.execute("SELECT pin FROM hosts").fetchone()[0], "b" * 64)
+        self.assertEqual(issues_of(db, now=NOW + 900), [])
+        # When it first reported its certificates stays.
+        self.assertEqual(db.execute("SELECT since FROM reporting").fetchone()[0], 0)
+        db.close()
+
+    def test_reset_log_forgets_the_log(self):
+        db = dash.connect(self.database)
+        log = Log()
+        log.add(NOW, "request", kind="enrol", name=f"box.{DOMAIN}", authorised_by="manager:SHA256:m")
+        dash.take_log(db, log.data() + b"not json\n", NOW)
+        db.close()
+
+        db = dash.connect(self.database)
+        post(db, estate_report())
+        db.close()
+
+        self.assertEqual(self.run_main("reset-log"), 0)
+
+        db = dash.connect(self.database)
+        self.assertIsNone(db.execute("SELECT 1 FROM issuance").fetchone())
+        self.assertEqual(dash.newest_lists(db), {})
+        self.assertIsNone(dash.take_log(db, log.data(), NOW + 900))
+        db.close()
+        self.assertEqual(self.run_main("reset-log"), 0)
 
     def test_commands_do_not_make_the_database(self):
         self.assertEqual(self.run_main("hosts"), 1)

@@ -11,6 +11,8 @@ Ticket 03, now implemented and marked [current], made a sequence number the time
 
 Ticket 42 of `.scratch/hd-2.0-security`, implemented and marked [current], replaced the token by the machine certificate and plain HTTP by TLS 1.3 with mutual authentication for the reports (EST-1 to EST-11 of its spec): the dashboard takes the host from the client certificate of the report, and registers a host by its first valid report.
 
+Ticket 43, implemented and marked [current], raised the report format once to 3 (EST-4, under COMP-1) and gave the dashboard the states of the estate: the firmware key pin (BOOT-4 to BOOT-7), cut-off systems and lists that lag (REV-12), certificates that fail to renew or end (CRT-7), and the checks of the issuance log (AUD-2).
+
 The terms are those of `GLOSSARY.md`: estate, managed system, dashboard, manager, manager key, agent, machine certificate, report, command, job, sequence number, scheduled, cancelled, result.
 
 ## 1. Purpose and scope
@@ -62,12 +64,13 @@ The estate is every HyprDebian system of the owner on the local network. Estate 
 ### Reporting
 
 - **AG-1** [current] Every 15 minutes (2 min after boot, up to 1 min random delay) the agent POSTs a JSON report to `https://dash.<domain>/report`, with the machine certificate of the system as client certificate.
-- **AG-2** [current] The report has format 2 and holds: host name and FQDN; HyprDebian version and suite; Debian version, running and newest kernel, boot time, Secure Boot state (`on`, `off`, `setup`, `unsupported`, `legacy`); load and CPU count; memory; ZFS pools with health, size, capacity and last completed scrub; mdadm arrays; systemd state and failed units; upgradable packages, package list time, last upgrade, reboot required; newest `hd-up-` snapshot; enabled admin and `hd-*` timers with last/next run and result (not `hd-agent.timer` itself); `hd-harden --json` state; the job states.
+- **AG-2** [current] The report has format 3 and holds: host name and FQDN; HyprDebian version and suite; Debian version, running and newest kernel, boot time, Secure Boot state (`on`, `off`, `setup`, `unsupported`, `legacy`); load and CPU count; memory; ZFS pools with health, size, capacity and last completed scrub; mdadm arrays; systemd state and failed units; upgradable packages, package list time, last upgrade, reboot required; newest `hd-up-` snapshot; enabled admin and `hd-*` timers with last/next run and result (not `hd-agent.timer` itself); `hd-harden --json` state; the job states; and, since format 3, the firmware key pin hash (AG-28), the versions of the lists the system holds (CRL Number of the issuer and of the root, `krl_version` of the host and user KRL), the certificates of the Estate CA the system holds, as in the state file of `hd-cert-renew` and read from their files, with type, serial, fingerprint, end and the result of the last renewal, and the fingerprints (SHA-256 of the blob) of the ssh certificates in `~/.ssh` of the homes below `/home`, at most 64.
+- **AG-28** [current] The firmware key pin hash is one SHA-256 over the contents of the firmware variables `PK`, `KEK` and `db`, in that order, without their attributes; `dbx` is left out. It is null when one of them is missing, as without UEFI or in setup mode. `hd-secboot` sends no report; `sudo hd-agent` sends one at once.
 - **AG-3** [current] Collection never fails the report: a source that cannot be read gives an empty or null value. The agent does not run `apt update`.
 - **AG-4** [current] `hd-agent --print` prints the report without sending it, also as a normal user (without the jobs).
 - **AG-5** [current] When the dashboard cannot be reached, refuses the TLS connection or refuses the report, the service fails and the journal says why.
 - **AG-24** [current] Without the estate root or the machine certificate, with a machine certificate that expired or is not valid yet, or with a dashboard whose certificate does not chain to the estate root for `dash.<domain>`, the agent sends nothing, says why in the journal and ends with 0, so the unit does not fail. The timers of its stored jobs are made before that, so they keep running.
-- **AG-6** [current] The report keeps format 2: the job states in it are not used to learn sequence numbers, and it carries no proof of one.
+- **AG-6** [current] The job states in the report are not used to learn sequence numbers, and it carries no proof of one.
 
 ### Token
 
@@ -121,10 +124,10 @@ The estate is every HyprDebian system of the owner on the local network. Estate 
 
 ### Receiving reports
 
-- **DB-5** [current] `POST /report`: body at most 256 KiB, JSON object, valid host name, integer `format` not newer than the dashboard knows (400 otherwise). Formats 1 (`hd-report`) and 2 (`hd-agent`) are accepted.
+- **DB-5** [current] `POST /report`: body at most 256 KiB, JSON object, valid host name, integer `format` not newer than the dashboard knows (400 otherwise). Formats 1 (`hd-report`), 2 and 3 (`hd-agent`) are accepted; the states of the estate (DB-35 to DB-40) other than the pin and the cut-off are judged only for format 3.
 - **DB-6** [current] TLS asks every client for a certificate but lets one without through (`CERT_OPTIONAL`). A certificate gets through the handshake only when it chains to the estate root, is for `clientAuth`, has its name below the estate domain (name constraints of the root), and its serial is not in the CRL. `POST /report` without a certificate is refused with 403.
 - **DB-7** [current] The host of a report is the one full name of the certificate minus the estate domain; a certificate with no or several names, or one outside the domain, is refused with 403, and so is a report whose `host` is another system. A host the dashboard does not know is registered by its first valid report; no key is pinned. The serial of the certificate is stored with the host and behind each report in the history.
-- **DB-8** [current] `hd-dashboard forget <host>` removes a host, its history and its jobs (not the highest sequence number); its next report registers it again.
+- **DB-8** [current] `hd-dashboard forget <host>` removes a host, its history, its jobs and its firmware key pin (not the highest sequence number, nor the certificates it reported); its next report registers it again and pins anew.
 - **DB-27** [current] `systemctl reload hd-dashboard.service`, which `hd-revocation-fetch` runs after a new CRL, builds a new TLS context with that CRL for the next connections; when that fails, the old context stays and the journal says so. `hd-cert-renew` restarts the service after a new server certificate.
 - **DB-9** [current] Each report updates the host's last report, last seen time and source address, and appends load per CPU, memory % and fullest pool % to the history. History older than `history_days` is removed.
 - **DB-10** [current] Job states in a report (format ≥ 2) must be well formed (400 otherwise). A report only changes jobs of its own host, and never a job that ended `ok`, `failed` or `cancelled`. An ended state without `ended` ends at the time of the report.
@@ -141,7 +144,7 @@ The estate is every HyprDebian system of the owner on the local network. Estate 
 
 ### Pages and API
 
-- **DB-18** [current] Read-only, unauthenticated pages: `GET /` (overview, a card per host, worst first, refresh every minute), `GET /host/<name>` (charts, jobs, last report), `GET /api/hosts`, `GET /api/jobs`, `GET /sequence`. Jobs cannot be scheduled from the pages.
+- **DB-18** [current] Read-only, unauthenticated pages: `GET /` (overview, a card per host, worst first, refresh every minute), `GET /host/<name>` (charts, jobs, last report), `GET /api/hosts`, `GET /api/jobs`, `GET /api/log` (the number and hash of the last entry of the issuance log it checked, for AUD-3), `GET /sequence`. Jobs cannot be scheduled from the pages.
 - **DB-19** [current] `GET /api/hosts` gives the `format` of each host's last report, so a manager can leave out systems that cannot run jobs.
 - **DB-21** [current] There is no `GET /sequence`: no one asks the dashboard for a sequence number.
 - **DB-22** [current] `hd-dashboard hosts` lists the hosts with level, version, address and last seen; it and `forget` only open an existing database.
@@ -149,10 +152,19 @@ The estate is every HyprDebian system of the owner on the local network. Estate 
 ### Judging hosts
 
 - **DB-23** [current] Each host gets issues from its last report, at one of the levels error, warning, note; its card has the colour of the worst non-note issue:
-  - error: no report for `offline_days`; failed units; a pool not `ONLINE` or ≥ 90 % full; scrub errors; a degraded array; a failed timer service; Secure Boot not on or not reported; a failed job until a newer job with the same command ends ok.
-  - warning: a pool ≥ 80 % full; a scrub that repaired bytes; systemd starting/stopping; a hardening part off or changed, or no hardening reported (unless in `hardening_exceptions`); a pending reboot; no upgrade for 14 days or never; an expired job until a newer job with the same command ends ok; a HyprDebian version older than the dashboard's own.
+  - error: no report for `offline_days`; failed units; a pool not `ONLINE` or ≥ 90 % full; scrub errors; a degraded array; a failed timer service; Secure Boot not on or not reported; a failed job until a newer job with the same command ends ok; firmware keys that differ from the pin or are not reported once pinned; cut off; a certificate that ends within a day or has ended.
+  - warning: a pool ≥ 80 % full; a scrub that repaired bytes; systemd starting/stopping; a hardening part off or changed, or no hardening reported (unless in `hardening_exceptions`); a pending reboot; no upgrade for 14 days or never; an expired job until a newer job with the same command ends ok; a HyprDebian version older than the dashboard's own; lists more than an hour behind; a failed last renewal of a certificate, or one that cannot be read.
   - note: no report for `stale_minutes` (offline); a hardening part unknown; upgradable packages.
 - **DB-24** [current] The dashboard's own version is read on every page, so an upgrade of its system shows without a restart.
+
+### Watching the estate
+
+- **DB-35** [current] The first firmware key pin hash a report of a host with Secure Boot `on` brings is pinned with its time and never changed; another hash, or none once one is pinned (also from an older format), is an error. Secure Boot off, setup or legacy pins nothing. A change of PK, KEK or db, option ROM hashes included, means `hd-dashboard forget <host>`; a cut-off leaves the pin. The doc page states the limits of the pin (BOOT-7).
+- **DB-36** [current] A host whose machine certificate behind its last report is in the dashboard's own CRL file is an error, "cut off", and `cut_off` in `GET /api/hosts`; its card stays until `forget`. The serials are read at the start and with every reload.
+- **DB-37** [current] The dashboard keeps the newest version of each list a report brought and when it came; a host whose list is older or missing an hour after that is a warning.
+- **DB-38** [current] A failed last renewal of a certificate is a warning; a certificate that ends within a day, or has ended, is an error.
+- **DB-39** [current] The dashboard fetches `https://ca.<domain>/log` at its start and every 15 minutes, with the estate root as the only anchor, checks it with `hyprdebian.issuance` of hd-base and keeps the last log that checked, with the number and hash of its last entry. A log whose chain breaks, or that is shorter than or differs at that entry, is not kept and is an error until `hd-dashboard reset-log`. A log not fetched for an hour is a warning.
+- **DB-40** [current] A certificate of the log that no report has named (in `certificates`, `ssh_certificates`, or as the machine certificate behind it) a day after its issue, while it is valid, is an error. Not judged: those issued before the first fetch of the log, and those of a host that reported an older format from before its first report of format 3; those of a known host that still reports an older format are one note. Every enrolment and cut-off of the last `history_days` is a note.
 
 ### Robustness of the pages
 
@@ -201,11 +213,11 @@ Accepted risks, as the code stands: the pages and the API are unauthenticated an
 
 - **REC-2** [current] There is no sequence to recover: a lost manager or dashboard database loses nothing the numbers depend on, as they come from the clock.
 - **REC-3** [current] Repairing a dashboard, manager or agent that is already poisoned is done by hand and is out of scope.
-- **REC-4** [current] A reinstalled system is enrolled again with `hd-manager enrol --replace`; its new machine certificate reports under the same host without anything done on the dashboard.
+- **REC-4** [current] A reinstalled system is enrolled again with `hd-manager enrol --replace`; its new machine certificate reports under the same host without anything done on the dashboard. When its firmware keys changed too, `hd-dashboard forget <host>` clears the pin (DB-35).
 
 ## 9. Compatibility
 
 - **COMP-1** [current] Raise the report format in both `hd-agent` and `hd-dashboard` when the layout changes in a way the dashboard must know, and upgrade the dashboard before the systems: it refuses newer formats.
-- **COMP-2** [current] Systems that still run `hd-report` (format 1) are shown, but are never sent jobs; `hd-manager` refuses them. Their waiting jobs expire on the dashboard.
+- **COMP-2** [current] Systems that still run `hd-report` (format 1) are shown, but are never sent jobs; `hd-manager` refuses them, and takes every format from 2 on as `hd-agent`. Their waiting jobs expire on the dashboard.
 - **COMP-3** [current] A second manager stays possible: one more key in `manager_keys` of the agents and the dashboard.
 - **COMP-4** [current] The counters used before are far below the time in microseconds, so the first job signed with a time is accepted by every agent and the dashboard; nothing has to be reset.

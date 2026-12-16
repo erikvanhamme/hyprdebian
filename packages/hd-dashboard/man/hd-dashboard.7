@@ -198,7 +198,8 @@ Stores signed jobs from a manager, see
 .BR JOBS .
 .TP
 .B GET /
-The overview: a card per system, the worst first.
+The overview: the card of the issuance log, then a card per system, the worst
+first.
 Refreshes every minute.
 .TP
 .B GET /host/<name>
@@ -211,6 +212,15 @@ of their last report, their jobs and issues as JSON.
 .TP
 .B GET /api/jobs
 All jobs and their states as JSON.
+.TP
+.B GET /api/log
+The state of the issuance log as JSON:
+.B number
+and
+.B hash
+of the last entry the dashboard checked, when it was first and last fetched,
+why a fetch failed or the chain broke, and its level and issues, see
+.BR "THE ESTATE" .
 .PP
 Every path is served over HTTPS alone.
 Only
@@ -271,8 +281,9 @@ The report has a
 number: 1 from
 .BR hd-report ,
 2 from
-.BR hd-agent ;
-reports with a newer format are refused.
+.BR hd-agent ,
+3 from hd-agent 0.22;
+reports with a newer format are refused, the older ones are still taken.
 A report that is not valid JSON, has NaN, Infinity or a number too large for
 a float, or is nested more than 16 levels deep is refused with 400.
 .B host
@@ -316,6 +327,65 @@ and for an ended job
 .B started
 and
 .BR ended .
+A report of format 3 also has
+.BR firmware_keys ,
+the firmware key pin hash,
+.BR lists ,
+the versions of the revocation lists of the system,
+.BR certificates ,
+its certificates of the Estate CA with their end and their last renewal, and
+.BR ssh_certificates ,
+the fingerprints of the ssh certificates in the homes of its users; see
+.BR hd-agent (8).
+.SH THE ESTATE
+.B Firmware key pin.
+The first
+.B firmware_keys
+a report of a system with Secure Boot on brings is pinned, and never changed.
+A report with another hash, or with none, is an error.
+A system with Secure Boot off pins nothing and shows that Secure Boot is off.
+After any change of PK, KEK or db, option ROM hashes of
+.B hd-secboot \-\-append-rom-hash
+included, run
+.B hd-dashboard forget
+.I host
+so the next report pins the new hash.
+The pin finds keys reset or written while the system was off, once the real
+system reports again; it cannot see a compromised running system, which can
+report the pinned hash, and it cannot warn before the rpool passphrase is
+typed into a boot chain that only looks like the real one.
+.PP
+.B Cut off.
+A system whose machine certificate, the one behind its last report, is in the
+CRL file of the dashboard is an error, and its card stays until
+.BR "hd-dashboard forget" .
+.PP
+.B Lists.
+A system whose revocation lists are older than the newest a report brought,
+or missing, an hour after that newest came, is a warning.
+.PP
+.B Certificates.
+A failed last renewal of a certificate is a warning; a certificate that ends
+within a day, or has ended, is an error.
+.PP
+.B Issuance log.
+The dashboard fetches
+.BI https://ca. <domain> /log
+at its start and every 15 minutes, with the estate root as the only anchor,
+and checks its chain with
+.B hyprdebian.issuance
+of hd-base.
+A log whose chain breaks, or that no longer holds the last entry seen with
+its hash, is not kept, and is an error until
+.BR "hd-dashboard reset-log" .
+A log that could not be fetched for an hour is a warning.
+A certificate in the log that no report names a day after it was issued,
+while it is valid, is an error; certificates issued before the first fetch,
+or, for a system that reported an older format, before its first report of
+format 3, are not judged.
+Every enrolment and cut-off of the last
+.B history_days
+is a note.
 .SH JOBS
 A job is one command,
 .B upgrade
@@ -368,7 +438,9 @@ the last completed scrub of a pool, a degraded mdadm
 array, a failed last run of the service of a timer, and Secure Boot that is
 not on or not reported, see
 .BR hd-secboot (8),
-and a failed job, until a newer job with the same command ends ok.
+a failed job, until a newer job with the same command ends ok,
+firmware keys that differ from the pin or are not reported, a system that is
+cut off, and a certificate that ends within a day.
 .PP
 Warnings: an expired job, until a newer job with the same command ends ok,
 a pool that is 80% full or more, bytes repaired by the last
@@ -379,7 +451,9 @@ that is off or changed and not in
 .BR hardening_exceptions ,
 or no hardening in the report, a pending reboot, no upgrade for 14 days or never, and a HyprDebian
 version older than the one on the system of the dashboard, from
-.IR /etc/hyprdebian/version.json .
+.IR /etc/hyprdebian/version.json ,
+revocation lists more than an hour behind, and a failed renewal of a
+certificate.
 A newer version gets no warning; without that file, versions are not judged.
 .PP
 Notes: a system that did not report for longer than

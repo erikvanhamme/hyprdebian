@@ -33,12 +33,14 @@ import contextlib
 import fcntl
 import glob
 import gzip
+import hashlib
 import http.client
 import json
 import os
 import re
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import threading
@@ -68,14 +70,27 @@ EFIVARS = "/sys/firmware/efi/efivars"
 # Shows what is hardened as JSON, see hd-harden(8) of hd-base.
 HD_HARDEN = ("/usr/sbin/hd-harden", "--json")
 GLOBAL_GUID = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
+DB_GUID = "d719b2cb-3d3a-4596-a3bc-dad00e67656f"
+# The firmware variables of the firmware key pin (BOOT-4), in the order they are hashed. dbx is left
+# out: firmware updates change it.
+FIRMWARE_KEYS = [("PK", GLOBAL_GUID), ("KEK", GLOBAL_GUID), ("db", DB_GUID)]
+# The certificates of the Estate CA this system holds, with the result of their last renewal, as
+# hd-cert-renew of hd-base keeps them.
+CERT_RENEW_STATE = "/var/lib/hd-cert-renew/state.json"
+# The ssh certificates of the users: <home>/.ssh/*-cert.pub of the homes below /home, at most
+# MAX_SSH_CERTIFICATES of them, each read up to MAX_SSH_CERTIFICATE_SIZE bytes.
+HOMES = "/home"
+MAX_SSH_CERTIFICATES = 64
+MAX_SSH_CERTIFICATE_SIZE = 16 * 1024
 # The timers in the report: those of the admin in /etc, and those of the hyprdebian packages.
 TIMER_GLOBS = ["/etc/systemd/system/*.timer", "/usr/lib/systemd/system/hd-*.timer"]
 # The timer of hd-agent itself is left out: when it fails, no report arrives anyway.
 OWN_TIMER = "hd-agent.timer"
 
 # The layout of the report, see FORMAT in hd-dashboard. The dashboard refuses reports with a newer
-# format than it knows. Format 2 adds the jobs.
-FORMAT = 2
+# format than it knows. Format 2 adds the jobs; format 3 the firmware key pin, the revocation lists,
+# the certificates of the system and the ssh certificates of its users (EST-4).
+FORMAT = 3
 
 # The most bytes of the reply of the dashboard the agent reads, the same as MAX_REPORT_SIZE of
 # hd-dashboard. A normal reply, 16 jobs of about 0.6 KiB and the list open, stays far below it.
@@ -468,10 +483,10 @@ def collect_timers(timer_globs=TIMER_GLOBS):
     return timers
 
 
-def read_var(efivars, name):
+def read_var(efivars, name, guid=GLOBAL_GUID):
     """The value of an EFI variable, without the 4 bytes of attributes in front, or None."""
     try:
-        with open(os.path.join(efivars, f"{name}-{GLOBAL_GUID}"), "rb") as f:
+        with open(os.path.join(efivars, f"{name}-{guid}"), "rb") as f:
             return f.read()[4:]
     except OSError:
         return None
@@ -491,6 +506,116 @@ def secure_boot_state(efivars=EFIVARS):
     if read_var(efivars, "SetupMode") == b"\x01":
         return "setup"
     return "off"
+
+
+def firmware_keys(efivars=EFIVARS):
+    """The firmware key pin hash (BOOT-4): the SHA-256, in lower-case hex, over the contents of the
+    firmware variables PK, KEK and db, without their attributes, in that order. None when one of
+    them is not there, as without UEFI or without a PK in setup mode, or cannot be read."""
+    digest = hashlib.sha256()
+    for name, guid in FIRMWARE_KEYS:
+        value = read_var(efivars, name, guid)
+        if not value:
+            return None
+        digest.update(value)
+    return digest.hexdigest()
+
+
+def list_versions(anchors):
+    """The versions of the revocation lists this system holds, in /etc/hyprdebian/ca: crl, the CRL
+    Number of the issuer in the CRL file, crl_root, that of the CRL of the root, and host_krl and
+    user_krl, the krl_version of the KRLs. A list that is not there or cannot be read is None;
+    without the estate root, out of the estate, the result is None."""
+    if not anchors.installed():
+        return None
+    versions = {"crl": None, "crl_root": None, "host_krl": None, "user_krl": None}
+    try:
+        with open(anchors.path(estate.CRL), "rb") as f:
+            data = f.read()
+        with open(anchors.root()) as f:
+            root = f.read()
+        versions["crl_root"], versions["crl"] = estate.crl_numbers(data, root)
+    except (OSError, estate.EstateError):
+        pass
+    for kind in ("host", "user"):
+        try:
+            with open(anchors.path(estate.KRL[kind]), "rb") as f:
+                versions[f"{kind}_krl"] = estate.krl_version(f.read())
+        except (OSError, estate.EstateError):
+            pass
+    return versions
+
+
+def certificate_entry(path, entry):
+    """One certificate of the state of hd-cert-renew, as the report has it: type, path, serial,
+    fingerprint, by which the issuance log names it (the serial of an X.509 certificate, the
+    SHA-256 of the blob of an ssh certificate), not_after and renewal, the result of its last
+    renewal or None. The certificate is read from its file, so it is the one the system holds now;
+    one that cannot be read has error instead."""
+    kind = entry.get("type") if isinstance(entry.get("type"), str) else ""
+    last = entry.get("last_renewal")
+    renewal = None
+    if isinstance(last, dict):
+        renewal = {key: last.get(key) for key in ("time", "result", "error") if last.get(key) is not None}
+    certificate = {"type": kind, "path": path, "renewal": renewal}
+    try:
+        with open(path) as f:
+            text = f.read()
+        if kind in ("machine", "server"):
+            info = estate.x509_info(text)
+            info["fingerprint"] = info["serial"]
+        else:
+            info = estate.ssh_certificate_info(text.strip())
+    except (OSError, ValueError, estate.EstateError) as error:
+        certificate["error"] = str(error)
+        return certificate
+    certificate.update(serial=info["serial"], fingerprint=info["fingerprint"], not_after=info["not_after"])
+    return certificate
+
+
+def collect_certificates(state_file=CERT_RENEW_STATE):
+    """The certificates of the Estate CA this system holds, those in the state of hd-cert-renew,
+    which every run of it writes, see certificate_entry. None when there is no state."""
+    state = read_json(state_file)
+    certificates = state.get("certificates") if isinstance(state, dict) else None
+    if not isinstance(certificates, dict):
+        return None
+    return [certificate_entry(path, entry) for path, entry in sorted(certificates.items())
+            if isinstance(entry, dict)]
+
+
+def ssh_certificate_fingerprint(path):
+    """The SHA-256 of the blob of the ssh certificate in a -cert.pub file, in lower-case hex, as the
+    issuance log names it, or None. A link is not followed: the files belong to the users."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return None
+            line = f.read(MAX_SSH_CERTIFICATE_SIZE).decode("ascii", errors="replace").strip().splitlines()
+    except OSError:
+        return None
+    try:
+        kind, blob = estate.ssh_public_blob(line[0] if line else "")
+    except estate.EstateError:
+        return None
+    if not kind.endswith("-cert-v01@openssh.com"):
+        return None
+    return hashlib.sha256(blob).hexdigest()
+
+
+def collect_ssh_certificates(homes=HOMES):
+    """The ssh certificates in ~/.ssh of the homes below /home, such as the login and upload
+    certificates of hd-ssh-cert, each with its path and fingerprint, at most MAX_SSH_CERTIFICATES.
+    A home that cannot be read is left out."""
+    found = []
+    for path in sorted(glob.glob(os.path.join(homes, "*", ".ssh", "*-cert.pub"))):
+        fingerprint = ssh_certificate_fingerprint(path)
+        if fingerprint is not None:
+            found.append({"path": path, "fingerprint": fingerprint})
+        if len(found) == MAX_SSH_CERTIFICATES:
+            break
+    return found
 
 
 def parse_hardening(output):
@@ -515,8 +640,8 @@ def fqdn():
     return name
 
 
-def collect(jobs=()):
-    """Collects the report, with the jobs of reported_jobs."""
+def collect(jobs=(), anchors=None):
+    """Collects the report, with the jobs of reported_jobs, and the lists of anchors."""
     memory = parse_meminfo(read_file("/proc/meminfo"))
     uptime = float((read_file("/proc/uptime") or "0").split()[0])
     history = read_history(APT_HISTORY)
@@ -561,6 +686,10 @@ def collect(jobs=()):
         "timers": collect_timers(),
         "hardening": parse_hardening(run(*HD_HARDEN)),
         "jobs": list(jobs),
+        "firmware_keys": firmware_keys(),
+        "lists": list_versions(anchors or estate.Anchors()),
+        "certificates": collect_certificates(),
+        "ssh_certificates": collect_ssh_certificates(),
     }
 
 
@@ -1252,7 +1381,7 @@ def report_and_take_jobs(store, units, settings, anchors=None, config_file=CONFI
             return 1
 
         dashboard = Dashboard(domain, context, address, port)
-        report = collect(reported_jobs(store.jobs()))
+        report = collect(reported_jobs(store.jobs()), anchors)
 
         try:
             body = send(report, dashboard, read_seconds, connection_seconds)

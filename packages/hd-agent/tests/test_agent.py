@@ -10,8 +10,10 @@
 # a temporary directory; the store of the jobs is a temporary directory too; the transient units
 # are faked, and so is the reboot.
 
+import base64
 import contextlib
 import gzip
+import hashlib
 import http.server
 import importlib.machinery
 import importlib.util
@@ -305,6 +307,120 @@ class TestParsing(unittest.TestCase):
             self.assertEqual(agent.secure_boot_state(os.path.join(tmp, "missing")), "legacy")
 
 
+class TestEstateParts(unittest.TestCase):
+    """The parts of format 3 (EST-4): the firmware key pin, the lists, the certificates of the
+    system and the ssh certificates of its users."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+
+    def write_var(self, name, guid, value, attributes=b"\x27\x00\x00\x00"):
+        with open(os.path.join(self.dir, f"{name}-{guid}"), "wb") as f:
+            f.write(attributes + value)
+
+    def test_the_firmware_key_pin_hashes_pk_kek_and_db_in_that_order(self):
+        self.write_var("PK", agent.GLOBAL_GUID, b"pk")
+        self.write_var("KEK", agent.GLOBAL_GUID, b"kek")
+        self.write_var("db", agent.DB_GUID, b"db")
+        # dbx, which firmware updates change, is left out.
+        self.write_var("dbx", agent.DB_GUID, b"dbx")
+        expected = hashlib.sha256(b"pkkekdb").hexdigest()
+        self.assertEqual(agent.firmware_keys(self.dir), expected)
+
+        # The attributes are not part of it; the contents are.
+        self.write_var("PK", agent.GLOBAL_GUID, b"pk", attributes=b"\x07\x00\x00\x00")
+        self.assertEqual(agent.firmware_keys(self.dir), expected)
+        self.write_var("db", agent.DB_GUID, b"db2")
+        self.assertNotEqual(agent.firmware_keys(self.dir), expected)
+
+    def test_no_firmware_key_pin_without_one_of_the_variables(self):
+        self.write_var("KEK", agent.GLOBAL_GUID, b"kek")
+        self.write_var("db", agent.DB_GUID, b"db")
+        # No PK: the firmware is in setup mode.
+        self.assertIsNone(agent.firmware_keys(self.dir))
+        self.assertIsNone(agent.firmware_keys(os.path.join(self.dir, "missing")))
+
+    def test_the_versions_of_the_lists(self):
+        anchors = estate.Anchors(PKI.anchors(os.path.join(self.dir, "anchors")))
+        self.assertEqual(agent.list_versions(anchors), {"crl": PKI.crl_number, "crl_root": PKI.crl_number,
+                                                        "host_krl": None, "user_krl": None})
+
+        for kind, version in (("host", 3), ("user", 5)):
+            krl = os.path.join(self.dir, f"{kind}.krl")
+            subprocess.run([estate.SSH_KEYGEN, "-q", "-k", "-z", str(version), "-f", krl, "/dev/null"], check=True)
+            os.replace(krl, anchors.path(estate.KRL[kind]))
+        with open(anchors.path(estate.CRL), "w") as f:
+            f.write("not a CRL")
+        self.assertEqual(agent.list_versions(anchors), {"crl": None, "crl_root": None, "host_krl": 3, "user_krl": 5})
+
+        # Out of the estate there are no lists.
+        self.assertIsNone(agent.list_versions(estate.Anchors(os.path.join(self.dir, "none"))))
+
+    def ssh_certificate(self, name, kind="user"):
+        """An ssh certificate of a new key, signed by a CA key made here. Returns the path of the
+        -cert.pub file and the SHA-256 of its blob."""
+        ca = os.path.join(self.dir, "ssh-ca")
+        if not os.path.exists(ca):
+            subprocess.run([job.SSH_KEYGEN, "-q", "-t", "ed25519", "-N", "", "-f", ca], check=True)
+        key = os.path.join(self.dir, name)
+        subprocess.run([job.SSH_KEYGEN, "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+        subprocess.run([job.SSH_KEYGEN, "-q", "-s", ca, "-I", name, "-n", "erik", "-V", "-5m:+1h"]
+                       + (["-h"] if kind == "host" else []) + [key + ".pub"], check=True)
+        with open(key + "-cert.pub") as f:
+            blob = base64.b64decode(f.read().split()[1])
+        return key + "-cert.pub", hashlib.sha256(blob).hexdigest()
+
+    def test_the_certificates_of_the_state_of_hd_cert_renew(self):
+        machine = PKI.issue(f"box.{DOMAIN}")
+        machine_path = machine.write(os.path.join(self.dir, "machine"))[1]
+        host_path, host_fingerprint = self.ssh_certificate("ssh_host_ed25519_key", "host")
+        state = os.path.join(self.dir, "state.json")
+        failed = {"time": 1800000000, "result": "failed", "error": "the issuer refused"}
+        with open(state, "w") as f:
+            json.dump({"certificates": {
+                machine_path: {"type": "machine", "serial": "old", "last_renewal": {"time": 1800000000,
+                                                                                    "result": "renewed"}},
+                host_path: {"type": "host", "last_renewal": failed},
+                os.path.join(self.dir, "gone.pem"): {"type": "server"}}}, f)
+
+        certificates = {entry["path"]: entry for entry in agent.collect_certificates(state)}
+        info = estate.x509_info(machine.chain)
+        # The serial is read from the file, not from the state: the certificate the system holds now.
+        self.assertEqual(certificates[machine_path], {
+            "type": "machine", "path": machine_path, "serial": machine.serial, "fingerprint": machine.serial,
+            "not_after": info["not_after"], "renewal": {"time": 1800000000, "result": "renewed"}})
+        self.assertEqual(certificates[host_path]["fingerprint"], host_fingerprint)
+        self.assertEqual(certificates[host_path]["renewal"], failed)
+        self.assertIn("error", certificates[os.path.join(self.dir, "gone.pem")])
+
+        self.assertIsNone(agent.collect_certificates(os.path.join(self.dir, "missing.json")))
+
+    def test_the_ssh_certificates_of_the_homes(self):
+        path, fingerprint = self.ssh_certificate("id_ed25519_sk")
+        homes = os.path.join(self.dir, "home")
+        ssh = os.path.join(homes, "erik", ".ssh")
+        os.makedirs(ssh)
+        os.replace(path, os.path.join(ssh, "id_ed25519_sk-cert.pub"))
+        # A public key, a link and a file that is no certificate are left out.
+        with open(os.path.join(ssh, "broken-cert.pub"), "w") as f:
+            f.write("no certificate\n")
+        os.symlink(os.path.join(ssh, "id_ed25519_sk-cert.pub"), os.path.join(ssh, "link-cert.pub"))
+        with open(os.path.join(self.dir, "id_ed25519_sk.pub")) as f, \
+                open(os.path.join(ssh, "plain-cert.pub"), "w") as out:
+            out.write(f.read())
+
+        self.assertEqual(agent.collect_ssh_certificates(homes),
+                         [{"path": os.path.join(ssh, "id_ed25519_sk-cert.pub"), "fingerprint": fingerprint}])
+
+        with unittest.mock.patch.object(agent, "MAX_SSH_CERTIFICATES", 1):
+            for name in ("a", "b"):
+                other, _ = self.ssh_certificate(name)
+                os.replace(other, os.path.join(ssh, f"{name}-cert.pub"))
+            self.assertEqual(len(agent.collect_ssh_certificates(homes)), 1)
+
+
 class TestSettings(unittest.TestCase):
     def test_the_settings_override_the_defaults(self):
         with open(os.path.join(PACKAGES_DIR, 'hd-agent', 'defaults.json')) as f:
@@ -344,17 +460,20 @@ class TestSettings(unittest.TestCase):
 
 class TestCollect(unittest.TestCase):
     def test_the_report_of_this_system_is_json(self):
-        collected = agent.collect()
+        collected = agent.collect(anchors=ANCHORS)
 
         self.assertEqual(collected["format"], agent.FORMAT)
         self.assertTrue(collected["host"])
         self.assertEqual(collected["jobs"], [])
+        self.assertIsInstance(collected["lists"]["crl"], int)
+        for key in ("firmware_keys", "certificates", "ssh_certificates"):
+            self.assertIn(key, collected)
         json.dumps(collected)
 
     def test_hd_dashboard_accepts_the_report(self):
         dashboard = load_hd_dashboard()
 
-        collected = agent.collect()
+        collected = agent.collect(anchors=ANCHORS)
         db = dashboard.connect(":memory:")
         reply = dashboard.accept_report(db, json.dumps(collected).encode(), peer(collected["host"]), DOMAIN,
                                         "127.0.0.1", int(time.time()), 30)
@@ -1572,7 +1691,7 @@ class TestReportAndTakeJobs(Jobs):
 
     def setUp(self):
         super().setUp()
-        self.enterContext(unittest.mock.patch.object(agent, "collect", side_effect=lambda jobs: {"host": HOST, "jobs": jobs}))
+        self.enterContext(unittest.mock.patch.object(agent, "collect", side_effect=lambda jobs, anchors=None: {"host": HOST, "jobs": jobs}))
         self.enterContext(unittest.mock.patch.object(agent, "MAX_REPLY_SIZE", 2000))
         self.received = []
         tmp = tempfile.TemporaryDirectory()
@@ -1717,7 +1836,7 @@ class TestAgainstTheDashboard(Jobs):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
-        self.enterContext(unittest.mock.patch.object(agent, "collect", side_effect=lambda jobs: {
+        self.enterContext(unittest.mock.patch.object(agent, "collect", side_effect=lambda jobs, anchors=None: {
             "format": agent.FORMAT, "host": HOST, "jobs": jobs}))
 
     def run_agent(self, anchors):

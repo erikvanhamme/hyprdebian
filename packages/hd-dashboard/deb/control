@@ -13,7 +13,10 @@ Description: HyprDebian dashboard
  report of every system and a history of the load, the memory and the fullest
  pool, and judges each system on its last report: failed units, full or
  unhealthy pools, degraded arrays, failed timers, pending reboots and missing
- upgrades.
+ upgrades. For the estate, it pins the firmware keys of each system, shows the
+ systems that are cut off, whose revocation lists lag or whose certificates
+ fail to renew, and checks the issuance log of the Estate CA every 15 minutes
+ for a broken chain and for certificates that no system uses.
  .
  It also relays the jobs of the estate: it stores the jobs that a manager
  signed with hd-manager and hands them out to the agents in the replies to

@@ -3,6 +3,8 @@ The package `hd-dashboard` turns a hyprdebian system into the hyprdebian dashboa
 
 The dashboard keeps the latest report of every system, and a history of the load, the memory and the fullest pool, 30 days by default. It judges each system on its last report and colors its card by its worst issue.
 
+It also watches the estate, see [The estate](#the-estate): it pins the firmware keys of each system, shows a system that is cut off, whose revocation lists lag or whose certificates fail to renew, and fetches the issuance log of the Estate CA every 15 minutes to check its chain and find certificates that no system uses.
+
 It also relays the jobs of the estate, see [Jobs](#jobs): a manager sends the jobs it signed with [hd-manager](hd-manager.md), and the dashboard hands them out to the agents in the replies to their reports. It cannot make or change a job, and refuses every job whose signature does not verify against its `manager_keys`, see [ADR 0001](../adr/0001-jobs-signed-by-manager.md). Its pages show the jobs read-only; nothing is scheduled from them.
 
 Installing the package sets everything up:
@@ -90,10 +92,11 @@ Its state of `ufw` is `off`, a warning on the dashboard, as long as a rule such 
 | --- | --- |
 | `POST /report` | Stores a report, sent with a machine certificate, see [TLS](#tls). The reply has the jobs of the system, see [Jobs](#jobs). |
 | `POST /jobs` | Stores signed jobs from a manager, see [Jobs](#jobs). |
-| `GET /` | The overview: a card per system, the worst first. Refreshes every minute. |
+| `GET /` | The overview: the card of the issuance log, then a card per system, the worst first. Refreshes every minute. |
 | `GET /host/<name>` | One system, with the charts of its history, its jobs and its last report. |
 | `GET /api/hosts` | The systems, their reports, the `format` of their last report, their jobs and issues as JSON. |
 | `GET /api/jobs` | All jobs and their states as JSON, for `hd-manager jobs`. |
+| `GET /api/log` | The state of the issuance log as JSON: `number` and `hash`, of the last entry the dashboard checked, `since`, `checked`, `failure` and `failed`, `broken` and `broke`, and `level` and `issues`, see [Issuance log](#issuance-log). |
 
 Every path is served over HTTPS alone. Only `POST /report` needs a client certificate; the jobs prove themselves by their signatures, and the pages and `/api` are open to the local network, as `hd-manager` reads them.
 
@@ -115,7 +118,7 @@ A report is accepted only with a certificate. The host of the report is the full
 
 | Part | Content |
 | --- | --- |
-| `format` | The layout of the report: 1 from `hd-report`, 2 from `hd-agent`, which adds `jobs`. Reports with a newer format than the dashboard knows, now 2, are refused with 400. |
+| `format` | The layout of the report: 1 from `hd-report`, 2 from `hd-agent`, which adds `jobs`, 3 from `hd-agent` 0.22, which adds the parts of the estate below. Reports with a newer format than the dashboard knows, now 3, are refused with 400. The older formats are still taken, until the agents are upgraded; the parts of format 3 are only judged in a report of format 3. |
 | `host`, `fqdn` | The host name, by which the dashboard knows the system, and its FQDN. |
 | `hyprdebian` | `version` and `suite` of the HyprDebian installation. |
 | `os` | `debian`, the Debian version, `kernel`, the running kernel, `kernel_newest`, the newest installed kernel, `boot_time`, and `secure_boot`, the state of Secure Boot as `hd-secboot --status` finds it: `on`, `off`, `setup`, `unsupported` or `legacy`, see [hd-secboot](hd-secboot.md#--status). |
@@ -129,11 +132,15 @@ A report is accepted only with a certificate. The host of the report is the full
 | `timers` | Per timer: `unit`, `service`, `last`, `next` and `result`. |
 | `hardening` | The state of each part that `hd-harden` of hd-base hardens, as `hd-harden --json` prints it: `ssh`, `sysctl`, `modules`, `zfs`, `ufw` and `recpwd`, each `on`, `off`, `changed` or, for `ufw` without root, `unknown`, see [hd-harden](hd-base.md#hd-harden); `null` when it cannot be read. The card shows each part: a part that is on by its name in green, one that is off or changed with its state in orange, one that is unknown with its state in grey. A part in `hardening_exceptions` is grey, with `exception`. |
 | `jobs` | Format 2 only, and there always a list: the state of every job the agent has scheduled, and the end of every job in `open` of the last reply that has ended, each with `sequence` and `state`, `scheduled`, `ok`, `failed`, `expired` or `cancelled`, and for an ended job `started` and `ended`, see [Jobs](#jobs). A report whose `jobs` is malformed is refused with 400. |
+| `firmware_keys` | Format 3: the firmware key pin hash, one SHA-256 in hex over `PK`, `KEK` and `db`, or `null`, see [Firmware key pin](#firmware-key-pin). |
+| `lists` | Format 3: the versions of the revocation lists the system holds, `crl`, the CRL Number of the issuer, `crl_root`, that of the root, `host_krl` and `user_krl`, the `krl_version` of the KRLs; `null` for a list it does not have. |
+| `certificates` | Format 3: per certificate of the Estate CA the system holds: `type` (`machine`, `server`, `host` or `upload`), `path`, `serial`, `fingerprint`, by which the issuance log names it, `not_after`, and `renewal`, the last renewal with `time`, `result` (`renewed` or `failed`) and `error`, or `null`; or `error` for one that cannot be read. |
+| `ssh_certificates` | Format 3: per ssh certificate in `~/.ssh` of the homes of the system: `path` and `fingerprint`, the SHA-256 of its blob. |
 
 Times are Unix timestamps. Parts that are missing are left out of the pages. A report that is not valid JSON, has `NaN`, `Infinity` or a number too large for a float, or is nested more than 16 levels deep, is refused with 400. A part of another type than in this table, such as a pool that is not an object or a number above 2^63 − 1, is stored, but the pages and the issues treat it as not reported, so one malformed report never breaks the pages or `GET /api/hosts` of the other systems; the page of the system shows the report as it came in. A time out of the range of a date shows as `?`. Raise `FORMAT` in both `hd-dashboard` and `hd-agent` when the layout changes in a way the dashboard must know about, and update the dashboard before the systems.
 
 ### Hosts
-`sudo hd-dashboard hosts` lists the systems and when they last reported. A system that is gone for good is removed with `sudo hd-dashboard forget <host>`; when it reports again, its next report registers it again.
+`sudo hd-dashboard hosts` lists the systems and when they last reported. A system that is gone for good is removed with `sudo hd-dashboard forget <host>`; when it reports again, its next report registers it again. `forget` is also how the firmware key pin of a system is cleared after its keys were changed, see [Firmware key pin](#firmware-key-pin).
 
 ### Issues
 Each system is judged on its last report. The card gets the color of its worst issue.
@@ -148,6 +155,9 @@ Each system is judged on its last report. The card gets the color of its worst i
 | Error | The last run of the service of a timer failed. |
 | Error | Secure Boot is not on, or the report does not say, as from an `hd-report` before 0.5. |
 | Error | A failed job, until a newer job with the same command for that system ends ok. |
+| Error | Firmware keys that differ from the pin, or none reported once a pin is there, see [Firmware key pin](#firmware-key-pin). |
+| Error | Cut off: the serial of the machine certificate behind the last report is in the CRL file of the dashboard. |
+| Error | A certificate of the system that ends within a day, or has ended. |
 | Warning | A pool that is 80% full or more. |
 | Warning | The last completed scrub of a pool repaired bytes: the pool healed itself, but a drive may be failing. The warning stays until a scrub repairs nothing. |
 | Warning | The system is starting or stopping. |
@@ -155,10 +165,49 @@ Each system is judged on its last report. The card gets the color of its worst i
 | Warning | A reboot is pending: `reboot_required`, or a newer kernel than the running one. |
 | Warning | No upgrade for 14 days, or never. |
 | Warning | An expired job, until a newer job with the same command for that system ends ok. |
+| Warning | Revocation lists more than an hour behind: a list older than the newest the dashboard has seen in a report, or missing, an hour after that newest came. |
+| Warning | The last renewal of a certificate of the system failed, or a certificate cannot be read. |
 | Warning | A HyprDebian version older than the version on the system of the dashboard, from `/etc/hyprdebian/version.json`. A system with a newer version, like a test machine, gets no warning; without that file no versions are judged. |
 | Note | No report for longer than `stale_minutes`: the system is offline. |
 | Note | A part of `hd-harden` whose state is unknown. |
 | Note | Upgradable packages. Notes do not change the color of the card: on unstable there almost always are some. |
+
+## The estate
+The reports of format 3 carry what the dashboard watches the estate with (EST-4). The requirement IDs below are those of the spec of 2.0 in `.scratch/hd-2.0-security/spec.md`.
+
+### Firmware key pin
+The first `firmware_keys` that a report of a system with Secure Boot `on` brings is pinned: the dashboard keeps it with the system, with the time, and never changes it (BOOT-5). From then on, a report with another hash, or with none, as from an agent that is older again, makes the system red: "Firmware keys changed" or "Firmware keys not reported". A system with Secure Boot off, in setup mode or without UEFI pins nothing and shows "Secure Boot is off" as before; the first report with Secure Boot on pins. VMs are pinned the same way. The card shows when the keys were pinned.
+
+Any change of `PK`, `KEK` or `db` changes the hash, the hashes of option ROMs that `hd-secboot --append-rom-hash` adds included. After such a change, by the owner, run
+```
+sudo hd-dashboard forget <host>
+```
+so its next report pins the new hash (BOOT-6). There are no exceptions; a cut-off does not touch the pin.
+
+**Limits (BOOT-7).** The pin finds keys that changed behind the owner's back, as after a reset of the CMOS, factory keys, or keys written while the system was off, but only once the real system reports again. It cannot see a compromised running system: root can report the pinned hash whatever the firmware holds. And it cannot warn before the passphrase of the rpool is typed into a boot chain that only looks like the real one: the dashboard learns of the keys after the system booted. A change of the keys shows within 15 minutes, with the next run of `hd-agent`; `hd-secboot` sends no report of its own, and `sudo hd-agent` sends one at once.
+
+### Cut off and lists
+A system whose machine certificate is cut off with `hd-manager cut-off` sends no report from the next fetch of the CRL on, see [TLS](#tls). As soon as the CRL file of the dashboard lists the serial of the machine certificate behind the last report of a system, its card is red, "Cut off", and `GET /api/hosts` has `cut_off` true (REV-12). The card stays until `hd-dashboard forget <host>`; the pin stays too. The dashboard reads the serials of the CRL file at its start and with every reload.
+
+The dashboard keeps the newest version of each list that a report brought, and when it came. A system whose list is older, or that has none, an hour after the newest came, is yellow: "Lists behind", with the versions. `hd-revocation-fetch` fetches every 15 minutes, so an hour is four fetches.
+
+### Certificates
+Per certificate of the Estate CA in the report: a system whose last renewal of a certificate failed is yellow, with the error, until a renewal succeeds; one with a certificate that ends within a day, or has ended, is red (CRT-7). `hd-cert-renew` renews at two thirds of the lifetime, so a certificate is only that close to its end after weeks of failed renewals.
+
+### Issuance log
+The dashboard fetches the issuance log, `https://ca.<domain>/log`, at its start and every 15 minutes after, over TLS 1.3 with the server of `ca` checked against the estate root alone, and checks its chain with the module `hyprdebian.issuance` of [hd-base](hd-base.md#issuance-log) (AUD-2). hd-dashboard depends on hd-base, which every system has, and carries no copy: the issuer writes the log with that module, and the dashboard and `hd-manager` check it with the same code, so a fix of the format reaches all three at once, and `dash` needs no `hd-ca`.
+
+It keeps the last log that checked, with the number and hash of its last entry. The next log must hold that entry with that hash. A log that does not check is not kept, and the card of the issuance log is red until `sudo hd-dashboard reset-log`:
+- the chain breaks: an entry is edited, removed or not canonical JSON;
+- the log goes back: it is shorter than the entry seen, or has another hash there, so history was rewritten.
+
+After `ca` was installed anew from the vault, with a new log, `reset-log` makes the next fetch take the new log as it is; it also forgets the newest versions of the lists, which the next reports bring again. A log that cannot be fetched, as with `ca` down, is a warning once the last good fetch is more than an hour old.
+
+A certificate in the log that no report names a day after it was issued, while it is valid, not expired and not revoked, is red: "used by no system". The log names an X.509 certificate by its serial and an ssh certificate by the SHA-256 of its blob (§18.6); the dashboard records every fingerprint a report names, in `certificates` and `ssh_certificates`, and the serial of the machine certificate behind it, so a certificate that was used once counts as used. Not judged are:
+- certificates issued before the dashboard first fetched the log, as after an upgrade or `reset-log`;
+- certificates of a system that reported an older format, issued before its first report of format 3, as its agent was upgraded after the dashboard; those of a system that still reports an older format are named in one note until it reports them. A system whose first report has format 3, as after its enrolment, has all its certificates judged. A certificate belongs to the system of its `system`, or of its name for a machine, server or host certificate, or to the system whose machine certificate asked for it, such as a login certificate that `hd-ssh-renew` renewed. A certificate of a system the dashboard has never seen is judged.
+
+Every enrolment and cut-off of the last `history_days` is a note on the card, the newest first, with the manager key that asked for it. The owner reads the log on the dashboard; nothing else alerts. `hd-manager` checks the log against the dashboard on its own, see [hd-manager](hd-manager.md).
 
 ## Jobs
 A job is one command, `upgrade` or `reboot`, for one system, to run once, not before `not_before` and not after `expires`, signed by a manager; its format is in [hd-base](hd-base.md#jobs). The dashboard stores the job as it was sent, signature included, with its state, its start and end time and when it was stored.
@@ -197,9 +246,10 @@ A report only changes the jobs of its own system, and not a job that has ended `
 hd-dashboard [--config <file>] [--database <file>] serve
 hd-dashboard [--config <file>] [--database <file>] hosts
 hd-dashboard [--config <file>] [--database <file>] forget <host>
+hd-dashboard [--config <file>] [--database <file>] reset-log
 ```
 
-`serve` runs the dashboard, as the service does. `hosts` lists the systems with their level, version and address, and when they last reported. `forget` removes a system, its history and its jobs; the highest sequence number seen stays. Run `hosts` and `forget` as root: the database is in `/var/lib/private`. They do not make the database; the service makes it on its first start.
+`serve` runs the dashboard, as the service does, and fetches the issuance log in a thread of its own. `hosts` lists the systems with their level, version and address, and when they last reported. `forget` removes a system, its history, its jobs and its firmware key pin; the highest sequence number seen stays, and so do the certificates it reported and when it first reported them. `reset-log` forgets the issuance log the dashboard checked, see [Issuance log](#issuance-log). Run `hosts`, `forget` and `reset-log` as root: the database is in `/var/lib/private`. They do not make the database; the service makes it on its first start.
 
 `--config` reads the settings from another file than `/etc/hyprdebian/config.json`, and `--database` uses another database than `/var/lib/hd-dashboard/dashboard.db`. With both, the dashboard can be tried from this repository, without installing it:
 ```
@@ -215,7 +265,7 @@ It exits with 0 on success, 1 on an error and 2 on wrong arguments.
 Removing the package stops the service and keeps the settings and the database, so a new installation takes them over. Purging it also removes the key `hd-dashboard` of `/etc/hyprdebian/config.json` and the database. Firewall rules for the dashboard stay; remove them by hand.
 
 ## Tests
-The tests are in `packages/hd-dashboard/tests`: accepting and refusing reports by the name of the client certificate, registration by the first report, the serial behind each report, a report for another host, a name outside the estate domain, the migration of a database with tokens, the pages and `GET /api/hosts` with every part of a report of a wrong type, with times out of range and with a stored report with `NaN`, the history, judging the systems, accepting and refusing jobs, also those more than 5 minutes ahead of the clock, a highest sequence number that no report raises, handing them out until they are scheduled, their expiry, judging and removal, escaping report values in the pages, the settings, the server over TLS on a free local port with a test estate: a report without a certificate, with one of another root, outside the domain, for servers alone, expired, or revoked after a reload, a reload that fails and keeps the context, the jobs from a manager to an agent, plain HTTP, and the handshake and the reads within the read timeout and the deadline, also a handshake that never comes or comes one byte at a time; and `hd-dashboard forget`. They make the test estate with `openssl`, as `pki_fixture.py` of hd-base does, sign the jobs with test keys that they make in a temporary directory, and need nothing beyond Python, `openssl` and `ssh-keygen`:
+The tests are in `packages/hd-dashboard/tests`: accepting and refusing reports by the name of the client certificate, registration by the first report, the serial behind each report, a report for another host, a name outside the estate domain, the migration of a database with tokens, the pages and `GET /api/hosts` with every part of a report of a wrong type, with times out of range and with a stored report with `NaN`, the history, judging the systems, accepting and refusing jobs, also those more than 5 minutes ahead of the clock, a highest sequence number that no report raises, handing them out until they are scheduled, their expiry, judging and removal, escaping report values in the pages, the settings, the firmware key pin, pinned once, another hash, none, Secure Boot off, a malformed hash, a cut-off that leaves it and `forget` that clears it; the lists behind for more than an hour, also a list missing; a failed renewal and a certificate due within a day or ended; a report of format 1 and 2 still accepted and not judged for the estate; the fingerprints recorded as used; the issuance log: a good log with its last hash, a broken chain until `reset-log`, a log that goes back, shorter or rewritten, a certificate nobody reports after a day, revoked, expired and earlier certificates, the certificates of a system from its first report of format 3, one for a system never seen, the notes, a log that cannot be fetched, and one fetched from a local `ca` over TLS into `GET /api/log`; the server over TLS on a free local port with a test estate: a system cut off once the CRL lists it, a report without a certificate, with one of another root, outside the domain, for servers alone, expired, or revoked after a reload, a reload that fails and keeps the context, the jobs from a manager to an agent, plain HTTP, and the handshake and the reads within the read timeout and the deadline, also a handshake that never comes or comes one byte at a time; and `hd-dashboard forget`. They make the test estate with `openssl`, as `pki_fixture.py` of hd-base does, sign the jobs with test keys that they make in a temporary directory, and need nothing beyond Python, `openssl` and `ssh-keygen`:
 ```
 cd packages/hd-dashboard
 make test
@@ -232,4 +282,4 @@ make test
 | `/etc/hyprdebian/config.json` | The settings, in the key `hd-dashboard`. |
 | `/var/lib/hd-dashboard/dashboard.db` | The SQLite database, in `/var/lib/private/hd-dashboard`. |
 | `/etc/hyprdebian/ca/server/` | The server key and certificate, root only; the service gets them as credentials. |
-| `/etc/hyprdebian/ca/estate-root.pem`, `/etc/hyprdebian/ca/crl.pem` | The estate root and the CRL that the client certificates are checked against. |
+| `/etc/hyprdebian/ca/estate-root.pem`, `/etc/hyprdebian/ca/crl.pem` | The estate root and the CRL that the client certificates are checked against; the estate root is also the anchor for `ca`, and the serials of the CRL show the systems that are cut off. |

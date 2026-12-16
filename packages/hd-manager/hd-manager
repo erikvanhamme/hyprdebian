@@ -92,8 +92,8 @@ DASHBOARD_HOST = "dash"
 DASHBOARD_PORT = 443
 # The highest sequence number the dashboard has seen, in its reply 409.
 HIGHEST_SEEN = re.compile(r"the highest seen is (\d+)")
-# The format of the reports of hd-agent, which runs jobs. Systems that still run hd-report send
-# format 1 and are left out.
+# The first format of the reports of hd-agent, which runs jobs; hd-agent 0.22 sends format 3.
+# Systems that still run hd-report send format 1 and are left out.
 AGENT_FORMAT = 2
 TIME_OF_DAY = re.compile(r"^(\d{1,2}):(\d{2})$")
 # A private key in the format of OpenSSH: a header with the cipher that encrypts it, none without a
@@ -296,10 +296,13 @@ def pick_hosts(hosts, targets):
     the dashboard does not know or that still runs hd-report."""
     formats = {host.get("name"): host.get("format") for host in hosts if isinstance(host, dict)}
 
+    def runs_jobs(value):
+        return isinstance(value, int) and not isinstance(value, bool) and value >= AGENT_FORMAT
+
     if "all" in targets:
         if targets != ["all"]:
             raise Failure("all cannot be given together with host names.")
-        picked = sorted(name for name, value in formats.items() if value == AGENT_FORMAT)
+        picked = sorted(name for name, value in formats.items() if runs_jobs(value))
         if not picked:
             raise Failure("The dashboard knows no system that runs hd-agent.")
         return picked
@@ -308,7 +311,7 @@ def pick_hosts(hosts, targets):
     for name in targets:
         if name not in formats:
             raise Failure(f"The dashboard does not know {name}.")
-        if formats[name] != AGENT_FORMAT:
+        if not runs_jobs(formats[name]):
             raise Failure(f"{name} still runs hd-report, which runs no jobs.")
         if name not in picked:
             picked.append(name)

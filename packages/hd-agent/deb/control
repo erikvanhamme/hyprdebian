@@ -15,7 +15,10 @@ Description: HyprDebian agent for the dashboard
  every 15 minutes: the HyprDebian and Debian versions, the kernel, the state
  of Secure Boot, the load, the memory, the ZFS pools, the mdadm arrays, the
  failed units, the pending upgrades and reboots, the last snapshot of hd-up,
- the timers and what hd-harden of hd-base hardened. The system only makes
+ the timers and what hd-harden of hd-base hardened, and for the estate a hash
+ of the firmware keys PK, KEK and db, the versions of its revocation lists,
+ its certificates of the Estate CA with their last renewal and the ssh
+ certificates of its users. The system only makes
  outgoing connections: HTTPS to dash of the estate domain, with the machine
  certificate of the system, trusting only the estate root for the dashboard.
  Before enrolment, or with a machine certificate that expired, it sends

@@ -208,7 +208,50 @@ And the stored jobs: those that have not ended as
 .BR scheduled ,
 also a running one, and the ended ones with their result, start and end
 time.
-This is report format 2.
+.PP
+For the estate it also has:
+.IP \(bu 2
+the firmware key pin hash: one SHA-256 over the contents of the firmware
+variables
+.BR PK ,
+.B KEK
+and
+.BR db ,
+in that order, without their attributes;
+.B dbx
+is left out, as firmware updates change it.
+It is null without one of them, as without UEFI or in setup mode.
+.BR hd-secboot (8)
+sends no report: a change of the keys shows with the next run, or at once with
+.BR "sudo hd-agent" ;
+.IP \(bu 2
+the versions of the revocation lists in
+.IR /etc/hyprdebian/ca :
+the CRL Number of the issuer and of the root in
+.IR crl.pem ,
+and the
+.B krl_version
+of
+.I host.krl
+and
+.IR user.krl ;
+.IP \(bu 2
+the certificates of the Estate CA the system holds, as listed in
+.I /var/lib/hd-cert-renew/state.json
+of
+.BR hd-cert-renew (8),
+each read from its file: its type, serial, fingerprint, end, and the result
+of its last renewal;
+.IP \(bu 2
+the ssh certificates in
+.I ~/.ssh/*\-cert.pub
+of the homes below
+.IR /home ,
+at most 64, each with the SHA-256 of its blob, as the issuance log of the
+Estate CA names it.
+.PP
+This is report format 3, which hd-dashboard 0.20 and later know; upgrade the
+dashboard before the systems.
 .SH JOBS
 A job is one command for one system, to run once, not before
 .B not_before
@@ -383,6 +426,10 @@ The estate root, the only anchor for the dashboard.
 .I /etc/hyprdebian/ca/machine/key.pem
 The machine certificate and its key, the client certificate of the reports.
 .TP
+.I /var/lib/hd-cert-renew/state.json
+The certificates of the system and the result of their last renewal, of
+.BR hd-cert-renew (8).
+.TP
 .I /var/lib/hd-agent/jobs/<sequence>.json
 A stored job, with its state; for a reboot that was started, also the ID of the
 boot.
@@ -402,6 +449,7 @@ Run hd-agent every 15 minutes.
 .BR hd-dashboard (7),
 .BR hd-manager (1),
 .BR hd-config-update (1),
+.BR hd-cert-renew (8),
 .BR hd-harden (8),
 .BR hd-secboot (8),
 .BR hd-up (1)

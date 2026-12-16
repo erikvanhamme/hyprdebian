@@ -113,7 +113,7 @@ keyboard, and `hd-askpass`, which ssh runs (`man hd-askpass`). The screensaver i
 | --- | --- | --- |
 | `hd-agent` | Sends the report and runs the jobs. | O |
 | `hd-manager` | Makes, signs and lists the jobs, which upgrade or reboot systems; enrols a system in the estate (`enrol <host>`, host key checked against its console, ENR-6) and the owner's FIDO2 keys (`enrol-key`) at the issuer; writes `manager_keys` into systems (`push-keys`); cuts a system off (`cut-off <host>`) and revokes a FIDO2 key of the owner (`revoke-key <key ID>`), both without undo. | `jobs` R; `schedule`, `key`, `enrol`, `enrol-key`, `push-keys`, `cut-off`, `revoke-key` O |
-| `hd-dashboard` | Runs the dashboard. | O |
+| `hd-dashboard` | Runs the dashboard; lists its hosts (`hosts`); forgets a host and its firmware key pin (`forget <host>`), also after its PK, KEK or db changed; forgets the issuance log it checked after `ca` was installed anew (`reset-log`); every subcommand needs root. | O |
 | `hd-ca init` | Sets up the issuer of the Estate CA on the console of a fresh `ca` from the export of a vault session (`issuer.age`, its passphrase typed there): the manager keys, the certificates of `ca`, `hd-ca.service`. | O |
 | `hd-ca update` | Takes the new intermediate and the CRL of the root from the export of the yearly renewal on `ca`. | O |
 | `hd-ca serve` | The issuer's HTTPS service on port 443, as `hd-ca.service` runs it; `journalctl -u hd-ca.service` names the caller of every renewal and request. | O |

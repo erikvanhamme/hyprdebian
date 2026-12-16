@@ -164,10 +164,12 @@ class TestTimes(unittest.TestCase):
 
 
 class TestPickHosts(unittest.TestCase):
-    HOSTS = [{"name": "web", "format": 2}, {"name": "box", "format": 2}, {"name": "old", "format": 1}]
+    # web runs the hd-agent of format 3, with the parts of the estate.
+    HOSTS = [{"name": "web", "format": 3}, {"name": "box", "format": 2}, {"name": "old", "format": 1}]
 
     def test_all_is_every_host_of_hd_agent(self):
         self.assertEqual(manager.pick_hosts(self.HOSTS, ["all"]), ["box", "web"])
+        self.assertEqual(manager.pick_hosts(self.HOSTS + [{"name": "odd", "format": "3"}], ["all"]), ["box", "web"])
 
     def test_named_hosts(self):
         self.assertEqual(manager.pick_hosts(self.HOSTS, ["web", "box", "web"]), ["web", "box"])
