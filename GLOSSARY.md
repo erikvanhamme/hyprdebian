@@ -114,10 +114,6 @@ _Avoid_: Signing key, master key
 The part of a managed system that sends its reports to the dashboard and fetches and runs its jobs. It only ever connects out to the dashboard.
 _Avoid_: Client, daemon, reporter
 
-**Token**:
-The secret that identifies one managed system to the dashboard, registered by its first report.
-_Avoid_: Key, password, credential
-
 **Report**:
 The state of one managed system at one moment, sent by its agent to the dashboard.
 _Avoid_: Status, heartbeat

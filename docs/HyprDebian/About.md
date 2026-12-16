@@ -7,7 +7,7 @@ HyprDebian is intended to have only 1 user.
 
 ## Core System Architecture
 
-- **Base & Package Management:** Built on Debian Sid, utilizing a tailored set of official and custom-compiled Debian packages (`.deb`) hosted on a HyprDebian HTTP repository ([hd-repo](../packages/hd-repo.md)). A system without the desktop can also run on Debian trixie.
+- **Base & Package Management:** Built on Debian Sid, utilizing a tailored set of official and custom-compiled Debian packages (`.deb`) hosted on a HyprDebian repository over HTTPS ([hd-repo](../packages/hd-repo.md)). A system without the desktop can also run on Debian trixie.
 - **Storage & Encryption:** Deployed on **ZFS on root** featuring native encryption, on a single drive or a mirror of two, with a snapshot before every upgrade by `hd-up` for system rollbacks.
 - **Boot:** **hd-bootloader**, a small UEFI bootloader that boots unified kernel images from the EFI system partitions, signed with Secure Boot keys of the owner ([hd-bootloader](../packages/hd-bootloader.md), [hd-secboot](../packages/hd-secboot.md)).
 - **Session & Process Management:** Uses **`systemd`** as the init system and process supervisor, paired with **`uwsm`** (Universal Wayland Session Manager) to handle session lifecycle management, environment variable scoping, and clean service teardown.

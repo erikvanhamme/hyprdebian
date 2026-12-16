@@ -67,11 +67,13 @@ The live cd boots to a text console, logged in as the user `user`. You can also 
 sudo hd-installer
 ```
 
-The installed system has no HyprDebian repository. To get updates of the hd-* packages, link it to one after the first boot, see `man hd-link-repo`:
+The installed system has no HyprDebian repository. To get updates of the hd-* packages, enrol it in the estate from a manager after the first boot, which links it to `https://repo.<domain>/` of the estate domain, see [hd-manager](docs/packages/hd-manager.md#enrolment):
 
 ```
-sudo hd-link-repo http://repo/ --suite unstable
+hd-manager enrol <host>
 ```
+
+The banner on the console of the new system shows the fingerprint of its host key, which `enrol` asks to compare. See [Estate security](docs/HyprDebian/Estate%20security.md) for the estate as a whole.
 
 See [Live cd](docs/Livecd/Overview.md) for more on building and using it.
 
@@ -107,7 +109,7 @@ The system boots to the console. For a desktop, install it and reboot:
 sudo apt install hd-desktop
 ```
 
-This needs a HyprDebian repository with the suite `unstable`, see `hd-link-repo` above.
+This needs a HyprDebian repository with the suite `unstable`, see the enrolment above.
 
 ## Keyboard shortcuts
 
@@ -122,6 +124,7 @@ The `docs` folder has more documentation:
 - [Live cd](docs/Livecd/Overview.md): building and using the hyprdebian live ISO.
 - [VM provisioning](docs/VM/Provisioning.md): provisioning a vm on the local computer to install with the live cd.
 - [Backup tool](docs/HyprDebian/Backup%20tool.md): the HyprDebian backup tool.
+- [Estate security](docs/HyprDebian/Estate%20security.md): the Estate CA of HyprDebian 2.0 for the owner, what runs where, its timers, what to do when `ca` is down, and the sessions of the [offline vault](docs/HyprDebian/Offline%20vault.md).
 - [Desktop](docs/packages/hd-desktop.md): the Hyprland desktop and the login with greetd.
 - [Boot splash](docs/packages/hd-plymouth.md): the boot splash, which looks like the lock screen and asks for the ZFS password.
 - [Dashboard](docs/packages/hd-dashboard.md): the dashboard that shows the systems, [hd-agent](docs/packages/hd-agent.md), which sends their status reports and runs their jobs, and [hd-manager](docs/packages/hd-manager.md), which schedules their jobs.

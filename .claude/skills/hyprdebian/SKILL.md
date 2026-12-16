@@ -34,10 +34,13 @@ Every command falls in one of three tiers, on this system and over ssh alike.
 - **User-level**: changes only what belongs to the user who runs it, without sudo. Run it after
   the normal permission prompt.
 - **Owner-only**: everything that needs sudo or another user (`sudo`, `sudo -u`, `runuser`),
-  everything that asks questions while it runs, and `hd-manager key`, `schedule`, `enrol`,
-  `enrol-key`, `push-keys`, `cut-off` and `revoke-key`. The owner runs these; your part ends at
-  the command line. Never run an owner-only command, also not when the owner says they are sure.
-  Instead:
+  everything that asks questions while it runs, `hd-manager key`, `schedule`, `enrol`,
+  `enrol-key`, `push-keys`, `cut-off` and `revoke-key`, every `hd-ca` command, and everything of
+  the offline vault: a session on the live ISO, its sticks, its passphrase and its exports
+  (`docs/HyprDebian/Offline vault.md`). The owner runs these; your part ends at the command line.
+  Never run an owner-only command, also not when the owner says they are sure. `cut-off` and
+  `revoke-key` have no undo: a cut-off system comes back only by a new enrolment with new keys, a
+  revoked FIDO2 key never; give them only when the owner asks for that system or key. Instead:
   1. Warn: what the command changes, and what can go wrong (a lost ssh connection, a wiped drive,
      a system that does not boot, other systems that act on it).
   2. Give the exact command line in a code block, ready to paste. On another system, as
@@ -133,6 +136,11 @@ keyboard, and `hd-askpass`, which ssh runs (`man hd-askpass`). The screensaver i
 
 ## Workflows
 
+- **The Estate CA.** `docs/HyprDebian/Estate security.md` is the overview of 2.0: what runs
+  where, the timers, what the owner does for each event, and what to do when `ca` is down. Read
+  it before a task on enrolment, certificates, revocation or the offline vault. Read-only checks:
+  `hd-cert-renew --status`, `hd-revocation-fetch --status`, `hd-ssh-cert status`,
+  `journalctl -u hd-ca.service` on `ca`.
 - **Is anything wrong?** On each host: `hd-reboot-check`, `systemctl --failed`, `zpool status -x`,
   `hd-harden`, `hd-firmware`. Report what each found; "nothing" is a finding too.
 - **Upgrade and reboot.** Check each host as above; a host whose `rpool` is not ONLINE is not

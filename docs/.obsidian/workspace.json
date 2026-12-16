@@ -13,12 +13,12 @@
             "state": {
               "type": "markdown",
               "state": {
-                "file": "packages/hd-qemu-kvm.md",
+                "file": "HyprDebian/Backup tool.md",
                 "mode": "preview",
                 "source": false
               },
               "icon": "lucide-file",
-              "title": "hd-qemu-kvm"
+              "title": "Backup tool"
             }
           }
         ]
@@ -190,11 +190,21 @@
   },
   "active": "25831a4c7d65f104",
   "lastOpenFiles": [
+    "HyprDebian/About.md",
+    "agents/triage-labels.md",
+    "agents/issue-tracker.md",
+    "agents/domain.md",
+    "packages/hyprdebian-archive-keyring.md",
+    "HyprDebian/Build requirements.md",
+    "VM/Provisioning.md",
+    "HyprDebian/Offline vault.md",
+    "HyprDebian/Estate security.md",
+    "adr/0001-jobs-signed-by-manager.md",
+    "packages/hd-qemu-kvm.md",
     "packages/hd-art.md",
     "packages/hd-menu.md",
     "packages/yazi.md",
     "packages/ouch.md",
-    "HyprDebian/Build requirements.md",
     "HyprDebian/Backup tool.md",
     "packages/hd-network.md",
     "packages/hd-repo.md",
@@ -212,19 +222,9 @@
     "Installer/Upgrade.md.tmp.36501.09f3e7dff899",
     "Installer/Upgrade.md.tmp.36501.69f249bcf303",
     "Installer/Upgrade.md",
-    "HyprDebian/About.md",
     "HyprDebian/Key Bindings.md",
     "Installer/Defaults.md",
     "Installer/Extending.md",
-    "Installer/Files and templates.md",
-    "Installer/Queues.md",
-    "Installer/Questions.md",
-    "Installer/Idempotency.md",
-    "Installer/Dependencies.md",
-    "Installer/Structure.md",
-    "Installer/Installer structure.md",
-    "Backup tool/Backup tool overview.md",
-    "HyprDebian/About.md",
-    "Welcome.md"
+    "Installer/Files and templates.md"
   ]
 }

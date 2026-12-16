@@ -1,5 +1,7 @@
 # The repository key reaches systems over scp
 
+Superseded from HyprDebian 2.0 on by [ADR 0009](0009-no-http-and-anchors-pushed-from-a-manager.md): in an estate a manager pushes the keyring of the repositories at enrolment, and `hd-link-repo` copies nothing. This decision still describes a system of 1.x, and a system without the anchors of an estate.
+
 The repository of an estate makes its repository key and keeps it for its whole life. A system gets the public key with `hd-link-repo <url>`, which copies it with scp from the host of the repository URL, as the user who ran sudo, so the trust rests on that user's ssh login to the repository and on the host key in their `known_hosts`. The local network is not fully trusted, but the protection stops at its transport: `hd-harden --ufw` lets ssh into the repository host only from the local network, and a repository compromised to the point where its files can be replaced is lost anyway. The key is no longer served over HTTP, where anyone who can change the traffic could hand a system a key of their own.
 
 ## Considered Options

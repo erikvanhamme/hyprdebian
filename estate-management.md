@@ -2,16 +2,26 @@
 
 The requirements of the estate management of HyprDebian, derived from the implementation of `hd-agent`, `hd-dashboard` and `hd-manager` (with the module `hyprdebian.job` of `hd-base` they share), from ADR 0001 and the glossary, and from the security tickets 20, 21, 22 and 23 in `.scratch/hd-2.0-security/issues/` (03 and 04 of the former `.scratch/security`).
 
-Each requirement is marked:
-
-- **[current]**: what the code does today.
-- **[ticket 03]**, **[ticket 04]**: what the security ticket (now 20 and 21) adds or changes. Where a ticket replaces a current requirement, both are listed and the current one says so.
+Each requirement is marked **[current]**: what the code does today. The tickets named here have all been implemented, so every requirement is current.
 
 Ticket 03, now implemented and marked [current], made a sequence number the time its job was signed, bounded by the clocks of the estate, instead of a counter the dashboard hands out. Ticket 04, now implemented and marked [current], made the pages of the dashboard survive any report. Ticket 22, implemented and marked [current], gave each connection of the dashboard a read timeout and a deadline, and capped the connections served at the same time. Ticket 23, implemented and marked [current], limited the size of the reply the agent reads, the jobs of one reply it looks at, and the time of its exchange with the dashboard.
 
 Ticket 42 of `.scratch/hd-2.0-security`, implemented and marked [current], replaced the token by the machine certificate and plain HTTP by TLS 1.3 with mutual authentication for the reports (EST-1 to EST-11 of its spec): the dashboard takes the host from the client certificate of the report, and registers a host by its first valid report.
 
-Ticket 43, implemented and marked [current], raised the report format once to 3 (EST-4, under COMP-1) and gave the dashboard the states of the estate: the firmware key pin (BOOT-4 to BOOT-7), cut-off systems and lists that lag (REV-12), certificates that fail to renew or end (CRT-7), and the checks of the issuance log (AUD-2).
+Ticket 43, implemented and marked [current], raised the report format once to 3 (EST-4, under COMP-1) and gave the dashboard the states of the estate: the firmware key pin (BOOT-4 to BOOT-7), cut-off systems and lists that lag (REV-12), certificates that fail to renew or end (CRT-7), and the checks of the issuance log (AUD-2). Ticket 44 added the cross-check of the issuance log to `hd-manager` (AUD-3).
+
+## HyprDebian 2.0
+
+From 2.0 on, §11 of the security spec of 2.0, `.scratch/hd-2.0-security/spec.md`, holds the requirements that replaced those of 1.x on the token and on plain HTTP, and this page follows it:
+
+| 1.x | 2.0 | Replaced by |
+| --- | --- | --- |
+| ARCH-6: transport is plain HTTP on the local network | TLS 1.3 alone on 443, nothing on port 80 | TLS-1, TLS-2, EST-5 |
+| SEC-10: the token is readable by root only and stored on the dashboard as a hash | a report is accepted with a machine certificate of the estate that is not revoked, for the host it names | EST-1, EST-5, EST-6, EST-10 |
+| REC-4: a reinstalled system gets a new token and needs `hd-dashboard forget <host>` first | a reinstalled system is enrolled again with `hd-manager enrol --replace` | ENR-9, EST-6 |
+| The accepted risk that tokens and reports can be read on the LAN, over plain HTTP | gone: every exchange is over TLS 1.3; the pages and the API stay open to read on the LAN | EST-7, ACC-5 |
+
+The requirements of the token (its file, its registration by the first report, its column in the database) are gone; the agent deletes the file of an older version (AG-7). The managers' commands of 2.0, `enrol`, `enrol-key`, `push-keys`, `cut-off` and `revoke-key`, are requirements of the spec (EST-12 to EST-14, ENR-6 to ENR-12, REV-8 to REV-14, AUD-3); [hd-manager](docs/packages/hd-manager.md) describes them, and [Estate security](docs/HyprDebian/Estate%20security.md) gives the overview of 2.0.
 
 The terms are those of `GLOSSARY.md`: estate, managed system, dashboard, manager, manager key, agent, machine certificate, report, command, job, sequence number, scheduled, cancelled, result.
 
@@ -72,7 +82,7 @@ The estate is every HyprDebian system of the owner on the local network. Estate 
 - **AG-24** [current] Without the estate root or the machine certificate, with a machine certificate that expired or is not valid yet, or with a dashboard whose certificate does not chain to the estate root for `dash.<domain>`, the agent sends nothing, says why in the journal and ends with 0, so the unit does not fail. The timers of its stored jobs are made before that, so they keep running.
 - **AG-6** [current] The job states in the report are not used to learn sequence numbers, and it carries no proof of one.
 
-### Token
+### Identity
 
 - **AG-7** [current] The agent has no token: the installation deletes `/etc/hyprdebian/hd-agent/token` of an older agent, and the `url` of its settings.
 - **AG-8** [current] Installing over `hd-report` takes over its settings and the enabled state of its timer.
@@ -144,7 +154,7 @@ The estate is every HyprDebian system of the owner on the local network. Estate 
 
 ### Pages and API
 
-- **DB-18** [current] Read-only, unauthenticated pages: `GET /` (overview, a card per host, worst first, refresh every minute), `GET /host/<name>` (charts, jobs, last report), `GET /api/hosts`, `GET /api/jobs`, `GET /api/log` (the number and hash of the last entry of the issuance log it checked, for AUD-3), `GET /sequence`. Jobs cannot be scheduled from the pages.
+- **DB-18** [current] Read-only, unauthenticated pages: `GET /` (overview, a card per host, worst first, refresh every minute), `GET /host/<name>` (charts, jobs, last report), `GET /api/hosts`, `GET /api/jobs`, `GET /api/log` (the number and hash of the last entry of the issuance log it checked, for AUD-3). Jobs cannot be scheduled from the pages.
 - **DB-19** [current] `GET /api/hosts` gives the `format` of each host's last report, so a manager can leave out systems that cannot run jobs.
 - **DB-21** [current] There is no `GET /sequence`: no one asks the dashboard for a sequence number.
 - **DB-22** [current] `hd-dashboard hosts` lists the hosts with level, version, address and last seen; it and `forget` only open an existing database.
@@ -174,14 +184,16 @@ The estate is every HyprDebian system of the owner on the local network. Estate 
 ## 6. Manager (`hd-manager`)
 
 - **MG-1** [current] Runs as the owner's user and refuses to run as root.
-- **MG-2** [current] `hd-manager key` makes the manager key with `ssh-keygen -t ed25519` (passphrase-protected, `~/.ssh/hd-manager` by default) when there is none, and prints its public key, to be put in `manager_keys` of every agent and of the dashboard.
-- **MG-3** [current] Settings: `key` (path of the private key) and `anchors`, whose estate root checks the dashboard at `https://dash.<domain>/`. The manager sends no client certificate to the dashboard; the jobs prove themselves by their signatures.
+- **MG-2** [current] `hd-manager key` makes the manager key with `ssh-keygen -t ed25519` (`~/.ssh/hd-manager` by default) when there is none, and prints its public key, to be put in the setting `manager_keys` of every manager. It refuses a key without a passphrase; `hd-manager` warns when it signs with an existing key that opens without one, but for a key on a security key (EST-12).
+- **MG-3** [current] Settings: `key` (path of the private key), `manager_keys`, `anchors`, whose estate root checks the dashboard at `https://dash.<domain>/` and the issuer at `https://ca.<domain>/`, and `key_handles`. The manager sends no client certificate to the dashboard; the jobs prove themselves by their signatures.
 - **MG-4** [current] `hd-manager schedule upgrade|reboot <host>...|all [--at <time>] [--expires <time>]` makes one job per host, signs them all with one passphrase prompt (none with `ssh-agent`) and POSTs them to `/jobs`.
 - **MG-5** [current] Hosts come from `GET /api/hosts`. An unknown host, or a host whose last report is not from `hd-agent`, is refused; `all` takes every host that reports from `hd-agent` and cannot be combined with names.
 - **MG-6** [current] `--at` (default now) and `--expires` (default 24 h after `--at`) take `HH:MM` (next occurrence) or an ISO date with optional time, local unless a zone is given. A time in the past, or an expiry not after the start, is refused.
 - **MG-10** [current] `hd-manager jobs [<host>]` lists the jobs of `GET /api/jobs` with sequence, host, command, state and times.
-- **MG-11** [current] The manager takes its sequence numbers from its own clock (SEQ-5). It keeps no counter and does not ask the dashboard for a number; it has no `manager_keys` setting.
+- **MG-11** [current] The manager takes its sequence numbers from its own clock (SEQ-5). It keeps no counter and does not ask the dashboard for a number.
 - **MG-12** [current] On 409 the manager takes new numbers from its clock and signs again, up to 3 times. When the highest number the dashboard has seen is ahead of the manager's clock, it stops and says that its clock is behind. Any other refusal stops it with the dashboard's message.
+- **MG-13** [current] `manager_keys` is one list kept by hand in the settings of each manager (EST-14). `hd-manager enrol` writes it into hd-agent, hd-dashboard and hd-ca of a system at its enrolment, and `hd-manager push-keys <host>... | all` after a change (ENR-12); the issuer gets it at `hd-ca init`. It is never signed by the Estate CA (RULE-8).
+- **MG-14** [current] Every command but `key` and `jobs` first checks the issuance log of the issuer against what the dashboard saw of it, and stops before it signs when they differ (AUD-3).
 
 ## 7. Security requirements
 
@@ -189,25 +201,25 @@ What the design must guarantee, and the threat each one answers.
 
 | ID | Requirement | Threat | Status |
 | --- | --- | --- | --- |
-| SEC-1 | A managed system runs only jobs signed by a key in its own `manager_keys`. | Compromised dashboard, forged HTTP reply on the LAN. | current |
+| SEC-1 | A managed system runs only jobs signed by a key in its own `manager_keys`. | Compromised dashboard, forged reply on the LAN. | current |
 | SEC-2 | An agent can only run commands from a closed set it knows by name; a job cannot carry a program or arguments. | Arbitrary command execution through a job. | current |
 | SEC-3 | A signed job cannot be replayed: sequence numbers only go up per agent. | Replay of an old upgrade or reboot. | current |
 | SEC-4 | A job for one host cannot run on another. | Reusing a job across hosts. | current |
 | SEC-5 | Signatures are bound to the `hd-job` namespace. | A signature made with the same key for another purpose. | current |
-| SEC-6 | The manager key is passphrase-protected and stays on the manager in the owner's `~/.ssh`; the dashboard never holds a signing key. | Theft of the key from the dashboard. | current |
+| SEC-6 | The manager key is passphrase-protected, or on a security key, and stays on the manager in the owner's `~/.ssh`; the dashboard never holds a signing key. | Theft of the key from the dashboard. | current |
 | SEC-7 | Manager keys are configured, never learned on first contact. | A spoofed dashboard planting its own key. | current |
 | SEC-8 | Removing a key from `manager_keys` stops its already accepted jobs from running. | A lost or retired manager key. | current |
 | SEC-9 | No managed system listens on a port for estate management. | Network attack surface on every system. | current |
 | SEC-10 | A report is accepted only with a machine certificate of the estate that is not revoked, for the system it names; the machine key is readable by root only. | A forged report, or one of a system that was cut off. | current |
 | SEC-11 | The dashboard runs unprivileged, sandboxed by systemd, reachable only from the local IPv4 networks. | Escalation from a dashboard compromise. | current |
 | SEC-12 | Reports are at most 256 KiB, and numbers are bounded to what SQLite stores. | Oversized or overflowing input. | current |
-| SEC-13 | Only a signed job carries a sequence number, and no one accepts a job more than 5 minutes ahead of their own clock. One report, a hacked dashboard or a forged reply cannot push the sequence to 2^63−1 and block all scheduling, or poison agents near the top. | Denial of service of all scheduling. | ticket 03 |
-| SEC-14 | An agent never accepts a job signed before it was installed, also after a purge. | Replay of a signed job, which `/api/jobs` publishes, to an agent that lost its state. | ticket 03 |
+| SEC-13 | Only a signed job carries a sequence number, and no one accepts a job more than 5 minutes ahead of their own clock. One report, a hacked dashboard or a forged reply cannot push the sequence to 2^63−1 and block all scheduling, or poison agents near the top. | Denial of service of all scheduling. | current |
+| SEC-14 | An agent never accepts a job signed before it was installed, also after a purge. | Replay of a signed job, which `/api/jobs` publishes, to an agent that lost its state. | current |
 | SEC-15 | No report content can break the pages or `/api/hosts`. | Denial of service of the dashboard and of `hd-manager`. | current |
 | SEC-17 | A connection to the dashboard holds a thread at most `connection_seconds`, and at most `max_connections` are served at the same time. | Slow or idle clients, or a flood of connections, tying up the threads of the dashboard. | current |
 | SEC-18 | An agent reads at most 256 KiB of a reply, looks at no more than 16 jobs of it, checks a signature only for a job that passes the other checks, and ends its exchange with the dashboard after `connection_seconds`. | A spoofed or compromised dashboard filling the memory of the agent, which runs as root, starting thousands of `ssh-keygen`, or keeping the agent and the lock of its jobs waiting without end. | current |
 
-Accepted risks, as the code stands: the pages and the API are unauthenticated and show every report (including source addresses) to anyone who can reach the port; the dashboard is a single point of failure for reporting, but not for running jobs already accepted.
+Accepted risks, as the code stands: the pages and the API are served over TLS 1.3 but unauthenticated, and show every report (including source addresses) to anyone on the local networks who can reach the port (EST-7); a compromised dashboard can blind the owner, hold back jobs and reports and read every report, which only the cross-check of `hd-manager` sees (ACC-5, AUD-7); the dashboard is a single point of failure for reporting, but not for running jobs already accepted.
 
 ## 8. Recovery
 
@@ -219,5 +231,5 @@ Accepted risks, as the code stands: the pages and the API are unauthenticated an
 
 - **COMP-1** [current] Raise the report format in both `hd-agent` and `hd-dashboard` when the layout changes in a way the dashboard must know, and upgrade the dashboard before the systems: it refuses newer formats.
 - **COMP-2** [current] Systems that still run `hd-report` (format 1) are shown, but are never sent jobs; `hd-manager` refuses them, and takes every format from 2 on as `hd-agent`. Their waiting jobs expire on the dashboard.
-- **COMP-3** [current] A second manager stays possible: one more key in `manager_keys` of the agents and the dashboard.
+- **COMP-3** [current] A second manager stays possible: one more key in `manager_keys` of the managers, written into the systems with `hd-manager push-keys all`.
 - **COMP-4** [current] The counters used before are far below the time in microseconds, so the first job signed with a time is accepted by every agent and the dashboard; nothing has to be reset.
