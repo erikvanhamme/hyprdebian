@@ -1,16 +1,18 @@
-# Tests for hd-estate-ssh, which writes the ssh config of the estate: the host certificate of sshd,
-# the client config and the host CA of ssh. On a fake folder: nothing written without the anchors,
+# Tests for hd-estate-ssh, which writes the ssh config of the estate: the host certificate and the
+# user CA of sshd, the client config and the host CA of ssh. On a fake folder: nothing written without the anchors,
 # the domain, host-ca.pub or host.krl, the files it removes and those it leaves, a run that changes
 # nothing, a drop-in that sshd refuses, and the client settings of other packages. Then with the real ssh: the options ssh takes for a host
 # of the estate and for one outside it, and a connection to an sshd of the user on a free port with
 # the drop-in, through the certificate, refused once the host key is in the KRL, and refused for a
-# host without a certificate.
+# host without a certificate; a login with a user certificate next to the authorized_keys, before
+# hd-harden --ssh.
 
 import importlib.machinery
 import importlib.util
 import io
 import json
 import os
+import pwd
 import socket
 import subprocess
 import sys
@@ -64,12 +66,14 @@ class EstateSshCase(unittest.TestCase):
         self.config = self.path('config.json')
         self.host_key = self.path('ssh', 'ssh_host_ed25519_key')
         self.sshd_conf = self.path('ssh', 'sshd_config.d', '05-hd-host-certificate.conf')
+        self.user_ca_conf = self.path('ssh', 'sshd_config.d', '06-hd-user-ca.conf')
         self.client_conf = self.path('ssh', 'ssh_config.d', '20-hd-estate.conf')
         self.known_hosts = self.path('ssh', 'ssh_known_hosts')
         os.makedirs(self.path('ssh'))
         os.makedirs(self.path('cas'))
         # The online and the standby host CA.
         self.ca_keys = [new_key(self.path('cas', name), name) for name in ('host-ca', 'standby-host-ca')]
+        self.user_ca_keys = [new_key(self.path('cas', name), name) for name in ('user-ca', 'standby-user-ca')]
         self.checks = []
         self.check_ok = True
         self.reloads = 0
@@ -86,13 +90,16 @@ class EstateSshCase(unittest.TestCase):
         with open(path) as f:
             return f.read()
 
-    def enrol(self, domain=DOMAIN, krl=True, certificate=True, name='client'):
-        """Installs what enrolment installs: the anchors, the host KRL, the domain, and a host key
-        with its certificate of the online host CA."""
+    def enrol(self, domain=DOMAIN, krl=True, certificate=True, name='client', user_krl=True):
+        """Installs what enrolment installs: the anchors, the host KRL, the user KRL, the domain,
+        and a host key with its certificate of the online host CA."""
         self.write(self.anchors.root(), 'root\n')
         self.write(self.anchors.path('host-ca.pub'), ''.join(key + '\n' for key in self.ca_keys))
+        self.write(self.anchors.path('user-ca.pub'), ''.join(key + '\n' for key in self.user_ca_keys))
         if krl:
             run([SSH_KEYGEN, '-q', '-k', '-f', self.anchors.path('host.krl')], check=True)
+        if user_krl:
+            run([SSH_KEYGEN, '-q', '-k', '-f', self.anchors.path('user.krl')], check=True)
         self.write(self.config, json.dumps({'hd-network': {'domain': domain} if domain else {}}))
         new_key(self.host_key, f'root@{name}')
         if certificate:
@@ -118,7 +125,7 @@ class EstateSshCase(unittest.TestCase):
             anchors=self.anchors, config_file=self.config, template_dir=TEMPLATES,
             client_dir=self.path('client.d'), host_key=self.host_key, sshd_conf=self.sshd_conf, client_conf=self.client_conf,
             known_hosts=self.known_hosts, lock_dir=self.path('ssh'), check=self.check,
-            reload=self.reload, out=self.out)
+            reload=self.reload, out=self.out, user_ca_conf=self.user_ca_conf)
         return writer.run()
 
 
@@ -128,7 +135,7 @@ class TestFiles(EstateSshCase):
         self.write(self.config, json.dumps({'hd-network': {'domain': DOMAIN}}))
         new_key(self.host_key)
         self.assertEqual(self.run_it(), 0)
-        for path in (self.sshd_conf, self.client_conf, self.known_hosts):
+        for path in (self.sshd_conf, self.user_ca_conf, self.client_conf, self.known_hosts):
             self.assertFalse(os.path.exists(path), path)
         self.assertEqual((self.checks, self.reloads), ([], 0))
         self.assertEqual(self.out.getvalue(), '')
@@ -146,10 +153,13 @@ class TestFiles(EstateSshCase):
         lines = [line for line in self.read(self.known_hosts).splitlines() if not line.startswith('#')]
         self.assertEqual(lines, [f'@cert-authority *.{DOMAIN} {" ".join(key.split()[:2])}'
                                  for key in self.ca_keys])
-        for path in (self.sshd_conf, self.client_conf, self.known_hosts):
+        self.assertEqual(self.read(self.user_ca_conf).splitlines()[-2:],
+                         [f'TrustedUserCAKeys {self.anchors.path("user-ca.pub")}',
+                          f'RevokedKeys {self.anchors.path("user.krl")}'])
+        for path in (self.sshd_conf, self.user_ca_conf, self.client_conf, self.known_hosts):
             self.assertTrue(self.read(path).startswith(estate_ssh.MARK), path)
             self.assertEqual(os.stat(path).st_mode & 0o777, 0o644, path)
-        # sshd checked the new drop-in, then it was reloaded.
+        # sshd checked the new drop-ins once, then it was reloaded.
         self.assertEqual(len(self.checks), 1)
         self.assertIsNotNone(self.checks[0])
         self.assertEqual(self.reloads, 1)
@@ -157,7 +167,8 @@ class TestFiles(EstateSshCase):
     def test_a_second_run_changes_nothing(self):
         self.enrol()
         self.assertEqual(self.run_it(), 0)
-        before = {path: os.stat(path).st_ino for path in (self.sshd_conf, self.client_conf, self.known_hosts)}
+        before = {path: os.stat(path).st_ino
+                  for path in (self.sshd_conf, self.user_ca_conf, self.client_conf, self.known_hosts)}
         self.assertEqual(self.run_it(), 0)
         self.assertEqual(self.out.getvalue(), '')
         self.assertEqual(before, {path: os.stat(path).st_ino for path in before})
@@ -172,6 +183,25 @@ class TestFiles(EstateSshCase):
         self.assertFalse(os.path.exists(self.known_hosts))
         self.assertIn('host.krl', self.out.getvalue())
 
+    def test_no_user_ca_without_the_user_krl(self):
+        """sshd refuses every key while RevokedKeys names a file that is not there (SSH-14)."""
+        self.enrol(user_krl=False)
+        self.assertEqual(self.run_it(), 0)
+        self.assertTrue(os.path.exists(self.sshd_conf))
+        self.assertFalse(os.path.exists(self.user_ca_conf))
+        # It comes with the user KRL, and the path unit runs it then.
+        run([SSH_KEYGEN, '-q', '-k', '-f', self.anchors.path('user.krl')], check=True)
+        self.assertEqual(self.run_it(), 0)
+        self.assertTrue(os.path.exists(self.user_ca_conf))
+        self.assertEqual(self.reloads, 2)
+
+    def test_the_user_ca_without_the_host_certificate(self):
+        self.enrol(certificate=False)
+        self.assertEqual(self.run_it(), 0)
+        self.assertFalse(os.path.exists(self.sshd_conf))
+        self.assertTrue(os.path.exists(self.user_ca_conf))
+        self.assertEqual(self.reloads, 1)
+
     def test_no_client_config_without_the_domain(self):
         self.enrol(domain=None)
         self.assertEqual(self.run_it(), 0)
@@ -180,7 +210,7 @@ class TestFiles(EstateSshCase):
         self.assertIn('the estate domain is not set', self.out.getvalue())
 
     def test_no_sshd_drop_in_without_the_host_certificate(self):
-        self.enrol(certificate=False)
+        self.enrol(certificate=False, user_krl=False)
         self.assertEqual(self.run_it(), 0)
         self.assertFalse(os.path.exists(self.sshd_conf))
         self.assertTrue(os.path.exists(self.client_conf))
@@ -191,7 +221,7 @@ class TestFiles(EstateSshCase):
         self.assertEqual(self.run_it(), 0)
         os.remove(self.anchors.root())
         self.assertEqual(self.run_it(), 0)
-        for path in (self.sshd_conf, self.client_conf, self.known_hosts):
+        for path in (self.sshd_conf, self.user_ca_conf, self.client_conf, self.known_hosts):
             self.assertFalse(os.path.exists(path), path)
         # sshd checked and reloaded without the drop-in too.
         self.assertEqual(self.checks, [self.checks[0], None])
@@ -225,6 +255,7 @@ class TestFiles(EstateSshCase):
         self.check_ok = False
         self.assertEqual(self.run_it(), 1)
         self.assertFalse(os.path.exists(self.sshd_conf))
+        self.assertFalse(os.path.exists(self.user_ca_conf))
 
     def test_the_client_settings_of_other_packages(self):
         self.write(self.path('client.d', '50-b.conf.j2'), 'Host *.{{ domain }}\n    ControlPersist 2m\n')
@@ -331,17 +362,41 @@ class TestSsh(EstateSshCase):
                       f'nobody@client.{DOMAIN}', 'true'], timeout=30)
         self.assertIn('Host key verification failed', result.stderr)
 
-    def sshd(self):
-        """sshd of the user on a free port, with the drop-in of hd-estate-ssh when there is one,
-        or the host key alone. Returns the port."""
+    @unittest.skipUnless(os.path.exists(SSHD), 'sshd is not installed')
+    def test_a_login_with_a_user_certificate_before_the_hardening(self):
+        """ENR-6, step 9: with the drop-ins alone, the owner's certificate logs in, next to the keys
+        of an authorized_keys, and a key in the user KRL does not."""
+        user = pwd.getpwuid(os.getuid()).pw_name
+        new_key(self.path('owner'))
+        new_key(self.path('plain'))
+        with open(self.path('plain.pub')) as f:
+            self.write(self.path('authorized_keys'), f.read())
+        run([SSH_KEYGEN, '-q', '-s', self.path('cas', 'standby-user-ca'), '-I', f'{user}@key-a', '-n', user,
+             '-V', '-5m:+1h', self.path('owner.pub')], check=True)
+        port = self.sshd(authorized_keys=self.path('authorized_keys'))
+
+        def login(key):
+            return run([SSH, '-F', 'none', '-p', str(port), '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
+                        '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null',
+                        '-i', self.path(key), f'{user}@127.0.0.1', 'echo in'], timeout=30).stdout.strip() == 'in'
+
+        self.assertTrue(login('owner'))
+        self.assertTrue(login('plain'))
+        run([SSH_KEYGEN, '-q', '-k', '-u', '-f', self.anchors.path('user.krl'), self.path('owner.pub')], check=True)
+        self.assertFalse(login('owner'))
+
+    def sshd(self, authorized_keys='none'):
+        """sshd of the user on a free port, with the drop-ins of hd-estate-ssh when there are
+        any, or the host key alone. Returns the port."""
         with socket.socket() as probe:
             probe.bind(('127.0.0.1', 0))
             port = probe.getsockname()[1]
         lines = [f'Port {port}', 'ListenAddress 127.0.0.1', f'PidFile {self.dir}/sshd.pid', 'UsePAM no',
-                 'StrictModes no', 'AuthorizedKeysFile none', 'PasswordAuthentication no',
+                 'StrictModes no', f'AuthorizedKeysFile {authorized_keys}', 'PasswordAuthentication no',
                  'KbdInteractiveAuthentication no']
-        if os.path.exists(self.sshd_conf):
-            lines.insert(0, f'Include {self.sshd_conf}')
+        for path in (self.user_ca_conf, self.sshd_conf):
+            if os.path.exists(path):
+                lines.insert(0, f'Include {path}')
         else:
             lines.append(f'HostKey {self.host_key}')
         self.write(self.path('sshd_config'), '\n'.join(lines) + '\n')

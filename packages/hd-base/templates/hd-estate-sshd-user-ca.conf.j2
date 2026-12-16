@@ -1,0 +1,7 @@
+# Written by hd-estate-ssh of hd-base: sshd takes the certificates of the user CA of the estate,
+# the online and the standby CA key, whose principal is the login name, checked against the user
+# KRL. It is written again when the anchors change, so edits here do not last; see
+# hd-estate-ssh(8). hd-harden --ssh turns the keys of an authorized_keys off (SSH-13). The KRL is
+# always there: sshd refuses every key while RevokedKeys names a file that is not (SSH-14).
+TrustedUserCAKeys {{ user_ca }}
+RevokedKeys {{ krl }}

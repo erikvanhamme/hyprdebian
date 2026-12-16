@@ -17,8 +17,10 @@ import io
 import os
 import pwd
 import shutil
+import socket
 import subprocess
 import tempfile
+import time
 import unittest
 
 from unittest import mock
@@ -274,6 +276,220 @@ class TestFileState(unittest.TestCase):
     def test_other(self):
         self.write(b'b\n')
         self.assertEqual(harden.file_state(self.path, b'a\n'), 'changed')
+
+
+TEMPLATE_DIR = os.path.join(os.path.dirname(__file__), '..', 'templates')
+SSHD = '/usr/sbin/sshd'
+SSH = '/usr/bin/ssh'
+SSH_KEYGEN = '/usr/bin/ssh-keygen'
+
+
+def use_templates_of_the_package(test):
+    """Renders from the templates of this checkout, not those of an installed hd-base."""
+    templates = harden.jinja2.Environment(
+        loader=harden.jinja2.FileSystemLoader(TEMPLATE_DIR), undefined=harden.jinja2.StrictUndefined,
+        keep_trailing_newline=True, trim_blocks=True, lstrip_blocks=True)
+    patcher = mock.patch.object(harden, 'TEMPLATES', templates)
+    patcher.start()
+    test.addCleanup(patcher.stop)
+
+
+def keygen(*arguments):
+    subprocess.run([SSH_KEYGEN, '-q', *arguments], check=True, capture_output=True)
+
+
+class TestSshdDropIn(unittest.TestCase):
+    """The drop-in of --ssh with and without the user CA of the estate (SSH-13, SSH-14), and its
+    state."""
+
+    def setUp(self):
+        use_templates_of_the_package(self)
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.conf = self.path('10-hd-harden.conf')
+        self.user_ca = self.path('user-ca.pub')
+        self.user_krl = self.path('user.krl')
+
+    def path(self, name):
+        return os.path.join(self.dir.name, name)
+
+    def write(self, path, text):
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(text)
+
+    def install_ca(self):
+        self.write(self.user_ca, 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOnline online\n'
+                                 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIStandby standby\n')
+        self.write(self.user_krl, 'krl')
+
+    def drop_in(self):
+        content, problem = harden.sshd_drop_in(self.user_ca, self.user_krl)
+        return content.decode(), problem
+
+    def state(self):
+        return harden.sshd_state(self.conf, self.user_ca, self.user_krl)
+
+    def test_without_a_ca(self):
+        content, problem = self.drop_in()
+        self.assertIsNone(problem)
+        self.assertIn('PasswordAuthentication no\n', content)
+        self.assertIn('PermitRootLogin no\n', content)
+        for option in ('TrustedUserCAKeys', 'RevokedKeys', 'AuthorizedKeysFile'):
+            self.assertNotIn(option, content)
+
+    def test_with_the_ca(self):
+        self.install_ca()
+        content, problem = self.drop_in()
+        self.assertIsNone(problem)
+        lines = content.splitlines()
+        for line in ('PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'PermitRootLogin no',
+                     f'TrustedUserCAKeys {self.user_ca}', f'RevokedKeys {self.user_krl}',
+                     'AuthorizedKeysFile none'):
+            self.assertIn(line, lines)
+
+    def test_a_ca_without_the_krl(self):
+        self.install_ca()
+        os.remove(self.user_krl)
+        self.assertEqual(self.drop_in()[1], f'there is no user KRL {self.user_krl}')
+        self.assertEqual(self.state(), ('off', f'there is no user KRL {self.user_krl}'))
+
+    def test_a_ca_file_without_a_key(self):
+        self.install_ca()
+        self.write(self.user_ca, '# none yet\n')
+        self.assertEqual(self.drop_in()[1], f'{self.user_ca} holds no CA key')
+        self.assertEqual(self.state()[0], 'off')
+
+    def test_state(self):
+        self.assertEqual(self.state(), ('off', self.conf))
+        self.write(self.conf, self.drop_in()[0])
+        self.assertEqual(self.state(), ('on', self.conf))
+        # The user CA came with enrolment after the hardening of 1.x: changed, until --ssh again.
+        self.install_ca()
+        self.assertEqual(self.state(), ('changed', f'{self.conf}, certificates of {self.user_ca}'))
+        self.write(self.conf, self.drop_in()[0])
+        self.assertEqual(self.state(), ('on', f'{self.conf}, certificates of {self.user_ca}'))
+
+    def test_state_in_json(self):
+        self.install_ca()
+        self.write(self.conf, self.drop_in()[0])
+        out = io.StringIO()
+        with mock.patch.object(harden, 'SSHD_CONF', self.conf), \
+                mock.patch.object(harden, 'USER_CA', self.user_ca), \
+                mock.patch.object(harden, 'USER_KRL', self.user_krl), \
+                mock.patch.object(harden, 'HOME', self.path('home')), \
+                mock.patch.object(harden, 'ssh_state', lambda drop_in, detail: (drop_in, detail)), \
+                mock.patch.object(harden, 'zfs_state', return_value=('off', '')), \
+                mock.patch.object(harden, 'ufw_state', return_value=('unknown', '')), \
+                mock.patch.object(harden, 'recpwd_state', return_value=('off', '')), \
+                contextlib.redirect_stdout(out):
+            harden.show_state(True)
+            self.assertEqual(harden.json.loads(out.getvalue())['ssh'], 'on')
+            os.remove(self.user_krl)
+            out.truncate(0)
+            out.seek(0)
+            harden.show_state(True)
+            self.assertEqual(harden.json.loads(out.getvalue())['ssh'], 'off')
+
+
+@unittest.skipUnless(os.path.exists(SSHD), 'sshd is not installed')
+class TestSshdWithTheDropIn(unittest.TestCase):
+    """The drop-in in a real sshd of the user who runs the tests: with the user CA, a certificate
+    logs in, a key of an authorized_keys does not, and a key in the user KRL does not; without
+    it, the authorized_keys does."""
+
+    def setUp(self):
+        use_templates_of_the_package(self)
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.user = pwd.getpwuid(os.getuid()).pw_name
+        keygen('-t', 'ed25519', '-N', '', '-f', self.path('host'))
+        keygen('-t', 'ed25519', '-N', '', '-f', self.path('ca'))
+        keygen('-t', 'ed25519', '-N', '', '-f', self.path('standby'))
+        keygen('-t', 'ed25519', '-N', '', '-f', self.path('key'))
+        keygen('-t', 'ed25519', '-N', '', '-f', self.path('plain'))
+        with open(self.path('authorized_keys'), 'w') as f, open(self.path('plain.pub')) as plain:
+            f.write(plain.read())
+        self.user_ca = self.path('user-ca.pub')
+        self.user_krl = self.path('user.krl')
+        self.conf = self.path('10-hd-harden.conf')
+
+    def path(self, name):
+        return os.path.join(self.dir.name, name)
+
+    def install_ca(self):
+        with open(self.user_ca, 'w') as f:
+            for name in ('ca', 'standby'):
+                with open(self.path(name + '.pub')) as key:
+                    f.write(key.read())
+        keygen('-k', '-f', self.user_krl, '-z', '1')
+
+    def certify(self, key, ca='ca', principal=None):
+        keygen('-s', self.path(ca), '-I', f'{self.user}@test', '-n', principal or self.user,
+               '-V', '-5m:+1h', self.path(key + '.pub'))
+
+    def sshd(self):
+        content, problem = harden.sshd_drop_in(self.user_ca, self.user_krl)
+        self.assertIsNone(problem)
+        with open(self.conf, 'wb') as f:
+            f.write(content)
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            port = probe.getsockname()[1]
+        # The authorized_keys after the drop-in, as in sshd_config: the drop-in comes first and
+        # wins.
+        lines = [f'Include {self.conf}', f'Port {port}', 'ListenAddress 127.0.0.1',
+                 f'HostKey {self.path("host")}', f'PidFile {self.path("sshd.pid")}', 'UsePAM no',
+                 'StrictModes no', f'AuthorizedKeysFile {self.path("authorized_keys")}']
+        with open(self.path('sshd_config'), 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+        server = subprocess.Popen([SSHD, '-D', '-e', '-f', self.path('sshd_config')],
+                                  stderr=subprocess.DEVNULL)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.terminate)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            with socket.socket() as connection:
+                if connection.connect_ex(('127.0.0.1', port)) == 0:
+                    return port
+            if server.poll() is not None:
+                self.skipTest('sshd does not run as this user')
+            time.sleep(0.1)
+        self.fail('sshd did not start')
+
+    def login(self, port, key):
+        result = subprocess.run([SSH, '-F', 'none', '-p', str(port), '-o', 'BatchMode=yes',
+                                 '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null',
+                                 '-o', 'IdentitiesOnly=yes', '-i', self.path(key), '-o', 'LogLevel=ERROR',
+                                 f'{self.user}@127.0.0.1', 'echo in'], capture_output=True, text=True,
+                                timeout=30)
+        return result.stdout.strip() == 'in'
+
+    def test_without_a_ca_the_authorized_keys_logs_in(self):
+        port = self.sshd()
+        self.assertTrue(self.login(port, 'plain'))
+
+    def test_with_the_ca_only_certificates(self):
+        self.install_ca()
+        self.certify('key')
+        port = self.sshd()
+        self.assertTrue(self.login(port, 'key'))
+        # The key of the authorized_keys is not taken, nor a certificate for another login name.
+        self.assertFalse(self.login(port, 'plain'))
+        self.certify('plain', principal='someone-else')
+        self.assertFalse(self.login(port, 'plain'))
+
+    def test_the_standby_ca(self):
+        self.install_ca()
+        self.certify('key', ca='standby')
+        port = self.sshd()
+        self.assertTrue(self.login(port, 'key'))
+
+    def test_a_key_in_the_user_krl(self):
+        self.install_ca()
+        self.certify('key')
+        port = self.sshd()
+        keygen('-k', '-f', self.user_krl, '-z', '2', self.path('key.pub'))
+        self.assertFalse(self.login(port, 'key'))
 
 
 class TestLoadedModules(unittest.TestCase):

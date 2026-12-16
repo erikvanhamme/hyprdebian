@@ -38,8 +38,20 @@ as long as an
 below
 .I /home
 is not 0700, is a symlink, is not a directory or is not owned by its user,
-and the detail names each of them with the reason; otherwise it is the state
-of the file of sshd.
+and the detail names each of them with the reason.
+It is also
+.B off
+while the user CA of the estate,
+.IR /etc/hyprdebian/ca/user\-ca.pub ,
+is there without a key in it or without the user KRL
+.IR /etc/hyprdebian/ca/user.krl .
+Otherwise it is the state of the file of sshd, which in an estate must be
+the one with the user CA: a file written before the user CA came, as on a
+system hardened under 1.x, is
+.B changed
+until
+.B \-\-ssh
+runs again.
 A home that cannot be opened is named in the detail without making it
 .BR off ;
 for other users than root that is each home of another user at 0700.
@@ -106,14 +118,47 @@ takes the first value it reads, and the file comes before
 .I sshd_config
 and the later files of
 .IR sshd_config.d .
+It checks the config with
+.BR "sshd \-t" ,
+puts the old file back when that fails, and reloads the SSH server.
+.IP
+Without the user CA of the estate, outside an estate, that is all, and the
+keys of an
+.I authorized_keys
+log in.
 It stops before writing when no user of the group
 .BR sudo ,
 as a member or by their own group, has an
 .I ~/.ssh/authorized_keys
 that is not empty, as nobody could get root over ssh then.
-It checks the config with
-.BR "sshd \-t" ,
-puts the old file back when that fails, and reloads the SSH server.
+.IP
+With the user CA installed,
+.IR /etc/hyprdebian/ca/user\-ca.pub ,
+which enrolment brings, the file also has
+.BR TrustedUserCAKeys ,
+the online and the standby user CA key,
+.B RevokedKeys /etc/hyprdebian/ca/user.krl
+and
+.BR "AuthorizedKeysFile none" :
+a login takes only a certificate of the user CA whose principal is the
+login name and that the user KRL does not revoke, never a key of an
+.IR authorized_keys ,
+which stays on disk, unused.
+It stops before writing when
+.I user\-ca.pub
+holds no key, or when the user KRL is not there, as sshd refuses every key
+while
+.B RevokedKeys
+names a missing file.
+.BR hd-manager (1)
+.B enrol
+runs it only after a login with the owner's certificate worked.
+When the owner's certificates ran out during a long outage of the issuer,
+the way back in is a login on the console plus a break-glass certificate of
+1 week from the standby user CA key, signed in the offline vault with
+.BR "hd-ca vault break-glass" ,
+see
+.BR hd-ca (8).
 .TP
 .B \-\-sysctl
 Writes
@@ -417,6 +462,14 @@ sudo update\-initramfs \-u \-k all
 The hardening of the SSH server, written by
 .BR \-\-ssh .
 .TP
+.I /etc/hyprdebian/ca/user\-ca.pub
+.TQ
+.I /etc/hyprdebian/ca/user.krl
+The user CA and the user KRL of the estate, installed by enrolment; with
+them
+.B \-\-ssh
+takes only certificates.
+.TP
 .I /etc/sysctl.d/90\-hd\-harden.conf
 The hardening sysctls, written by
 .BR \-\-sysctl .
@@ -442,6 +495,9 @@ The templates of those files.
 .BR hd-docker (7),
 .BR hd-dashboard (7),
 .BR hd-rollback (8),
+.BR hd-manager (1),
+.BR hd-ca (8),
+.BR hd-estate-ssh (8),
 .BR hd-bootloader (7),
 .BR update-initramfs (8),
 .BR sshd_config (5),

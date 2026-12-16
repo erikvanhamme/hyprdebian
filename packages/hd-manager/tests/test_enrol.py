@@ -2,7 +2,9 @@
 # packages/hd-ca/lib on a free port of localhost, as the tests of hd-base run it (estate_fixture),
 # with a FakeRemote in place of ssh, which runs the copy of hd-enrol-system that enrol pushed on a
 # fake root. The host key check, the summary, the refusal of a name with valid certificates and
-# --replace, a re-run, the signing of the requests, hd-ssh-cert renew on a desktop, and push-keys.
+# --replace, a re-run, the signing of the requests, hd-ssh-cert renew on a desktop, the login with a
+# certificate before hd-harden --ssh (step 9), and push-keys. The command of that login, with the real
+# ssh against an sshd of the user.
 
 import contextlib
 import importlib.machinery
@@ -10,7 +12,10 @@ import importlib.util
 import io
 import json
 import os
+import pwd
 import shutil
+import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -78,6 +83,10 @@ class FakeRemote:
         self.commands.append(arguments)
         return self.test.run_result
 
+    def certificate_login(self, alias, host_ca_keys, host_krl, key_handles):
+        self.test.logins.append((alias, host_ca_keys, host_krl, key_handles))
+        return self.test.login_result
+
     def remove(self, folder):
         shutil.rmtree(folder)
 
@@ -109,6 +118,8 @@ class Manager(Estate):
         self.hostnames = {}
         self.remotes = []
         self.run_result = 0
+        self.logins = []
+        self.login_result = 0
         with open(self.path("ca-anchors", "hyprdebian-archive-keyring.pgp"), "wb") as f:
             f.write(b"keyring\n")
         with open(self.path("ca-anchors", "hyprdebian-dev-archive-keyring.pgp"), "wb") as f:
@@ -164,6 +175,71 @@ class TestEnrol(Manager):
         self.assertEqual(requests[-1]["authorised_by"], f"manager:{self.manager}")
         # The temporary folder is gone.
         self.assertEqual([name for name in os.listdir(root.home) if name.startswith(".hd-enrol")], [])
+
+    def key_handles(self, certificates=("id_ed25519_sk_a",), names=("id_ed25519_sk_a",)):
+        """Key handles in key_handles, with a certificate for those of certificates."""
+        handles = os.path.join(self.dir, "handles")
+        os.makedirs(handles, exist_ok=True)
+        for name in names:
+            files = [name, name + ".pub"] + ([name + "-cert.pub"] if name in certificates else [])
+            for file_name in files:
+                with open(os.path.join(handles, file_name), "w") as f:
+                    f.write(f"{file_name}\n")
+        self.settings["key_handles"] = [os.path.join(handles, name) for name in names]
+        return [os.path.join(handles, name) for name in certificates]
+
+    def test_hardened_after_a_login_with_a_certificate(self):
+        handles = self.key_handles(certificates=("b",), names=("a", "b"))
+        self.new_root(version="2.3")
+        result, output, _ = self.run_enrol("client", "yes", "yes")
+        self.assertEqual(result, 0, output)
+        # 9. The login with the key handle that has a certificate, the host through the host CA of
+        # the anchors and the host KRL of the issuer; then hd-harden --ssh.
+        with open(self.path("ca-anchors", "host-ca.pub")) as f:
+            ca_keys = [" ".join(line.split()[:2]) for line in f.read().splitlines() if line.strip()]
+        self.assertEqual(len(self.logins), 1)
+        alias, keys, krl, used = self.logins[0]
+        self.assertEqual((alias, keys, used), (f"client.{DOMAIN}", ca_keys, handles))
+        self.assertEqual(os.path.basename(krl), "host.krl")
+        self.assertEqual(self.remotes[0].sudo_commands[-1], ["hd-harden", "--ssh"])
+        self.assertIn("takes ssh logins only with a certificate", output)
+
+    def test_a_failed_login_hardens_nothing(self):
+        self.key_handles()
+        self.new_root(version="2.3")
+        self.login_result = 255
+        result, output, _ = self.run_enrol("client", "yes", "yes")
+        self.assertIsInstance(result, manager.Failure)
+        self.assertIn("client is enrolled, but the login with the owner's certificate failed; nothing is "
+                      "hardened and the old login stays", str(result))
+        self.assertNotIn(["hd-harden", "--ssh"], self.remotes[0].sudo_commands)
+        # The enrolment itself stands.
+        self.assertEqual({entry["state"] for entry in self.issuer.certificates(f"client.{DOMAIN}")}, {"valid"})
+
+    def test_key_handles_without_certificates(self):
+        self.key_handles(certificates=())
+        self.new_root(version="2.3")
+        result, _, _ = self.run_enrol("client", "yes", "yes")
+        self.assertIsInstance(result, manager.Failure)
+        self.assertIn("no key handle of key_handles has a certificate", str(result))
+        self.assertEqual(self.logins, [])
+        self.assertNotIn(["hd-harden", "--ssh"], self.remotes[0].sudo_commands)
+
+    def test_without_key_handles_nothing_is_hardened(self):
+        self.new_root(version="2.3")
+        result, output, _ = self.run_enrol("client", "yes", "yes")
+        self.assertEqual(result, 0, output)
+        self.assertIn("client is not hardened: key_handles is empty", output)
+        self.assertEqual(self.logins, [])
+        self.assertNotIn(["hd-harden", "--ssh"], self.remotes[0].sudo_commands)
+
+    def test_a_failed_hardening(self):
+        self.key_handles()
+        self.new_root(version="2.3")
+        with unittest.mock.patch.object(FakeRemote, "sudo", lambda remote, arguments: 1 if arguments[0] == "hd-harden" else 0):
+            result, _, _ = self.run_enrol("client", "yes", "yes")
+        self.assertIsInstance(result, manager.Failure)
+        self.assertIn("hd-harden --ssh failed", str(result))
 
     def test_a_2x_system_is_not_upgraded(self):
         self.new_root(version="2.3")
@@ -258,12 +334,7 @@ class TestEnrol(Manager):
         self.assertTrue(root.exists("etc/hyprdebian/ca/server/certificate.pem"))
 
     def test_key_handles_go_only_to_a_desktop(self):
-        handles = os.path.join(self.dir, "handles")
-        os.makedirs(handles)
-        for name in ("id_ed25519_sk_a", "id_ed25519_sk_a.pub"):
-            with open(os.path.join(handles, name), "w") as f:
-                f.write(f"{name}\n")
-        self.settings["key_handles"] = [os.path.join(handles, "id_ed25519_sk_a")]
+        self.key_handles()
         server = self.new_root(name="server")
         self.assertEqual(self.run_enrol("server", "yes", "yes")[0], 0)
         self.assertFalse(server.exists("home/rsq/.ssh/id_ed25519_sk_a"))
@@ -275,12 +346,7 @@ class TestEnrol(Manager):
         self.assertEqual(self.remotes[-1].commands, [["hd-ssh-cert", "renew", "id_ed25519_sk_a"]])
 
     def test_a_desktop_whose_certificates_fail(self):
-        handles = os.path.join(self.dir, "handles")
-        os.makedirs(handles)
-        for name in ("id_ed25519_sk_a", "id_ed25519_sk_a.pub"):
-            with open(os.path.join(handles, name), "w") as f:
-                f.write(f"{name}\n")
-        self.settings["key_handles"] = [os.path.join(handles, "id_ed25519_sk_a")]
+        self.key_handles()
         self.new_root(name="desk", packages=["hd-base", "hd-desktop"])
         self.run_result = 1
         result, _, _ = self.run_enrol("desk", "yes", "yes")
@@ -298,6 +364,95 @@ class TestEnrol(Manager):
         result, _, _ = self.run_enrol("client", "yes", "yes")
         self.assertIsInstance(result, manager.Failure)
         self.assertIn("manager_keys", str(result))
+
+
+SSHD = "/usr/sbin/sshd"
+SSH_KEYGEN = "/usr/bin/ssh-keygen"
+
+
+def keygen(*arguments):
+    subprocess.run([SSH_KEYGEN, "-q", *arguments], check=True, capture_output=True)
+
+
+@unittest.skipUnless(os.path.exists(SSHD), "sshd is not installed")
+class TestCertificateLogin(unittest.TestCase):
+    """The command of the login of step 9 with the real ssh, to an sshd of the user that takes the
+    certificates of the user CA and, as before hd-harden --ssh, the keys of an authorized_keys."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="hd-manager-login-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.user = pwd.getpwuid(os.getuid()).pw_name
+        for name in ("host-ca", "other-ca", "user-ca", "host", "key"):
+            keygen("-t", "ed25519", "-N", "", "-f", self.path(name))
+        self.alias = f"client.{DOMAIN}"
+        keygen("-s", self.path("host-ca"), "-h", "-I", self.alias, "-n", f"client,{self.alias}", "-V", "-5m:+1h",
+               self.path("host.pub"))
+        keygen("-s", self.path("user-ca"), "-I", f"{self.user}@key-a", "-n", self.user, "-V", "-5m:+1h",
+               self.path("key.pub"))
+        keygen("-k", "-f", self.path("host.krl"), "-z", "1")
+        keygen("-k", "-f", self.path("user.krl"), "-z", "1")
+        # The same key in the authorized_keys, as on a system of 1.x: the login must not use it.
+        shutil.copyfile(self.path("key.pub"), self.path("authorized_keys"))
+        self.port = self.sshd()
+
+    def path(self, name):
+        return os.path.join(self.dir, name)
+
+    def sshd(self):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        with open(self.path("sshd_config"), "w") as f:
+            f.write("\n".join([f"Port {port}", "ListenAddress 127.0.0.1", f"HostKey {self.path('host')}",
+                               f"HostCertificate {self.path('host-cert.pub')}", f"PidFile {self.path('sshd.pid')}",
+                               "UsePAM no", "StrictModes no", f"AuthorizedKeysFile {self.path('authorized_keys')}",
+                               f"TrustedUserCAKeys {self.path('user-ca.pub')}",
+                               f"RevokedKeys {self.path('user.krl')}", "PasswordAuthentication no", ""]))
+        server = subprocess.Popen([SSHD, "-D", "-e", "-f", self.path("sshd_config")], stderr=subprocess.DEVNULL)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.terminate)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            with socket.socket() as connection:
+                if connection.connect_ex(("127.0.0.1", port)) == 0:
+                    return port
+            if server.poll() is not None:
+                self.skipTest("sshd does not run as this user")
+            time.sleep(0.1)
+        self.fail("sshd did not start")
+
+    def ca_keys(self, name="host-ca"):
+        with open(self.path(name + ".pub")) as f:
+            return [" ".join(f.read().split()[:2])]
+
+    def login(self, ca="host-ca", alias=None):
+        command = manager.certificate_login_command("127.0.0.1", alias or self.alias, self.dir, self.ca_keys(ca),
+                                                    self.path("host.krl"), [self.path("key")], port=self.port)
+        command[1:1] = ["-o", "BatchMode=yes", "-o", "LogLevel=ERROR"]
+        return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=30).returncode
+
+    def test_with_the_certificate(self):
+        self.assertEqual(self.login(), 0)
+
+    def test_the_key_alone_is_not_used(self):
+        os.remove(self.path("key-cert.pub"))
+        self.assertNotEqual(self.login(), 0)
+
+    def test_a_certificate_of_another_ca_with_the_key_in_authorized_keys(self):
+        # sshd matches a certificate only against the user CA, never against the plain key of an
+        # authorized_keys, so the login proves the certificate path.
+        keygen("-s", self.path("other-ca"), "-I", f"{self.user}@key-a", "-n", self.user, "-V", "-5m:+1h",
+               self.path("key.pub"))
+        self.assertNotEqual(self.login(), 0)
+
+    def test_the_host_only_through_its_ca(self):
+        self.assertNotEqual(self.login(ca="other-ca"), 0)
+        self.assertNotEqual(self.login(alias=f"dash.{DOMAIN}"), 0)
+
+    def test_a_revoked_host_key(self):
+        keygen("-k", "-u", "-f", self.path("host.krl"), self.path("host.pub"))
+        self.assertNotEqual(self.login(), 0)
 
 
 class TestSummary(unittest.TestCase):

@@ -200,6 +200,79 @@ def krl_version(data):
     return int(version.group(1))
 
 
+def ssh_fingerprint(blob):
+    """The SHA256 fingerprint of an ssh public key blob, as ssh prints it."""
+    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+
+
+class Krl:
+    """What a KRL revokes, as ssh-keygen -Q -l lists it: keys by their SHA256 fingerprint, and
+    certificates of a CA by serial, by a range of serials or by Key ID. A CA of None stands for
+    any CA (a wildcard CA)."""
+
+    FINGERPRINT = re.compile(r"\bSHA256:[A-Za-z0-9+/]+")
+    CA_HEADER = re.compile(r"^# (?:Wildcard )?CA key(?: \S+ (SHA256:[A-Za-z0-9+/]+))?")
+    SERIAL = re.compile(r"^serial: (\d+)(?:-(\d+))?$")
+
+    def __init__(self, listing):
+        self.keys = set()
+        self.serials = {}
+        self.key_ids = {}
+        ca = False
+        for line in listing.splitlines():
+            line = line.strip()
+            header = self.CA_HEADER.match(line)
+            if header:
+                ca = header.group(1)
+                self.serials.setdefault(ca, [])
+                self.key_ids.setdefault(ca, set())
+                continue
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("hash: "):
+                found = self.FINGERPRINT.search(line)
+                if found:
+                    self.keys.add(found.group(0))
+                continue
+            serial = self.SERIAL.match(line)
+            if serial and ca is not False:
+                first = int(serial.group(1))
+                self.serials[ca].append((first, int(serial.group(2) or first)))
+                continue
+            if line.startswith("id: ") and ca is not False:
+                self.key_ids[ca].add(line[len("id: "):])
+                continue
+            try:
+                _, blob = ssh_public_blob(line)
+            except EstateError:
+                continue
+            self.keys.add(ssh_fingerprint(blob))
+
+    def revokes(self, key, serial=None, key_id=None, ca=None):
+        """True when the KRL revokes a key, by the SHA256 fingerprint of the key, or a certificate
+        of it with that serial and Key ID from the CA of that fingerprint."""
+        if key in self.keys or (ca is not None and ca in self.keys):
+            return True
+        if ca is None:
+            return False
+        for scope in (ca, None):
+            if serial is not None and any(first <= serial <= last
+                                          for first, last in self.serials.get(scope, [])):
+                return True
+            if key_id is not None and key_id in self.key_ids.get(scope, set()):
+                return True
+        return False
+
+
+def krl_contents(path):
+    """What the KRL in path revokes, a Krl. Raises EstateError when it is no KRL."""
+    try:
+        text = run([SSH_KEYGEN, "-Q", "-l", "-f", path]).decode(errors="replace")
+    except EstateError:
+        raise EstateError(f"{path} cannot be read by ssh-keygen as a KRL") from None
+    return Krl(text)
+
+
 def list_version(name, data, root_pem):
     """The version of a list, which grows with every new list of the issuer: for the CRL file
     (CRL Number of the issuer, CRL Number of the root), for a KRL its krl_version."""

@@ -6,8 +6,9 @@ hd-estate-ssh \- write the ssh config of the estate
 .SH DESCRIPTION
 .B hd-estate-ssh
 writes the ssh config of a system in the estate: sshd offers only its Ed25519
-host key with the host certificate of the estate, and ssh trusts a host of the
-estate only through a certificate of the host CA.
+host key with the host certificate of the estate and takes the certificates of
+the user CA, and ssh trusts a host of the estate only through a certificate of
+the host CA.
 It is not run by hand.
 The postinst of hd-base runs it on every installation and upgrade, the
 enrolment script
@@ -18,7 +19,9 @@ runs it through
 .B hd-estate-ssh.service
 whenever
 .IR /etc/hyprdebian/ca/host-ca.pub ,
-.I /etc/hyprdebian/ca/host.krl
+.IR /etc/hyprdebian/ca/host.krl ,
+.IR /etc/hyprdebian/ca/user-ca.pub ,
+.I /etc/hyprdebian/ca/user.krl
 or
 .I /etc/ssh/ssh_host_ed25519_key-cert.pub
 changes, as
@@ -47,9 +50,39 @@ With a
 .B HostKey
 set, sshd loads no other host key, and the postinst of openssh-server makes no
 other one; enrolment deletes the old ones.
-A changed file is checked with
-.BR "sshd \-t" ,
-put back when sshd refuses it, and
+.PP
+Once the estate root is installed and
+.I user-ca.pub
+and
+.I user.krl
+are in
+.IR /etc/hyprdebian/ca ,
+it writes
+.IR /etc/ssh/sshd_config.d/06\-hd\-user\-ca.conf ,
+with
+.B TrustedUserCAKeys /etc/hyprdebian/ca/user-ca.pub
+and
+.BR "RevokedKeys /etc/hyprdebian/ca/user.krl" :
+sshd takes the certificates of the online and the standby user CA whose
+principal is the login name, next to the keys of an
+.IR authorized_keys ,
+so a login with the owner's certificate works on an enrolled system before
+.B hd-harden \-\-ssh
+turns the
+.I authorized_keys
+off;
+.BR hd-manager (1)
+.B enrol
+tries that login first.
+sshd refuses every key while
+.B RevokedKeys
+names a file that is not there, so this file is written only once
+.I user.krl
+is installed.
+.PP
+After a change of one of the two files of sshd, sshd checks its config with
+.BR "sshd \-t" ;
+when it refuses it, both are put back, and otherwise
 .B ssh.service
 is reloaded.
 .PP
@@ -133,15 +166,17 @@ A purge of hd-base removes the files that start with that line.
 0 when the files are as the system needs them; 1 when
 .I host-ca.pub
 holds a line that is no key, which leaves the client config as it was, or sshd
-refuses its drop-in.
+refuses its drop-ins.
 .SH FILES
 .TP
 .I /usr/share/hd-base/templates/hd\-estate\-sshd.conf.j2
 .TQ
+.I /usr/share/hd-base/templates/hd\-estate\-sshd\-user\-ca.conf.j2
+.TQ
 .I /usr/share/hd-base/templates/hd\-estate\-ssh.conf.j2
 .TQ
 .I /usr/share/hd-base/templates/hd\-estate\-ssh_known_hosts.j2
-The templates of the three files.
+The templates of the four files.
 .TP
 .I /usr/lib/systemd/system/hd-estate-ssh.path
 .TQ
@@ -152,6 +187,7 @@ each run did.
 .BR ssh_config (5),
 .BR sshd_config (5),
 .BR hd-enrol-system (8),
+.BR hd-harden (8),
 .BR hd-cert-renew (8),
 .BR hd-revocation-fetch (8),
 .BR hd-base (7)

@@ -5,3 +5,12 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin no
 X11Forwarding no
+{% if user_ca %}
+# Logins only with a certificate of the user CA of the estate, the online and the standby CA
+# key, whose principal is the login name, checked against the user KRL; never with a key of an
+# authorized_keys, which stay on disk, unused (SSH-13). The KRL is always there: sshd refuses
+# every key while RevokedKeys names a file that is not (SSH-14).
+TrustedUserCAKeys {{ user_ca }}
+RevokedKeys {{ user_krl }}
+AuthorizedKeysFile none
+{% endif %}

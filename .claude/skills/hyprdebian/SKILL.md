@@ -62,9 +62,9 @@ R is read-only, U user-level, O owner-only. The man page of each command has its
 | `hd-network-render` | Writes the systemd-networkd files. | `-n` R; the rest O |
 | `hd-link-repo` | Shows or switches the repository and suite of apt; in an estate `--dev`/`--no-dev` switch between repo and repo-dev, without the anchors a URL copies the key with scp. | no arguments R; the rest O |
 | `hd-firmware` | Lists the firmware packages the hardware needs. | R; `--install` O |
-| `hd-harden` | Shows and hardens ssh, sysctl, modules, zfs and ufw; `--recpwd` sets the recovery password of the recovery rows, asked for on a terminal. | no options, `--json` R; the rest O |
+| `hd-harden` | Shows and hardens ssh (in an estate: certificates of the user CA alone), sysctl, modules, zfs and ufw; `--recpwd` sets the recovery password of the recovery rows, asked for on a terminal. | no options, `--json` R; the rest O |
 | `hd-zfs-passphrase` | Changes the passphrase of an encrypted ZFS pool; asks for it on a terminal. | O |
-| `hd-revocation-fetch` | Fetches the revocation lists of the Estate CA from `ca` and keeps only newer ones; its timer runs it every 15 minutes, once the anchors are in `/etc/hyprdebian/ca`. | `--status` R; the rest O |
+| `hd-revocation-fetch` | Fetches the revocation lists of the Estate CA from `ca` and keeps only newer ones, and ends the ssh connections a new user KRL revokes; its timer runs it every 15 minutes, once the anchors are in `/etc/hyprdebian/ca`. | `--status` R; the rest O |
 | `hd-enrol-system` | `/usr/lib/hd-base/hd-enrol-system`: the system's half of an enrolment, which `hd-manager enrol` and `push-keys` copy to a system and run there with sudo; never run by hand. | O |
 | `hd-estate-ssh` | `/usr/lib/hd-base/hd-estate-ssh`: writes the ssh config of the estate (sshd with the host certificate; `ssh_known_hosts` with the host CA and the client config that trusts `*.<domain>` only through it); the postinst, enrolment and `hd-estate-ssh.path` run it, never by hand. `journalctl -u hd-estate-ssh.service` R. | O |
 | `hd-cert-renew` | Renews the certificates of the Estate CA the system holds at two thirds of their lifetime; its timer runs it every 6 hours. | `--status` R; the rest O |

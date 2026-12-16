@@ -170,6 +170,24 @@ then runs as the user for the key handles of
 .BR key_handles ,
 which gets their login and upload certificates, see
 .BR hd-ssh-cert (1).
+Last, it logs in once more, apart from the
+.BR ControlMaster :
+the host only through the host CA of
+.B anchors
+and the host KRL of the issuer, the login only with a key handle of
+.B key_handles
+and its certificate
+.IB key -cert.pub
+of this system, never a password or a key alone.
+Only when that works does
+.B sudo hd-harden \-\-ssh
+run, after which the system takes certificates of the user CA alone, see
+.BR hd-harden (8).
+When it fails, nothing is hardened, the old login stays, and
+.B enrol
+says so and ends with an error; with an empty
+.B key_handles
+it says the system is not hardened.
 Run again on an enrolled system, it asks only for the identities of a role
 added later.
 .TP
@@ -283,7 +301,11 @@ The paths of the owner's FIDO2 key handles, each with its
 .IR .pub ,
 which
 .B enrol
-copies to systems with hd-desktop; the default is none.
+copies to systems with hd-desktop, and with which, and their certificates
+.IB key -cert.pub\fR,
+it logs in before it runs
+.BR "hd-harden \-\-ssh" ;
+the default is none.
 .PP
 For example, without sudo:
 .PP
@@ -309,6 +331,7 @@ The manager key.
 .BR hd-dashboard (7),
 .BR hd-ca (8),
 .BR hd-enrol-system (8),
+.BR hd-harden (8),
 .BR hd-agent (8),
 .BR hd-ssh-cert (1),
 .BR hd-config-update (1),

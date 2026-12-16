@@ -73,7 +73,31 @@ each where it runs and can reload, so they check client certificates against
 the new CRLs.
 sshd reads the KRLs at every login, apt the CRL file at every fetch.
 The nginx of the repository is not reloaded: it asks for no client
-certificate, so it reads no CRL file.
+certificate, so it reads no CRL file;
+.IP 5. 4
+after a new user KRL, ends the ssh connections to the system whose login
+the KRL revokes now, as sshd checks it only at a login.
+sshd logs every login with a key in the journal,
+.RI "Accepted publickey for " user " from " address " port " port " ssh2: " type " SHA256:" key\fR,
+for a certificate followed by
+.RI "ID " "Key ID" " (serial " n ") CA " type " SHA256:" "CA key"\fR,
+from
+.BR sshd-session ,
+the process that holds the connection, as root, until it ends.
+For each such line of the current boot whose key, certificate (by serial or
+Key ID of its CA) or CA key the new KRL revokes, as
+.B ssh\-keygen \-Q \-l
+lists it, the process of the line gets a
+.B SIGTERM
+when it still runs as root under the name
+.B sshd\-session
+(or
+.B sshd
+of an older OpenSSH) and started no later than a minute after the line, so a
+PID that was used again is left alone.
+That ends the connection with every session and forwarding on it; the journal
+names each one.
+Connections from this system to other hosts are left alone.
 .PP
 When the issuer cannot be reached, or does not answer with a list, it keeps
 the lists it holds, says so, and ends without an error: a missing or stale
@@ -88,8 +112,9 @@ Any user can run it.
 .SH EXIT STATUS
 0 when the lists were fetched, the system holds the newest already, the issuer
 could not be reached, or the system is not in an estate; 1 when the estate
-domain is not set, the issuer sent a list that is none, of this root, or a
-reload failed.
+domain is not set, the issuer sent a list that is none, of this root, a
+reload failed, or the connections that a new user KRL revokes could not be
+looked for.
 .SH FILES
 .TP
 .I /etc/hyprdebian/ca/estate-root.pem
@@ -114,7 +139,10 @@ what each run did.
 .BR hd-cert-renew (8),
 .BR hd-base (7),
 .BR hd-ca (7),
+.BR hd-harden (8),
 .BR ssh-keygen (1),
+.BR sshd (8),
+.BR journalctl (1),
 .BR update-ca-certificates (8)
 .SH AUTHOR
 Erik Van Hamme <erik.vanhamme@gmail.com>

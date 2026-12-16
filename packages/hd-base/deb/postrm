@@ -13,7 +13,8 @@ ESTATE_ROOT=/usr/local/share/ca-certificates/hyprdebian-estate-root.crt
 UNITS="hd-zfs-scrub.timer hd-zfs-trim.timer hd-up.timer hd-revocation-fetch.timer hd-cert-renew.timer
     hd-estate-ssh.path"
 # The files of hd-estate-ssh, which start with its mark.
-ESTATE_SSH_FILES="/etc/ssh/sshd_config.d/05-hd-host-certificate.conf /etc/ssh/ssh_config.d/20-hd-estate.conf
+ESTATE_SSH_FILES="/etc/ssh/sshd_config.d/05-hd-host-certificate.conf /etc/ssh/sshd_config.d/06-hd-user-ca.conf
+    /etc/ssh/ssh_config.d/20-hd-estate.conf
     /etc/ssh/ssh_known_hosts"
 ESTATE_SSH_MARK="# Written by hd-estate-ssh of hd-base"
 

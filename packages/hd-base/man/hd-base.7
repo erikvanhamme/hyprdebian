@@ -248,11 +248,15 @@ readable by it alone.
 .I /usr/lib/systemd/system/hd\-estate\-ssh.path
 Runs
 .BR hd-estate-ssh (8)
-whenever the host CA, the host KRL or the host certificate changes; the
-postinst runs it on every installation and upgrade too.
+whenever the host CA, the host KRL, the user CA, the user KRL or the host
+certificate changes; the postinst runs it on every installation and upgrade
+too.
 In an estate it writes
 .IR /etc/ssh/sshd_config.d/05\-hd\-host\-certificate.conf ,
 with which sshd offers only its Ed25519 host key with the host certificate,
+.IR /etc/ssh/sshd_config.d/06\-hd\-user\-ca.conf ,
+with which sshd takes the certificates of the user CA, checked against the
+user KRL,
 .IR /etc/ssh/ssh_known_hosts ,
 with the online and the standby host CA for
 .BI *. domain\fR,
@@ -645,6 +649,8 @@ and
 .BR hd-enrol-system .
 .TP
 .I /usr/share/hd-base/templates/hd\-estate\-sshd.conf.j2
+.TQ
+.I /usr/share/hd-base/templates/hd\-estate\-sshd\-user\-ca.conf.j2
 .TQ
 .I /usr/share/hd-base/templates/hd\-estate\-ssh.conf.j2
 .TQ

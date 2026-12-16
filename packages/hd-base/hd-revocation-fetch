@@ -24,15 +24,30 @@ their TLS contexts (REV-6). sshd reads the KRLs at every login, apt the CRL file
 nginx of the repository is not reloaded: it asks for no client certificate (REV-9), so it reads no
 CRL file.
 
+sshd checks the user KRL only at a login, so after a new user KRL it ends the ssh sessions whose
+login it revokes now (REV-10). sshd logs every login with a key in the journal, "Accepted publickey
+for <user> from <address> port <port> ssh2: <type> SHA256:<key>", with "ID <Key ID> (serial <n>) CA
+<type> SHA256:<CA key>" for a certificate, from the process that holds the connection for as long
+as it is open: sshd-session, the part that runs as root. Each login of the current boot whose key,
+certificate (by serial or Key ID) or CA key the new KRL revokes, and whose process still runs as
+root, under that name and started no later than a minute after the line, gets a SIGTERM, which ends
+the connection with every session and forwarding on it. Connections from this system to other hosts
+are left alone (ACC-9).
+
 When the issuer cannot be reached, it keeps the lists it has and says so (REV-7, RULE-6), and
 ends without an error. It ends with exit code 1 when the estate domain is not set or the issuer
 sent a list that is not one.
 """
 
 import argparse
+import collections
 import http.client
+import json
 import os
+import re
+import signal
 import ssl
+import subprocess
 import sys
 
 sys.dont_write_bytecode = True
@@ -42,13 +57,129 @@ from hyprdebian import estate  # noqa: E402
 # reload.
 CRL_UNITS = ["hd-dashboard.service", "hd-ca.service"]
 
+JOURNALCTL = "/usr/bin/journalctl"
+PROC = "/proc"
+# The names under which sshd logs a login: sshd-session since OpenSSH 9.8, sshd before. The process
+# that logs it holds the connection and runs as root until it ends.
+SSHD_NAMES = ("sshd-session", "sshd")
+ACCEPTED = re.compile(
+    r"^Accepted publickey for (?P<user>\S+) from (?P<address>\S+) port (?P<port>\d+) ssh2: "
+    r"(?P<type>\S+) (?P<key>SHA256:[A-Za-z0-9+/]+)"
+    r"(?: ID (?P<key_id>.*) \(serial (?P<serial>\d+)\) CA \S+ (?P<ca>SHA256:[A-Za-z0-9+/]+))?$")
+# How many seconds after its login line a process may have started and still count as the one that
+# logged it: the clock of the journal and the start time of a process differ by a little. A PID that
+# was used again later is never ended.
+START_SLACK = 60
+
+# A login of sshd from the journal: the PID that logged it, the time of the line (Unix seconds), and
+# what the line says.
+Login = collections.namedtuple("Login", "pid time user address port key key_id serial ca")
+
+
+def parse_login(message, pid, time):
+    """A Login from a line of sshd, or None when it is no login with a key."""
+    found = ACCEPTED.match(message)
+    if found is None:
+        return None
+    serial = found.group("serial")
+    return Login(pid, time, found.group("user"), found.group("address"), int(found.group("port")),
+                 found.group("key"), found.group("key_id"), None if serial is None else int(serial),
+                 found.group("ca"))
+
+
+def journal_logins(journalctl=JOURNALCTL):
+    """The logins with a key that sshd logged in the journal of this boot, oldest first."""
+    command = [journalctl, "--boot", "--quiet", "--no-pager", "--output=json",
+               "--output-fields=MESSAGE,_PID"] + [f"SYSLOG_IDENTIFIER={name}" for name in SSHD_NAMES]
+    logins = []
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          text=True, errors="replace") as process:
+        for line in process.stdout:
+            try:
+                entry = json.loads(line)
+                message, pid = entry["MESSAGE"], int(entry["_PID"])
+                time = int(entry["__REALTIME_TIMESTAMP"]) / 1e6
+            except (ValueError, KeyError, TypeError):
+                continue
+            if isinstance(message, str):
+                login = parse_login(message, pid, time)
+                if login is not None:
+                    logins.append(login)
+    return logins
+
+
+def boot_time(proc=PROC):
+    """The time of the boot, in Unix seconds, from btime of /proc/stat."""
+    with open(os.path.join(proc, "stat")) as f:
+        for line in f:
+            if line.startswith("btime "):
+                return int(line.split()[1])
+    raise OSError(f"{proc}/stat has no btime")
+
+
+def process_info(pid, proc=PROC, ticks=None):
+    """The name, the real uid and the start (Unix seconds) of a process, or None when it does not
+    run."""
+    ticks = ticks or os.sysconf("SC_CLK_TCK")
+    try:
+        with open(os.path.join(proc, str(pid), "stat")) as f:
+            stat = f.read()
+        with open(os.path.join(proc, str(pid), "status")) as f:
+            status = f.read()
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    name = stat[stat.index("(") + 1:stat.rindex(")")]
+    # The fields after the name start with the third, the state; the start time is the 22nd.
+    start = int(stat[stat.rindex(")") + 2:].split()[19])
+    uid = int(re.search(r"^Uid:\s+(\d+)", status, re.M).group(1))
+    return name, uid, boot_time(proc) + start / ticks
+
+
+def holds(login, proc=PROC, ticks=None, uid=0):
+    """True when the process of a login still holds its connection: it runs as root (the user of
+    sshd, uid) under a name of sshd and started no later than START_SLACK after the line."""
+    info = process_info(login.pid, proc, ticks)
+    if info is None:
+        return False
+    name, process_uid, start = info
+    return name in SSHD_NAMES and process_uid == uid and start <= login.time + START_SLACK
+
+
+def end_revoked_sessions(krl_path, logins=journal_logins, proc=PROC, kill=os.kill, ticks=None, uid=0):
+    """Ends the ssh connections to this system whose login the KRL in krl_path revokes (REV-10).
+    Returns the Logins it ended."""
+    krl = estate.krl_contents(krl_path)
+    ended = []
+    seen = set()
+    for login in logins():
+        if login.pid in seen:
+            continue
+        if not krl.revokes(login.key, login.serial, login.key_id, login.ca):
+            continue
+        if not holds(login, proc, ticks, uid):
+            continue
+        seen.add(login.pid)
+        try:
+            kill(login.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            continue
+        ended.append(login)
+    return ended
+
+
+def describe_login(login):
+    certificate = (f", Key ID {login.key_id}, serial {login.serial}" if login.key_id is not None
+                   else "")
+    return (f"{login.user} from {login.address} port {login.port} (PID {login.pid}, key "
+            f"{login.key}{certificate})")
+
 
 class Fetch:
     """One run, with the paths and the connection it uses, which the tests change."""
 
     def __init__(self, anchors=None, config_file=estate.CONFIG_FILE, store_file=estate.STORE_FILE,
                  address=None, port=estate.CA_PORT, update=estate.UPDATE_CA_CERTIFICATES,
-                 reload=estate.reload_units, out=sys.stdout):
+                 reload=estate.reload_units, end_sessions=end_revoked_sessions, out=sys.stdout):
         self.anchors = anchors or estate.Anchors()
         self.config_file = config_file
         self.store_file = store_file
@@ -56,6 +187,7 @@ class Fetch:
         self.port = port
         self.update = update
         self.reload = reload
+        self.end_sessions = end_sessions
         self.out = out
 
     def say(self, line):
@@ -130,6 +262,15 @@ class Fetch:
                 return 1
             if reloaded:
                 self.say(f"Reloaded {', '.join(reloaded)}.")
+        if estate.KRL["user"] in replaced and self.end_sessions is not None:
+            path = self.anchors.path(estate.KRL["user"])
+            try:
+                ended = self.end_sessions(path)
+            except (estate.EstateError, OSError) as error:
+                self.say(f"The ssh sessions of keys the new user KRL revokes cannot be ended: {error}")
+                return 1
+            for login in ended:
+                self.say(f"Ended the ssh connection of {describe_login(login)}: the user KRL revokes it.")
         if not replaced and not failed and not refused:
             self.say("The lists this system holds are the newest.")
         return 1 if failed else 0

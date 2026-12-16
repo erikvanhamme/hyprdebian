@@ -31,7 +31,11 @@ and sends it to the issuer at https://ca.<domain>/; the system never talks to th
 its enrolment. The certificates go back to the system, the script installs them with the rest,
 and apt-get update shows that the https source works; a system of 1.x is upgraded with hd-up. On a
 desktop, hd-ssh-cert renew then gets the owner's login and upload certificates of the key handles
-it copied.
+it copied. Last, enrol logs in once more the 2.0 way: the host checked only through the host CA of
+the anchors and the host KRL, the login only with a key handle of key_handles and its certificate
+<key>-cert.pub, no password and no key without a certificate. Only when that works does it run
+sudo hd-harden --ssh, which turns the authorized_keys and password logins off; when it does not,
+nothing is hardened, the old login stays and enrol says so.
 The other commands of the issuer are requests signed with the manager key in the same way (CA-9).
 """
 
@@ -101,6 +105,10 @@ SSH_KEYSCAN = "/usr/bin/ssh-keyscan"
 SSH = "/usr/bin/ssh"
 SCP = "/usr/bin/scp"
 HOST_KEY_TYPE = "ssh-ed25519"
+# The certificates of the login the 2.0 way (ENR-6, step 9): a host certificate of the Ed25519 host
+# key, and a user certificate of a key handle, never the key alone.
+HOST_CERTIFICATE_TYPE = "ssh-ed25519-cert-v01@openssh.com"
+USER_CERTIFICATE_TYPES = "ssh-ed25519-cert-v01@openssh.com,sk-ssh-ed25519-cert-v01@openssh.com"
 X509_TYPES = ["machine", "server"]
 KEY_TYPES = ["machine", "host", "server", "upload"]
 LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
@@ -497,6 +505,32 @@ def scan_host_key(address):
     raise Failure(f"ssh-keyscan found no Ed25519 host key at {address}.")
 
 
+def certificate_login_command(address, alias, directory, host_ca_keys, host_krl, key_handles, port=None):
+    """The ssh command of a login the 2.0 way (ENR-6, step 9), which runs true: the host only
+    through @cert-authority for alias with the host CA keys, checked against the host KRL, without
+    the known_hosts of the user or the system; the login only with a certificate <key>-cert.pub of
+    a key handle, without a password, a key alone or a ControlMaster. Writes its known_hosts into
+    directory."""
+    known_hosts = os.path.join(directory, "certificate_known_hosts")
+    with open(known_hosts, "w") as f:
+        f.write("".join(f"@cert-authority {alias} {key}\n" for key in host_ca_keys))
+    command = [SSH, "-F", "none", "-T", "-o", "ControlMaster=no", "-o", "ControlPath=none",
+               "-o", f"UserKnownHostsFile={known_hosts}", "-o", "GlobalKnownHostsFile=/dev/null",
+               "-o", "StrictHostKeyChecking=yes", "-o", f"HostKeyAlias={alias}", "-o", "CheckHostIP=no",
+               "-o", "UpdateHostKeys=no", "-o", f"HostKeyAlgorithms={HOST_CERTIFICATE_TYPE}",
+               "-o", f"RevokedHostKeys={host_krl}", "-o", "PreferredAuthentications=publickey",
+               "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
+               "-o", "IdentitiesOnly=yes", "-o", f"PubkeyAcceptedAlgorithms={USER_CERTIFICATE_TYPES}",
+               "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes"]
+    # ssh takes <key>-cert.pub next to each key by itself. A CertificateFile would not do: with the
+    # plain key types left out of PubkeyAcceptedAlgorithms, ssh would not pair it with its key.
+    for key in key_handles:
+        command += ["-i", key]
+    if port is not None:
+        command += ["-p", str(port)]
+    return command + ["--", address, "true"]
+
+
 class Remote:
     """ssh to one system over one ControlMaster. With host_key, the connections trust that key
     alone, from a known_hosts file of its own, and nothing else (ENR-6, step 2); without it, ssh
@@ -566,6 +600,11 @@ class Remote:
 
     def remove(self, folder):
         self.run(["rm", "-rf", folder])
+
+    def certificate_login(self, alias, host_ca_keys, host_krl, key_handles):
+        """A new login the 2.0 way, apart from the ControlMaster; returns its exit code."""
+        return subprocess.run(certificate_login_command(self.address, alias, self.directory, host_ca_keys,
+                                                        host_krl, key_handles)).returncode
 
     def close(self):
         if self.opened:
@@ -710,6 +749,37 @@ def summary(request, held, replace):
     return lines
 
 
+def host_ca_keys(settings):
+    """The keys of host-ca.pub of the anchors, without comments."""
+    with open(anchor_files(settings)[estate.SSH_CA["host"]], encoding="utf-8") as f:
+        lines = [line for line in f.read().splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    try:
+        return [estate.ssh_key_line(line) for line in lines]
+    except estate.EstateError:
+        raise Failure(f"{estate.SSH_CA['host']} of the anchors holds a line that is no ssh public key.") from None
+
+
+def harden_ssh(settings, remote, host, full_name, host_krl):
+    """ENR-6, step 9: a login the 2.0 way, and only when it works, sudo hd-harden --ssh. Raises
+    Failure when the login or the hardening fails; the old login stays then."""
+    if not settings["key_handles"]:
+        print(f"{host} is not hardened: key_handles is empty, so no login with a certificate of the owner "
+              "can be tried. Its old login stays; sudo hd-harden --ssh on it takes certificates alone.")
+        return
+    handles = [path for path in settings["key_handles"] if os.path.isfile(path + "-cert.pub")]
+    if not handles:
+        raise Failure(f"{host} is enrolled, but no key handle of key_handles has a certificate <key>-cert.pub "
+                      "here; nothing is hardened and the old login stays.")
+    print(f"Logging in on {host} with the owner's certificate, the host checked through the host CA alone.")
+    if remote.certificate_login(full_name, host_ca_keys(settings), host_krl, handles) != 0:
+        raise Failure(f"{host} is enrolled, but the login with the owner's certificate failed; nothing is "
+                      "hardened and the old login stays.")
+    if remote.sudo(["hd-harden", "--ssh"]) != 0:
+        raise Failure(f"{host} is enrolled and the login with a certificate works, but hd-harden --ssh "
+                      "failed on it; the old login stays.")
+    print(f"{host} takes ssh logins only with a certificate of the user CA now.")
+
+
 def is_1x(version):
     return isinstance(version, str) and version.split(".")[0] == "1"
 
@@ -817,6 +887,10 @@ def enrol(settings, host, address=None, dev=False, replace=False, ask=input, sca
             if remote.run(["hd-ssh-cert", "renew", *names]) != 0:
                 raise Failure(f"{host} is enrolled, but hd-ssh-cert renew failed on it; it runs again "
                               "at the next login.")
+
+        # 9. A new login the 2.0 way; only when it works, sshd takes certificates alone. The host
+        # KRL is the newest the issuer gave at step 3 or 6.
+        harden_ssh(settings, remote, host, full_name, os.path.join(staging, estate.KRL["host"]))
         print(f"Enrolled {full_name}.")
         return 0
     finally:

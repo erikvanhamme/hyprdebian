@@ -1,14 +1,15 @@
 #!/usr/bin/python3
-"""Writes the ssh config of the estate: the host certificate of sshd, and the client config and
-the host CA with which ssh trusts the hosts of the estate (SSH-1 to SSH-3, SSH-14).
+"""Writes the ssh config of the estate: the host certificate of sshd, the user CA with which sshd
+takes the owner's certificates, and the client config and the host CA with which ssh trusts the
+hosts of the estate (SSH-1 to SSH-3, SSH-14, ENR-6).
 
     hd-estate-ssh
 
 The package hd-base installs this as /usr/lib/hd-base/hd-estate-ssh. It is not run by hand: the
 postinst of hd-base runs it, the enrolment script hd-enrol-system runs it once the host
 certificate is installed, and hd-estate-ssh.path runs it through hd-estate-ssh.service whenever
-host-ca.pub, host.krl or the host certificate changes, as hd-ca init, hd-revocation-fetch and
-hd-cert-renew make them. Each run writes what the system has now, so running it again changes
+host-ca.pub, host.krl, user-ca.pub, user.krl or the host certificate changes, as hd-ca init,
+hd-revocation-fetch and hd-cert-renew make them. Each run writes what the system has now, so running it again changes
 nothing.
 
 It writes, from the jinja2 templates in TEMPLATE_DIR:
@@ -17,6 +18,13 @@ It writes, from the jinja2 templates in TEMPLATE_DIR:
                   host certificate; with a HostKey set sshd loads no other host key, and the
                   postinst of openssh-server makes no other one. Written once the estate root
                   is installed and the host key and its certificate are there.
+    USER_CA_CONF  TrustedUserCAKeys user-ca.pub and RevokedKeys user.krl: sshd takes the
+                  certificates of the user CA of the estate, the online and the standby CA key,
+                  next to the keys of an authorized_keys, so a login with the owner's
+                  certificate works before hd-harden --ssh turns the authorized_keys off
+                  (ENR-6, step 9). Written once the estate root is installed and user-ca.pub and
+                  user.krl are there: sshd refuses every key while RevokedKeys names a file that
+                  is not there (SSH-14).
     CLIENT_CONF   CanonicalizeHostname, CanonicalDomains <domain>, RevokedHostKeys host.krl, and
                   for *.<domain> StrictHostKeyChecking yes and UserKnownHostsFile none; followed
                   by the client settings of other packages, the jinja2 templates *.conf.j2 in
@@ -36,8 +44,8 @@ postrm.
 Without them it removes the files it wrote, so a system outside an estate keeps the ssh config of
 Debian, as in 1.x. A KNOWN_HOSTS it did not write, without its first line, is left alone then, and
 replaced when the estate needs it. Every file is written through a temporary file and a rename.
-A changed SSHD_CONF is checked with sshd -t, put back when sshd refuses it, and ssh.service is
-reloaded.
+After a change of SSHD_CONF or USER_CA_CONF sshd checks its config with sshd -t; when it refuses
+it, both are put back, and otherwise ssh.service is reloaded.
 """
 
 import argparse
@@ -57,6 +65,7 @@ CLIENT_DIR = "/usr/share/hd-estate-ssh/client.d"
 SSH_DIR = "/etc/ssh"
 HOST_KEY = "/etc/ssh/ssh_host_ed25519_key"
 SSHD_CONF = "/etc/ssh/sshd_config.d/05-hd-host-certificate.conf"
+USER_CA_CONF = "/etc/ssh/sshd_config.d/06-hd-user-ca.conf"
 CLIENT_CONF = "/etc/ssh/ssh_config.d/20-hd-estate.conf"
 KNOWN_HOSTS = "/etc/ssh/ssh_known_hosts"
 SSHD = "/usr/sbin/sshd"
@@ -97,7 +106,7 @@ class EstateSsh:
     def __init__(self, anchors=None, config_file=estate.CONFIG_FILE, template_dir=TEMPLATE_DIR,
                  client_dir=CLIENT_DIR, host_key=HOST_KEY, sshd_conf=SSHD_CONF, client_conf=CLIENT_CONF,
                  known_hosts=KNOWN_HOSTS, lock_dir=SSH_DIR, check=check_sshd, reload=reload_sshd,
-                 out=sys.stdout):
+                 out=sys.stdout, user_ca_conf=USER_CA_CONF):
         self.anchors = anchors or estate.Anchors()
         self.config_file = config_file
         self.templates = self.environment(template_dir)
@@ -105,6 +114,7 @@ class EstateSsh:
         self.client_templates = self.environment(client_dir)
         self.host_key = host_key
         self.sshd_conf = sshd_conf
+        self.user_ca_conf = user_ca_conf
         self.client_conf = client_conf
         self.known_hosts = known_hosts
         self.lock_dir = lock_dir
@@ -163,6 +173,18 @@ class EstateSsh:
         return self.render("hd-estate-sshd.conf.j2", host_key=self.host_key,
                            certificate=certificate), None
 
+    def user_ca_text(self):
+        """USER_CA_CONF as it should be, or None with the reason it is not wanted."""
+        if not self.anchors.installed():
+            return None, f"there is no estate root in {self.anchors.directory}"
+        user_ca = self.anchors.path(estate.SSH_CA["user"])
+        krl = self.anchors.path(estate.KRL["user"])
+        if not os.path.isfile(user_ca):
+            return None, f"there is no {user_ca}"
+        if not os.path.isfile(krl):
+            return None, f"there is no {krl}"
+        return self.render("hd-estate-sshd-user-ca.conf.j2", user_ca=user_ca, krl=krl), None
+
     def client_texts(self):
         """CLIENT_CONF and KNOWN_HOSTS as they should be, or None with the reason they are not
         wanted."""
@@ -214,26 +236,32 @@ class EstateSsh:
     # The run.
 
     def update_sshd(self):
-        """Writes or removes SSHD_CONF; checks it with sshd and reloads sshd after a change."""
-        text, reason = self.sshd_text()
-        old = read_text(self.sshd_conf)
-        if text is not None:
-            changed = self.put(self.sshd_conf, text)
-            if changed:
-                self.say(f"sshd offers only {self.host_key}, with its host certificate: "
-                         f"{self.sshd_conf}.")
-        else:
-            changed = self.remove(self.sshd_conf)
-            if changed:
-                self.say(f"Removed {self.sshd_conf}: {reason}.")
-        if not changed:
+        """Writes or removes SSHD_CONF and USER_CA_CONF; checks them with sshd and reloads sshd
+        after a change."""
+        drop_ins = [(self.sshd_conf, self.sshd_text,
+                     f"sshd offers only {self.host_key}, with its host certificate"),
+                    (self.user_ca_conf, self.user_ca_text,
+                     "sshd takes the certificates of the user CA of the estate")]
+        olds = {}
+        for path, text_of, what in drop_ins:
+            text, reason = text_of()
+            old = read_text(path)
+            if text is not None:
+                if self.put(path, text):
+                    olds[path] = old
+                    self.say(f"{what}: {path}.")
+            elif self.remove(path):
+                olds[path] = old
+                self.say(f"Removed {path}: {reason}.")
+        if not olds:
             return
         if not self.check():
-            if old is None:
-                os.remove(self.sshd_conf)
-            else:
-                estate.replace_file(self.sshd_conf, old, 0o644)
-            raise EstateSshError(f"sshd does not accept {self.sshd_conf}; the old config is back")
+            for path, old in olds.items():
+                if old is None:
+                    os.remove(path)
+                else:
+                    estate.replace_file(path, old, 0o644)
+            raise EstateSshError(f"sshd does not accept {', '.join(olds)}; the old config is back")
         self.reload()
 
     def update_client(self):
