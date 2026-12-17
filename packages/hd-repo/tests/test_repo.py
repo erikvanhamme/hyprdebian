@@ -366,6 +366,49 @@ class TestImportChecks(unittest.TestCase):
             self.check(both, None)
 
 
+class TestSignAgain(unittest.TestCase):
+    """hd-repo-key import signs the indices again when the subkey that signs changed: the first
+    subkey after 1.x, or a new one after a revocation, and not after a subkey that waits."""
+
+    def setUp(self):
+        self.key = load('hd_repo_key', HD_REPO_KEY)
+        self.dir = tempfile.mkdtemp(prefix='hd-repo-test-')
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.log = os.path.join(self.dir, 'log')
+        self.key.HD_REPO_UPDATE = os.path.join(self.dir, 'hd-repo-update')
+        with open(self.key.HD_REPO_UPDATE, 'w') as f:
+            f.write(f'#!/bin/sh\necho "$*" >> {self.log}\nexit ${{FAKE_STATUS:-0}}\n')
+        os.chmod(self.key.HD_REPO_UPDATE, 0o755)
+
+    def calls(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log) as f:
+            return f.read().splitlines()
+
+    def test_signs_again_only_on_a_change(self):
+        saved = sys.stdout
+        with open(os.devnull, 'w') as sys.stdout:
+            try:
+                self.assertEqual(self.key.sign_again(None, 'A' * 40), 0)
+                self.assertEqual(self.key.sign_again('A' * 40, 'A' * 40), 0)
+                self.assertEqual(self.key.sign_again('A' * 40, None), 0)
+                self.assertEqual(self.key.sign_again('A' * 40, 'B' * 40), 0)
+            finally:
+                sys.stdout = saved
+        self.assertEqual(self.calls(), ['--sign-only', '--sign-only'])
+
+    def test_signer(self):
+        now = int(time.time())
+        old = {'fingerprint': 'O' * 40, 'signs': True, 'revoked': False, 'secret': True,
+               'created': now - 300 * 86400, 'expires': now + 65 * 86400}
+        new = dict(old, fingerprint='N' * 40, created=now - 86400, expires=now + 364 * 86400)
+        self.assertIsNone(self.key.signer([], now))
+        self.assertEqual(self.key.signer([{'subkeys': [old]}], now), 'O' * 40)
+        self.assertEqual(self.key.signer([{'subkeys': [old, new]}], now), 'O' * 40)
+        self.assertEqual(self.key.signer([{'subkeys': [dict(old, revoked=True), new]}], now), 'N' * 40)
+
+
 class TestClient(unittest.TestCase):
     """hd-repo-update against a socket that answers as hd-repo-update@.service does."""
 

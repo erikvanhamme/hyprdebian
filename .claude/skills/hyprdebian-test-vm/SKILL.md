@@ -119,8 +119,22 @@ RAM. Every VM and its qemu threads stay off core 0 (host CPUs 0 and 8). The cons
   Secure Boot. `clean` is the snapshot right after hd-installer.
 - **`ca`** has no system: the snapshot `empty` of its blank disk, and an empty CD drive (`sda`) that
   boots after the disk, for the 2.0 ISO.
+- **The 2.0 estate**, snapshot `enrolled` of all six, from the run of ticket 47: every VM at 2.16,
+  enrolled and hardened, `mgr` with the manager key and the two test keys `id_key_a` and
+  `id_key_b` in `key_handles`. Start a test of 2.x from there instead of enrolling again.
 - **Test vault:** `local-testvm/vault/` (in `.gitignore`) stands in for the LUKS sticks. Never the
   real vault or a real stick.
+- **Logins after `hd-harden --ssh`:** a hardened VM takes certificates alone, so `estate.py ssh`
+  and `estate.py start`, which waits for ssh with the key of the tools, no longer get in (`start`
+  waits forever). Sign a login certificate for a key of beast with the user CA of the test vault,
+  `ssh-keygen -s local-testvm/vault/user-ca -I rsq@beast-tool -n rsq -V -5m:+30d key.pub`, and
+  use `ssh -F local-testvm/estate/ssh_config -o CertificateFile=key-cert.pub -i key <vm>`; boot
+  with `virsh -c qemu:///system start v2dot0-test-<vm>` and wait for that ssh. ufw `limit` on
+  22 resets quick reconnects ("kex_exchange_identification: Connection reset"): wait and retry.
+- **Moving clocks:** after a test with the clocks moved forward, the apt lists of each VM hold an
+  `InRelease` with a later `Date`, and apt keeps it and ignores the newer one: remove
+  `/var/lib/apt/lists/repo.hdtest.internal_*` and run `apt-get update` again; `repo` signs again
+  with `hd-repo-update --sign-only`.
 - **Uploads after the enrolment of `repo`:** `repo` takes only upload certificates and runs only
   `hd-repo-upload`, so `estate.py ssh --user repo` no longer works. For a test, sign one for a key
   of beast with the user CA of the test vault, as the issuer does:

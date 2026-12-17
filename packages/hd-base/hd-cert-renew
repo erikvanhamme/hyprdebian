@@ -157,7 +157,8 @@ class Renewal:
 
     def record(self, state, held, last=None):
         """Updates the entry of a certificate in the state from its file, and its last renewal
-        when given."""
+        when given. A file that holds another certificate than the entry, as after an enrolment
+        with --replace, drops the last renewal of the one before."""
         entry = state.get(held.certificate)
         if not isinstance(entry, dict):
             entry = {}
@@ -168,6 +169,8 @@ class Renewal:
             entry["error"] = str(error)
         else:
             entry.pop("error", None)
+            if last is None and entry.get("serial") not in (None, info["serial"]):
+                entry.pop("last_renewal", None)
             entry.update({"serial": info["serial"], "not_after": info["not_after"],
                           "renew_at": renew_at(info["not_before"], info["not_after"])})
             if "fingerprint" in info:

@@ -1080,9 +1080,9 @@ class Log:
         self.lines.append(line)
         return entry
 
-    def issue(self, type_, name, serial, time_=NOW, not_after=None, fingerprint=None, **fields):
+    def issue(self, type_, name, serial, time_=NOW, not_after=None, fingerprint=None, key=None, **fields):
         return self.add(time_, "issue", type=type_, name=name, serial=serial, fingerprint=fingerprint or serial,
-                        key="SHA256:" + serial, not_before=time_, not_after=not_after or time_ + 12 * 7 * 86400,
+                        key=key or "SHA256:" + serial, not_before=time_, not_after=not_after or time_ + 12 * 7 * 86400,
                         **fields)
 
 
@@ -1156,6 +1156,36 @@ class TestIssuanceLog(unittest.TestCase):
                                                               "fingerprint": "e" * 64}]), now=NOW + 90000)
         post(self.db, estate_report("mgr"), now=NOW + 91000)
         self.assertEqual(log_issues(self.db, NOW + 92000)[0], "ok")
+
+    def test_a_certificate_replaced_for_the_same_key_is_not_judged(self):
+        """enrol-key issues login and upload certificates that hd-ssh-cert renew replaces before
+        any report: a later reported certificate of the same type and key excuses them."""
+        self.log.issue("login", "erik@fido-a", "20", NOW, fingerprint="4" * 64, key="SHA256:k",
+                       authorised_by="manager:SHA256:m")
+        self.log.issue("upload", "erik@fido-a", "21", NOW, fingerprint="5" * 64, key="SHA256:k",
+                       authorised_by="manager:SHA256:m")
+        self.log.issue("login", "erik@fido-a", "22", NOW + 60, fingerprint="6" * 64, key="SHA256:k",
+                       authorised_by="machine:" + SERIAL)
+        self.log.issue("upload", "erik@fido-a", "23", NOW + 60, fingerprint="7" * 64, key="SHA256:k",
+                       authorised_by="machine:" + SERIAL)
+        # A login certificate of another key, issued later, excuses nothing.
+        self.log.issue("login", "erik@fido-b", "24", NOW + 60, fingerprint="8" * 64, key="SHA256:other",
+                       authorised_by="manager:SHA256:m")
+        dash.take_log(self.db, self.log.data(), NOW + 60)
+        post(self.db, estate_report(ssh_certificates=[{"path": "/home/erik/.ssh/id-cert.pub", "fingerprint": "6" * 64}]),
+             now=NOW + 120)
+        bad = [message for level, message in log_issues(self.db, NOW + 2 * 86400)[1] if level == "bad"]
+        self.assertEqual(bad, [
+            f"The upload certificate 21 of erik@fido-a, issued {dash.show_date(NOW)}, is used by no system",
+            f"The upload certificate 23 of erik@fido-a, issued {dash.show_date(NOW + 60)}, is used by no system",
+            f"The login certificate 24 of erik@fido-b, issued {dash.show_date(NOW + 60)}, is used by no system"])
+
+        # The upload certificate reported too: the first one is replaced, the later one in use.
+        post(self.db, estate_report(ssh_certificates=[{"path": "/home/erik/.ssh/id-cert.pub", "fingerprint": "6" * 64},
+                                                      {"path": "/home/erik/.ssh/id-upload-cert.pub", "fingerprint": "7" * 64}]),
+             now=NOW + 180)
+        bad = [message for level, message in log_issues(self.db, NOW + 2 * 86400)[1] if level == "bad"]
+        self.assertEqual(bad, [f"The login certificate 24 of erik@fido-b, issued {dash.show_date(NOW + 60)}, is used by no system"])
 
     def test_revoked_expired_and_earlier_certificates_are_not_judged(self):
         self.log.issue("machine", f"web.{DOMAIN}", "a1", NOW, system=f"web.{DOMAIN}")

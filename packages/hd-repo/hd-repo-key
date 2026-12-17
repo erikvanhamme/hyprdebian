@@ -9,7 +9,8 @@ transfer, as <name>-signing.age on the plain stick.
 
     hd-repo-key show               the subkeys, and the one that signs now
     hd-repo-key import <file>      take the subkeys of <name>-signing.age, with the passphrase
-                                   that age asks for; as root
+                                   that age asks for; as root. When the subkey that signs changes,
+                                   it signs the indices again with hd-repo-update --sign-only
     hd-repo-key current            print the fingerprint of the subkey that signs, for
                                    /usr/lib/hd-repo/update; as root or repo-sign
 
@@ -42,6 +43,7 @@ GPG = "/usr/bin/gpg"
 GPGCONF = "/usr/bin/gpgconf"
 AGE = "/usr/bin/age"
 RUNUSER = "/usr/sbin/runuser"
+HD_REPO_UPDATE = "/usr/bin/hd-repo-update"
 # The estate root, there once the host is enrolled; the keyrings are those of the enrolment then.
 ESTATE_ROOT = "/etc/hyprdebian/ca/estate-root.pem"
 KEYRINGS = {"repo": "/usr/share/keyrings/hyprdebian-archive-keyring.pgp",
@@ -105,6 +107,25 @@ def choose(subkeys, now):
     if lasting:
         return min(lasting, key=lambda subkey: subkey["created"])
     return max(usable, key=lambda subkey: subkey["expires"])
+
+
+def signer(keys, now):
+    """The fingerprint of the subkey that signs, of all the keys of the signing user, or None."""
+    active = choose([subkey for key in keys for subkey in key["subkeys"]], now)
+    return active["fingerprint"] if active is not None else None
+
+
+def sign_again(before, after):
+    """Signs the indices again when the import changed the subkey that signs: the first subkey of
+    a repository, still signed with the key of 1.x, or a new one after a revocation. Until then apt
+    of every enrolled system refuses the repository. Returns the exit status of the update, or 0."""
+    if after is None or after == before:
+        return 0
+    print(f"\nThe subkey that signs is now {after}: signing the indices again with it.")
+    status = subprocess.run([HD_REPO_UPDATE, "--sign-only"]).returncode
+    if status != 0:
+        print(f"hd-repo-key: signing again failed; run sudo hd-repo-update --sign-only.", file=sys.stderr)
+    return status
 
 
 def signer_command(arguments):
@@ -238,7 +259,9 @@ def import_(arguments):
         print(f"The primary key of the export is {primary}.")
         if input("Is it the primary key of the repository the vault printed? Type yes: ").strip() != "yes":
             raise RepoKeyError("nothing changed")
-    held = [key["fingerprint"] for key in signer_keys()]
+    before_keys = signer_keys()
+    before = signer(before_keys, now)
+    held = [key["fingerprint"] for key in before_keys]
     if held and held != [primary]:
         raise RepoKeyError(f"{SIGN_USER} holds the subkeys of another primary key, {', '.join(held)}")
     result = subprocess.run(signer_command(["--import"]), input=data, capture_output=True)
@@ -250,7 +273,8 @@ def import_(arguments):
     print(f"Took the subkeys {', '.join(subkey['fingerprint'] for subkey in subkeys)} of {name}, "
           f"primary key {primary}.")
     print()
-    return show(arguments)
+    status = show(arguments)
+    return sign_again(before, signer(signer_keys(), int(time.time()))) or status
 
 
 def main():

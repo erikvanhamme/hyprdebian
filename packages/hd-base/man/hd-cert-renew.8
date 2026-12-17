@@ -90,6 +90,10 @@ The serial, the end, the moment of renewal and the result of the last renewal
 of each certificate are kept in
 .I /var/lib/hd-cert-renew/state.json
 for the report.
+A certificate that another one replaced without a renewal, as at an enrolment
+with
+.BR \-\-replace ,
+loses the result of the renewal of the one before at the next run.
 .SH OPTIONS
 .TP
 .B \-\-status

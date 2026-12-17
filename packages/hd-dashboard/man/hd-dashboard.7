@@ -382,7 +382,13 @@ A log that could not be fetched for an hour is a warning.
 A certificate in the log that no report names a day after it was issued,
 while it is valid, is an error; certificates issued before the first fetch,
 or, for a system that reported an older format, before its first report of
-format 3, are not judged.
+format 3, are not judged, nor one that a later certificate of the same type
+and key replaced once a report names the later one, such as the login and
+upload certificates of
+.B hd-manager enrol-key
+that
+.B hd-ssh-cert renew
+replaces.
 Every enrolment and cut-off of the last
 .B history_days
 is a note.

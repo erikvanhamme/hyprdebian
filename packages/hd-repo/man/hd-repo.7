@@ -216,15 +216,20 @@ certificate, which
 renews (BLD-6); an expired one fails the upload until the next night after
 the renewal.
 The owner uploads with the upload certificate of a FIDO2 key (BLD-7).
-On a repository of 1.x,
+Before the enrolment,
 .B repo
 takes the keys of its
 .I authorized_keys
 and runs
 .B hd-repo-upload
 as a command;
+a repository of 1.x has no
+.BR hd-repo-upload ,
+and
 .B update-repo.py
-of 2.0 needs hd-repo 0.9 or later on the repository.
+of 2.0 then uploads the way of 1.x, to the inboxes and with
+.B hd-repo-update
+of 1.x, for the first upload of 2.0 in the move to 2.0.
 .SH SIGNING AGAIN EVERY DAY
 Each
 .I Release

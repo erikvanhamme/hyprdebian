@@ -73,6 +73,11 @@ It refuses the subkeys of another primary key than the one
 .B repo\-sign
 holds.
 An import also takes the revocations of the keyring in the export.
+When the import changes the subkey that signs, the first import on a
+repository of 1.x or a new subkey after a revocation, it signs the indices
+again with
+.BR "hd\-repo\-update \-\-sign\-only" ,
+so apt of the enrolled systems takes them.
 Run it as root, on the console.
 .TP
 .B current

@@ -177,6 +177,27 @@ class TestRenewal(Renewing):
                              out=out).status()
         self.assertRegex(out.getvalue(), r"machine: .*last renewal .*: failed \(the issuer refused")
 
+    def test_a_new_certificate_drops_the_failure_of_the_old(self):
+        """After a cut-off and an enrolment with --replace, the new certificates do not carry the
+        failed renewal of the revoked ones."""
+        self.cut_off()
+        self.assertEqual(self.run_at(9 * WEEK), 1)
+        path = self.path("client", "ca", "machine", "certificate.pem")
+        state_file = self.path("client", "state", "state.json")
+        with open(state_file) as f:
+            data = json.load(f)
+        # The serial of the certificate before: the file now holds another one.
+        data["certificates"][path]["serial"] = "0" * 40
+        with open(state_file, "w") as f:
+            json.dump(data, f)
+        self.assertEqual(self.run_at(0), 0, self.out.getvalue())
+        state = self.state()
+        self.assertEqual(state[path]["serial"], self.machine()["serial"])
+        self.assertNotIn("last_renewal", state[path])
+        # The host certificate is the same as before: its failure stays.
+        host = self.path("client", "ssh", "ssh_host_ed25519_key-cert.pub")
+        self.assertEqual(state[host]["last_renewal"]["result"], "failed")
+
     def test_unreachable(self):
         self.server.shutdown()
         self.server.server_close()

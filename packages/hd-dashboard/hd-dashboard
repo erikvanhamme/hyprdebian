@@ -1103,8 +1103,9 @@ def short_name(name, domain):
 def assess_log(db, now, domain, history_days):
     """Returns the state of the issuance log as (level, issues) (AUD-2): an error when the chain
     broke or went back, or for a certificate that no report names a day after it was issued, while
-    it is valid; a warning when the log could not be fetched for an hour; and a note for every
-    enrolment and cut-off of the last history_days days, the newest first.
+    it is valid, unless a later certificate of the same type and key is named; a warning when the
+    log could not be fetched for an hour; and a note for every enrolment and cut-off of the last
+    history_days days, the newest first.
 
     Certificates issued before the dashboard first fetched the log are not judged, nor those of a
     host that reported an older format from before its first report of format 3; those of a known
@@ -1139,6 +1140,18 @@ def assess_log(db, now, domain, history_days):
             else:
                 revoked_keys.add(entry.get("key"))
 
+    # The time of the newest certificate of each type and key that a report names. A certificate
+    # that a later one of the same type and key replaced before any report named it is not judged:
+    # the login and upload certificates that enrol-key issues, which hd-ssh-cert renew replaces on
+    # the desktops, or a renewal of the same ssh key right after another. Only the holder of the
+    # key can use such a certificate, and the key is in use; X.509 certificates get a new key with
+    # every renewal (CRT-3), so a rogue one never shares the key of one in use.
+    replaced = {}
+    for entry in entries:
+        if entry["event"] == "issue" and entry.get("fingerprint") in used and entry.get("key"):
+            kind = (entry.get("type"), entry.get("key"))
+            replaced[kind] = max(replaced.get(kind, entry["time"]), entry["time"])
+
     unreported = []
     waiting = set()
     notes = []
@@ -1153,6 +1166,8 @@ def assess_log(db, now, domain, history_days):
             continue
         if (entry.get("serial") in revoked_serials_ if entry.get("type") in X509_TYPES
                 else entry.get("key") in revoked_keys):
+            continue
+        if entry.get("key") and replaced.get((entry.get("type"), entry.get("key")), entry["time"] - 1) >= entry["time"]:
             continue
 
         # The host that should report it: the system it belongs to, or the one whose machine

@@ -46,6 +46,23 @@ upload = os.environ["FAKE_UPLOAD"]
 os.execve(upload, [upload], dict(os.environ, SSH_ORIGINAL_COMMAND=args[-1]))
 '''
 
+# A fake ssh to a repository of 1.x: hd-repo-upload is not there, and every other command runs in
+# the shell of repo, in its home with the inboxes, with /srv/hd-repo in the temporary folder.
+FAKE_SSH_1X = '''#!/usr/bin/python3
+import json, os, subprocess, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_SSH_LOG"], "a") as f:
+    f.write(json.dumps(args) + "\\n")
+if "-O" in args or "-N" in args:
+    sys.exit(0)
+command = args[-1]
+if command.split()[0] == "hd-repo-upload":
+    sys.exit(127)
+command = command.replace("/srv/hd-repo", os.environ["FAKE_SRV"])
+home = os.path.dirname(os.environ["FAKE_SRV"])
+sys.exit(subprocess.run(["sh", "-c", command], cwd=home).returncode)
+'''
+
 FAKE_UPDATE = '''#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_UPDATE_LOG"
 echo "==> updated"
@@ -366,17 +383,53 @@ class TestUpdateRepo(unittest.TestCase):
         self.assertIn(f"ssh repo@repo 'hd-repo-upload put trixie a_1_all.deb' < {deb}", result.stdout)
         self.assertFalse(os.path.exists(self.ssh_log))
 
-    def test_repository_without_hd_repo_upload(self):
-        missing = write(os.path.join(self.repo.dir, 'missing'), '#!/bin/sh\nexit 127\n', 0o755)
-        deb = self.deb('a_1_all.deb')
-        env_upload = self.repo.upload
-        self.repo.upload = missing
+    def test_repository_of_1x(self):
+        """A repository of 1.x has no hd-repo-upload, and repo a shell: the steps go as its shell
+        commands, the upload to the inbox and hd-repo-update of 1.x, over the one connection."""
+        write(os.path.join(self.bin, 'ssh'), FAKE_SSH_1X, 0o755)
+        write(os.path.join(self.bin, 'hd-repo-update'), FAKE_UPDATE, 0o755)
+        pool = os.path.join(self.repo.srv, 'pool', 'trixie', 'main')
+        write(os.path.join(pool, 'old_1_all.deb'), 'x')
+        old = self.deb('old_1_all.deb')
+        new = self.deb('new_2_amd64.deb', b'new package')
+        iso = write(os.path.join(self.build, 'hyprdebian-live-amd64.iso'), b'iso' * 1000)
+        env_srv = os.environ.get('FAKE_SRV')
+        os.environ['FAKE_SRV'] = self.repo.srv
         try:
-            result = self.run_update_repo('--host', 'repo', '--yes', f'trixie:{deb}')
+            result = self.run_update_repo('--host', 'repo', '--yes', '--only-new', '--iso', iso,
+                                          f'trixie,unstable:{old}', f'trixie,unstable:{new}')
         finally:
-            self.repo.upload = env_upload
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('needs hd-repo 0.9 or later', result.stderr)
+            if env_srv is None:
+                del os.environ['FAKE_SRV']
+            else:
+                os.environ['FAKE_SRV'] = env_srv
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('runs hd-repo of 1.x', result.stdout)
+        self.assertEqual(self.repo.files(), ['inbox/trixie/new_2_amd64.deb', 'inbox/unstable/new_2_amd64.deb',
+                                             'inbox/unstable/old_1_all.deb', 'srv/iso/SHA256SUMS',
+                                             'srv/iso/hyprdebian-live-amd64.iso'])
+        with open(os.path.join(self.repo.inbox, 'unstable', 'new_2_amd64.deb'), 'rb') as f:
+            self.assertEqual(f.read(), b'new package')
+        with open(os.path.join(self.repo.iso, 'SHA256SUMS')) as f:
+            self.assertEqual(f.read().split(), [hashlib.sha256(b'iso' * 1000).hexdigest(),
+                                                'hyprdebian-live-amd64.iso'])
+        self.assertEqual(self.repo.updates(), ['trixie unstable'])
+        self.assertIn('put unstable new_2_amd64.deb', result.stdout)
+        calls = self.ssh_calls()
+        self.assertIn('-N', calls[0])
+        self.assertEqual(calls[1][-1], 'hd-repo-upload list trixie')
+        self.assertIn('-O', calls[-1])
+        for call in calls[2:-1]:
+            self.assertNotIn('hd-repo-upload', call[-1])
+
+    def test_steps_of_1x(self):
+        connection = self.update_repo.Connection('repo')
+        connection.legacy = True
+        steps = self.update_repo.commands(connection, {}, 'live.iso', 'f' * 64)
+        self.assertEqual(steps[-1].command[-1], 'true')
+        self.assertEqual([step.words for step in self.update_repo.clean_commands(connection)],
+                         [['clean'], ['update', '--clean']])
+        self.assertEqual(self.update_repo.clean_commands(connection)[-1].command[-1], 'hd-repo-update')
 
     def test_upload_certificates(self):
         ssh = os.path.join(self.home, '.ssh')

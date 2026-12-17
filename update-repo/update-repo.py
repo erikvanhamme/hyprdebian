@@ -22,8 +22,12 @@ repo of an enrolled repository takes only an upload certificate, with the princi
 hd-repo-upload (BLD-7): every ~/.ssh/<key>-upload-cert.pub, or the ones of --certificate, goes to
 ssh with -o CertificateFile=..., with -i <key> when the private key is there. A login certificate,
 <key>-cert.pub, cannot upload. The build server needs none of them: its upload key is its
-id_ed25519, whose certificate id_ed25519-cert.pub ssh takes by itself. On a repository of 1.x,
-repo takes the keys of its authorized_keys and runs the same commands of hd-repo-upload.
+id_ed25519, whose certificate id_ed25519-cert.pub ssh takes by itself. On a repository that is
+not enrolled, repo takes the keys of its authorized_keys and runs the same commands of
+hd-repo-upload. A repository of 1.x has no hd-repo-upload at all: the first step, a list, gets
+127 from its shell, and every step then runs as the shell command of 1.x that does the same, an
+upload to the inbox with cat and hd-repo-update of 1.x. That is for the first upload of 2.0, to the
+repository of 1.x from which it and the first manager upgrade over the last HTTP (ENR-3).
 
     update-repo.py PACKAGE...             ask the host name, then upload and update
     update-repo.py --dry-run PACKAGE...   ask the host name, then only print the commands
@@ -80,8 +84,9 @@ UPLOAD_CERTIFICATE_SUFFIX = "-upload-cert.pub"
 # The exit status of a shell for a command that is not there: a repository without hd-repo-upload.
 NOT_FOUND = 127
 
-# A command of the upload, with the file that goes to its stdin, or None.
-Step = collections.namedtuple("Step", "command input")
+# A command of the upload, with the file that goes to its stdin, or None, and the words of
+# hd-repo-upload it does, which run_steps shows.
+Step = collections.namedtuple("Step", "command input words")
 
 
 class UpdateError(Exception):
@@ -162,10 +167,18 @@ class Connection:
         self.target = f"{REPO_USER}@{host}"
         self.options = list(options)
         self.folder = None
+        # A repository of 1.x, without hd-repo-upload: the steps run as commands of its shell.
+        self.legacy = False
 
     def command(self, *words):
-        """The ssh command of a step: hd-repo-upload with its words, over the master once open."""
+        """The ssh command of a step: hd-repo-upload with its words, over the master once open; on a
+        repository of 1.x the same step as a command of the shell of repo."""
+        if self.legacy:
+            return ["ssh", *self.options, self.target, legacy_command(words)]
         return ["ssh", *self.options, self.target, shlex.join([UPLOAD, *words])]
+
+    def step(self, words, input=None):
+        return Step(self.command(*words), input, list(words))
 
     def open(self):
         """Logs in once, as a master in the background that the steps share; it ends with close, or
@@ -179,6 +192,12 @@ class Connection:
             self.folder = None
             raise UpdateError(f"could not log in as {self.target}")
         self.options += ["-o", "ControlMaster=no", "-o", f"ControlPath={control}"]
+        probe = subprocess.run(self.command("list", SUITES[0]), stdin=subprocess.DEVNULL,
+                               capture_output=True)
+        if probe.returncode == NOT_FOUND:
+            self.legacy = True
+            print(f"The repository on {self.host} has no {UPLOAD}: it runs hd-repo of 1.x, and "
+                  "the upload goes the way of 1.x, as commands of the shell of repo.")
 
     def close(self):
         if self.folder is None:
@@ -186,6 +205,41 @@ class Connection:
         subprocess.run(["ssh", *self.options, "-O", "exit", self.target], capture_output=True)
         shutil.rmtree(self.folder, ignore_errors=True)
         self.folder = None
+
+
+def legacy_command(words):
+    """A step of hd-repo-upload as a command of the shell of repo on a repository of 1.x, which has
+    no hd-repo-upload. Only the one upload of the move to 2.0 needs it (ENR-3): the 2.0 packages
+    go to the repository of 1.x, from which it and the first manager upgrade. 1.x signs no
+    SHA256SUMS of the ISO, so update --sign-only does nothing there."""
+    action, args = words[0], list(words[1:])
+    q = shlex.quote
+    if action == "list":
+        return f"ls -1 -- {q(f'{REPO_DIR}/pool/{args[0]}/main')} 2>/dev/null || true"
+    if action == "put":
+        suite, name = args
+        upload = f"inbox/{suite}/.{name}.upload"
+        return f"cat > {q(upload)} && mv -f -- {q(upload)} {q(f'inbox/{suite}/{name}')}"
+    if action == "put-iso":
+        name, digest = args
+        upload = f".{name}.upload"
+        return (f"mkdir -p -- {q(ISO_DIR)} && cat > {q(f'{ISO_DIR}/{upload}')}"
+                f" && cd {q(ISO_DIR)}"
+                f" && echo {q(f'{digest}  {upload}')} | sha256sum -c --quiet"
+                f" && mv -f -- {q(upload)} {q(name)}"
+                f" && echo {q(f'{digest}  {name}')} > .SHA256SUMS.upload"
+                f" && mv -f .SHA256SUMS.upload SHA256SUMS")
+    if action == "update":
+        if args == ["--sign-only"]:
+            return "true"
+        if args == ["--clean"]:
+            return "hd-repo-update"
+        return shlex.join(["hd-repo-update", *args])
+    if action == "clean":
+        debs = " ".join(f"inbox/{suite}/*.deb" for suite in SUITES)
+        return (f"rm -f -- {debs} {' '.join(f'{REPO_DIR}/pool/{suite}/main/*.deb' for suite in SUITES)}"
+                f" && if [ -d {q(ISO_DIR)} ]; then find {q(ISO_DIR)} -mindepth 1 -delete; fi")
+    raise UpdateError(f"{action}: no such step")
 
 
 def published(connection, suite):
@@ -226,8 +280,8 @@ def clean_commands(connection):
     the folder of the ISO, which belong to repo, then the update with --clean, which removes the
     packages of the pools as the signing user and signs the empty indices."""
     return [
-        Step(connection.command("clean"), None),
-        Step(connection.command("update", "--clean"), None),
+        connection.step(["clean"]),
+        connection.step(["update", "--clean"]),
     ]
 
 
@@ -235,14 +289,14 @@ def commands(connection, per_suite, iso=None, digest=None):
     """The commands of the update: a put of each package into the inbox of each of its suites, the
     upload of the ISO, when there is one, then the update, which adds the packages and signs the
     indices and the SHA256SUMS of the ISO; with an ISO alone it only signs."""
-    steps = [Step(connection.command("put", suite, os.path.basename(deb)), deb)
+    steps = [connection.step(["put", suite, os.path.basename(deb)], deb)
              for suite, debs in per_suite.items() for deb in debs]
     if iso is not None:
-        steps.append(Step(connection.command("put-iso", os.path.basename(iso), digest), iso))
+        steps.append(connection.step(["put-iso", os.path.basename(iso), digest], iso))
     if per_suite:
-        steps.append(Step(connection.command("update", *per_suite), None))
+        steps.append(connection.step(["update", *per_suite]))
     elif iso is not None:
-        steps.append(Step(connection.command("update", "--sign-only"), None))
+        steps.append(connection.step(["update", "--sign-only"]))
     return steps
 
 
@@ -267,15 +321,15 @@ def get_host(args):
 def run_steps(steps):
     """Runs the commands one by one, and stops at the first that fails."""
     for step in steps:
-        words = shlex.split(step.command[-1])
-        print(f"\n{shlex.join(words[1:])}")
+        words = step.words
+        print(f"\n{shlex.join(words)}")
         if step.input is None:
             status = subprocess.run(step.command, stdin=subprocess.DEVNULL).returncode
         else:
             with open(step.input, "rb") as f:
                 status = subprocess.run(step.command, stdin=f).returncode
         if status != 0:
-            raise UpdateError(f"{shlex.join(words[1:3])} failed{missing_upload(status)}")
+            raise UpdateError(f"{shlex.join(words[:2])} failed{missing_upload(status)}")
 
 
 def clean(args, options):

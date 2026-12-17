@@ -176,9 +176,11 @@ An issue returns `Issued`: `certificate`, the PEM of the certificate and its int
 ## Setting up ca: hd-ca init
 The offline vault is opened only on the live ISO with the network unplugged (VLT-2), never on `ca`. What the issuer takes from it leaves the session as the export, `issuer.age` on the plain stick, which `hd-ca vault export` writes, see [Offline vault](../HyprDebian/Offline%20vault.md#init): a tar.gz of `root.pem`, `root-crl.pem`, every intermediate with its key, the online ssh CA keys `host-ca` and `user-ca` with their `.pub` files, and the `.pub` files of the standby keys for the anchors. Never `root.key` or a standby private key. `age -p` encrypts it under a passphrase of this one transfer: left empty, `age` makes one of 10 words and prints it, and the owner writes it down, takes it to the console of `ca`, and throws it away after `hd-ca init`. The vault passphrase is never typed on `ca`. The passphrase guards the private keys while they are on the plain stick, also in what a flash stick keeps of a deleted file; they are on `ca` anyway (CA-7).
 
-`ca` is installed fresh from a 2.0 ISO, with the host name `ca` and the estate domain of the vault as `domain` of `hd-network`. Then, on its console, with the plain stick at `/mnt/transfer` holding the export and the public keys of the managers in a file, one per line:
+`ca` is installed fresh from a 2.0 ISO, with the host name `ca` and the estate domain of the vault as `domain` of `hd-network`. The fresh system has no source of the HyprDebian repository, and the repository of the estate serves nothing before its own enrolment, which needs `ca`, so the package comes from the plain stick too. Then, on its console, with the plain stick at `/mnt/transfer` holding the export, `hd-ca_<version>_all.deb` of the build and the public keys of the managers in a file, one per line:
 ```
+sudo apt-get install /mnt/transfer/hd-ca_<version>_all.deb
 sudo hd-ca init /mnt/transfer/issuer.age --manager-keys /mnt/transfer/manager_keys
+sudo hd-harden --ufw
 ```
 
 It checks the host name, the domain of the system, the manager keys, the Ed25519 host key, and that the issuer has issued nothing yet, so it runs once; then `age -d` asks for the passphrase of the export, decrypts it in memory, never on a disk, and it checks that the root of the export is for the domain of the system and that the export holds nothing but the files above. Then (CA-15):
