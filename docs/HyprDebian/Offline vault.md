@@ -5,6 +5,8 @@ It is two LUKS2 USB sticks with the same files: stick 1 at home in the drawer, s
 
 The offline vault is opened only on a machine booted from the HyprDebian live ISO, with the network unplugged, about once a year (VLT-2); never on `ca` or another system of the estate, and the vault passphrase is never typed on one. Every step of a session is a command of this page, typed on the console of the live system; `hd-ca vault` does the steps on the keys, see `man 8 hd-ca` and [hd-ca](../packages/hd-ca.md). The live ISO has everything these commands need, see [Live cd](../Livecd/Overview.md): `cryptsetup`, `mkfs.ext4`, `openssl`, `ssh-keygen`, `age`, `qrencode`, `zbarimg` and `hd-ca`.
 
+The procedure [New offline vault](../Procedures/New%20offline%20vault.md) makes the offline vault of a new estate from the tasks in `docs/Procedures/Tasks`, which can be printed for the session.
+
 | Session | When | Steps |
 | --- | --- | --- |
 | Init | Once, at the bootstrap of an estate | [Setting up a stick](#setting-up-a-stick), [Init](#init), [The export for ca](#the-export-for-ca), [The paper copy](#the-paper-copy), [Copying stick 1](#copying-stick-1-to-a-new-stick) |
@@ -153,43 +155,40 @@ sudo hd-ca vault repo-init /mnt/vault
 ```
 
 It makes the Ed25519 primary key of each repository, `HyprDebian Repository` and `HyprDebian Dev Repository`, without an expiry date, and a first signing subkey of 1 year for each, and prints their fingerprints, and it builds the first [keyring package](#the-keyring-package), version 1. Write the fingerprints of the primary keys down: `hd-repo-key import` on a repository host before its enrolment asks to compare them. Then, in the same session:
-1. The anchors to the plain stick, `sudo hd-ca vault anchors /mnt/vault /mnt/transfer/anchors`, which now also hold the keyrings `hd-archive-keyring.pgp` and `hd-dev-archive-keyring.pgp` and the package `hd-archive-keyring_1_all.deb`. The first manager takes the keyrings with the other anchors and pushes them at every enrolment.
-2. [The export for a repository host](#the-export-for-a-repository-host), of each repository.
+1. The anchors to the plain stick, `sudo hd-ca vault anchors /mnt/vault /mnt/transfer/anchors`, which now also hold the package `hd-archive-keyring_1_all.deb`. The first manager takes it with the other anchors and pushes it at every enrolment until it has the package itself, from the repository, see [hd-manager](../packages/hd-manager.md#the-keyring-package).
+2. [The export for a repository host](#the-export-for-a-repository-host), of each repository, with the package.
 3. A new [paper copy](#the-paper-copy): it holds the primary keys.
 4. [Copy stick 1](#copying-stick-1-to-a-new-stick) to the stick that goes to work.
 
-On each repository host, before its enrolment, whose last step runs `apt-get update` against the repository, the subkey is imported with `sudo hd-repo-key import`, see [hd-repo](../packages/hd-repo.md#the-signing-subkeys). The repository of 1.x had a key of its own; the systems of 1.x stop trusting it at their enrolment.
+On each repository host, before its enrolment, whose last step runs `apt-get update` against the repository, the subkey is imported with `sudo hd-repo-key import`, which also adds the package to the repository, see [hd-repo](../packages/hd-repo.md#the-signing-subkeys). The repository of 1.x had a key of its own; the systems of 1.x stop trusting it at their enrolment.
 
 ### A new signing subkey
 Every year, at least 2 months before the subkey that signs expires, in the session of the [intermediate renewal](#intermediate-renewal) (BLD-2):
 ```
 sudo hd-ca vault repo-subkey /mnt/vault repo
 sudo hd-ca vault repo-subkey /mnt/vault repo-dev
-sudo hd-ca vault anchors /mnt/vault /mnt/transfer/anchors
 ```
 
-`repo-subkey` makes a new signing subkey of 1 year, signed by the primary key, removes the secret of the subkeys that have expired or are revoked from the vault, and builds the next version of the [keyring package](#the-keyring-package). The vault keeps the public keyring of each repository, the primary key with every subkey and revocation, which `anchors` writes with the package. After a restore from paper the vault has the primary keys but not the keyrings, see [Restoring from paper](#restoring-from-paper).
+`repo-subkey` makes a new signing subkey of 1 year, signed by the primary key, removes the secret of the subkeys that have expired or are revoked from the vault, and builds the next version of the [keyring package](#the-keyring-package). The vault keeps the public keyring of each repository, the primary key with every subkey and revocation, which goes into the package. After a restore from paper the vault has the primary keys but not the keyrings, see [Restoring from paper](#restoring-from-paper).
 
-Then:
-1. The new version of hd-archive-keyring, `hd-archive-keyring_<version>_all.deb` of the anchors, uploaded to both suites. The repository still signs with the old subkey, which the systems trust, and they install the package with their weekly `hd-up`.
-2. [The export for a repository host](#the-export-for-a-repository-host) of each repository, imported there with `sudo hd-repo-key import`. The repository host keeps signing with the old subkey until 30 days before it expires, then with the new one by itself; by then the new keyring has reached every system.
+Then [the export for a repository host](#the-export-for-a-repository-host) of each repository, imported there with `sudo hd-repo-key import`, which adds the new version of hd-archive-keyring to both suites. The repository still signs with the old subkey, which the systems trust, and they install the package with their weekly `hd-up`. The repository host keeps signing with the old subkey until 30 days before it expires, then with the new one by itself; by then the new keyring has reached every system. The anchors of the first manager need no new copy: once enrolled, it takes the package from the repository.
 
 ### A stolen signing subkey
 When a signing subkey, or the repository host with it, is stolen or lost:
 ```
 sudo hd-ca vault repo-revoke /mnt/vault repo <fingerprint of the subkey>
 sudo hd-ca vault repo-subkey /mnt/vault repo
-sudo hd-ca vault anchors /mnt/vault /mnt/transfer/anchors
+sudo hd-ca vault repo-export /mnt/vault repo /mnt/transfer
 ```
 
-`repo-revoke` asks to type the name of the repository, then revokes the subkey as compromised, removes its secret from the vault and builds the next version of the [keyring package](#the-keyring-package); `repo-subkey` builds another. A system that has the keyring with the revocation refuses everything the subkey signed, also what it signed before. Then:
-1. The new version of hd-archive-keyring, the `.deb` of the anchors, uploaded at once; the repository still signs it with the old subkey, which the systems still trust until they have the package. Have the systems take it with `hd-up`, or an upgrade job from the dashboard.
-2. [The export for a repository host](#the-export-for-a-repository-host), with the new subkey alone. Import it on the repository host, or on the new one, only once the new keyring has reached the systems: from then on only the new subkey signs, and a system with the old keyring refuses it.
+`repo-revoke` asks to type the name of the repository, then revokes the subkey as compromised, removes its secret from the vault and builds the next version of the [keyring package](#the-keyring-package); `repo-subkey` builds another. A system that has the keyring with the revocation refuses everything the subkey signed, also what it signed before. `repo-export` writes [the export for a repository host](#the-export-for-a-repository-host), with the new subkey alone, and the new version of hd-archive-keyring unencrypted next to it, `/mnt/transfer/hd-archive-keyring_<version>_all.deb`. A stolen subkey may sign a fake package, so the new keyring never comes through the repository. Then:
+1. On the manager, with the plain stick: `hd-manager push-keyring /mnt/transfer/hd-archive-keyring_<version>_all.deb all`, which installs it on the manager first and then on every enrolled system, each of which checks it against the package it has, see [hd-manager](../packages/hd-manager.md#push-keyring). A system that was off fails its next upgrade, which the dashboard shows; `push-keyring <host>` fixes it.
+2. On the repository host, or on the new one: `sudo hd-repo-key import` of the export, which adds the package to both suites and signs with the new subkey at once.
 
 The primary key is never revoked here: a stolen offline vault is a new estate.
 
 ### The keyring package
-The package [hd-archive-keyring](../packages/hd-archive-keyring.md) holds the public keyrings of both repositories. Only a session of the vault makes it, never the build of HyprDebian: `repo-init`, `repo-subkey` and `repo-revoke` build it with `dpkg-deb` on the live ISO, from the keyrings of the vault, with the next version, a whole number one higher than the last. The vault keeps the latest one, `repository/hd-archive-keyring_<version>_all.deb`, in place of the one before, and its name is the record of the version. `anchors` and the exports copy that file and never build it again: a build of the same version gives other bytes, which reprepro refuses, and both repositories must serve the same file. A session with two such steps makes two versions; the gap does no harm. `hd-ca vault show` prints the file name.
+The package [hd-archive-keyring](../packages/hd-archive-keyring.md) holds the public keyrings of both repositories. Only a session of the vault makes it, never the build of HyprDebian: `repo-init`, `repo-subkey` and `repo-revoke` build it with `dpkg-deb` on the live ISO, from the keyrings of the vault, with the next version, a whole number one higher than the last. The vault keeps the latest one, `repository/hd-archive-keyring_<version>_all.deb`, in place of the one before, and its name is the record of the version. `anchors` and the exports copy that file and never build it again: a build of the same version gives other bytes, which `hd-repo-key import` refuses, and both repositories must serve the same file. A session with two such steps makes two versions; the gap does no harm. `hd-ca vault show` prints the file name.
 
 ### The export for a repository host
 The repository host takes the signing subkeys of its repository from the vault, written to the plain stick:
@@ -197,12 +196,12 @@ The repository host takes the signing subkeys of its repository from the vault, 
 sudo hd-ca vault repo-export /mnt/vault repo /mnt/transfer
 ```
 
-`age` asks for a passphrase for this one transfer, as for [the export for ca](#the-export-for-ca): leave it empty and write the one it makes on a slip. It writes `/mnt/transfer/repo-signing.age` (`repo-dev-signing.age` for `repo-dev`): the public keyring of the repository and the secret subkeys that are valid, never the primary key, encrypted with `age -p`. It never overwrites an export that exists. On the console of the repository host:
+`age` asks for a passphrase for this one transfer, as for [the export for ca](#the-export-for-ca): leave it empty and write the one it makes on a slip. It writes `/mnt/transfer/repo-signing.age` (`repo-dev-signing.age` for `repo-dev`): a tar.gz of `keys.pgp`, the public keyring of the repository and the secret subkeys that are valid, never the primary key, and the [keyring package](#the-keyring-package), encrypted with `age -p`. It never overwrites an export that exists. The package also goes next to it, unencrypted, as it holds only public keys, for a push after a revocation; the export of the other repository finds the same file there. On the console of the repository host:
 ```
 sudo hd-repo-key import /mnt/transfer/repo-signing.age
 ```
 
-asks for the passphrase from the slip, checks the export against the keyring of the repository and imports the subkeys for the signing user. Then delete the export from the plain stick and throw the slip away.
+asks for the passphrase from the slip, checks the package against the one installed on the host and the subkeys against the keyring of the repository in the package, imports the subkeys for the signing user and adds the package to the repository. Then delete the export from the plain stick and throw the slip away.
 
 ## The export for ca
 The vault is never opened on `ca`. What the issuer takes from it goes there as the export, written to the plain stick in the session:
@@ -286,7 +285,7 @@ sudo hd-ca vault repo-subkey /mnt/vault repo
 sudo hd-ca vault repo-subkey /mnt/vault repo-dev
 ```
 
-Without a keyring, `repo-subkey` makes it from the primary key, with the new subkey alone; the keyring package comes with the second of them, once both repositories have a keyring. The systems lose the subkey the repository signs with now, and a revocation of before the restore is lost until that subkey expires, so the steps after it are those of [a stolen signing subkey](#a-stolen-signing-subkey).
+Without a keyring, `repo-subkey` makes it from the primary key, with the new subkey alone; the keyring package comes with the second of them, once both repositories have a keyring. The systems lose the subkey the repository signs with now, and a revocation of before the restore is lost until that subkey expires, so the steps after it are those of [a stolen signing subkey](#a-stolen-signing-subkey): `repo-export` of each repository, `hd-manager push-keyring <deb> all`, then the imports.
 
 ## The files of the offline vault
 | File | |
@@ -315,6 +314,6 @@ python3 packages/hd-ca/hd-ca vault repo-init local-testvm/vault
 python3 packages/hd-ca/hd-ca vault repo-export local-testvm/vault repo local-testvm/transfer
 ```
 
-The export goes to the test VM `ca`, which runs `hd-ca init` on it; `repo-signing.age` goes to the test VM `repo`, which runs `hd-repo-key import` on it. The keyring package of the test estate is the one of the test vault, which `anchors` writes.
+The export goes to the test VM `ca`, which runs `hd-ca init` on it; `repo-signing.age` goes to the test VM `repo`, which runs `hd-repo-key import` on it. The keyring package of the test estate is the one of the test vault, which `anchors` writes for the first manager and the export carries to `repo`.
 
 It holds test keys only. Never the real offline vault, never a real stick.

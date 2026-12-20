@@ -739,19 +739,42 @@ class TestRepositoryKeys(VaultTestCase):
         with self.assertRaisesRegex(hd_ca_vault.VaultError, "no valid signing subkey of repo"):
             self.vault.signing_archive("repo")
 
-    def test_anchors_have_the_keyrings_and_the_package(self):
+    def test_anchors_have_the_package(self):
         output = os.path.join(self.dir, "anchors")
         written = self.vault.anchors(output)
-        for name, file_name in hd_ca_vault.KEYRING_NAMES.items():
-            with open(os.path.join(output, file_name), "rb") as f:
-                self.assertEqual(f.read(), self.vault.repository_keyring(name))
-        # The stored package, byte for byte: never built again.
+        # The stored package, byte for byte: never built again. The keyrings go only in it.
         self.assertEqual(os.path.basename(written[-1]), "hd-archive-keyring_1_all.deb")
         self.assertEqual(self.read_bytes("repository/hd-archive-keyring_1_all.deb"),
                          self.read_bytes(written[-1]))
+        self.assertEqual(stat.S_IMODE(os.stat(written[-1]).st_mode), 0o644)
         self.assertEqual(sorted(os.listdir(output)),
-                         ["estate-root.pem", "hd-archive-keyring.pgp", "hd-archive-keyring_1_all.deb",
-                          "hd-dev-archive-keyring.pgp", "host-ca.pub", "user-ca.pub"])
+                         ["estate-root.pem", "hd-archive-keyring_1_all.deb", "host-ca.pub", "user-ca.pub"])
+
+    def test_signing_export_archive(self):
+        archive, subkeys, package = self.vault.signing_export_archive("repo")
+        self.assertEqual(package, os.path.join(self.path, "repository", "hd-archive-keyring_1_all.deb"))
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+            self.assertEqual(tar.getnames(), ["keys.pgp", "hd-archive-keyring_1_all.deb"])
+            self.assertEqual(tar.extractfile("keys.pgp").read(), self.vault.signing_archive("repo")[0])
+            # The stored package, byte for byte, the same in the export of repo-dev.
+            self.assertEqual(tar.extractfile("hd-archive-keyring_1_all.deb").read(), self.read_bytes(
+                "repository/hd-archive-keyring_1_all.deb"))
+        with tarfile.open(fileobj=io.BytesIO(self.vault.signing_export_archive("repo-dev")[0]), mode="r:gz") as tar:
+            self.assertEqual(tar.extractfile("hd-archive-keyring_1_all.deb").read(), self.read_bytes(
+                "repository/hd-archive-keyring_1_all.deb"))
+        self.assertEqual([subkey["fingerprint"] for subkey in subkeys], [self.made["repo"][1]["fingerprint"]])
+
+    def test_the_package_next_to_the_export(self):
+        output = os.path.join(self.dir, "transfer")
+        package = self.vault.keyring_package()[1]
+        path = hd_ca_vault.write_keyring_package(output, package)
+        self.assertEqual(self.read_bytes("repository/hd-archive-keyring_1_all.deb"), self.read_bytes(path))
+        # The export of the other repository writes the same file again.
+        self.assertEqual(hd_ca_vault.write_keyring_package(output, package), path)
+        with open(path, "ab") as f:
+            f.write(b"x")
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "is not the package of the vault"):
+            hd_ca_vault.write_keyring_package(output, package)
 
     def deb(self, *arguments):
         result = run(["dpkg-deb"] + list(arguments))
@@ -949,11 +972,20 @@ class TestRepositoryKeys(VaultTestCase):
                 os.write(terminal, PASSPHRASE.encode() + b"\n")
         os.waitpid(pid, 0)
         with open(os.path.join(self.dir, "plain"), "rb") as f:
-            self.assertEqual(f.read(), self.vault.signing_archive("repo")[0])
+            self.assertEqual(f.read(), self.vault.signing_export_archive("repo")[0])
+        # The package goes next to it, unencrypted; repo-dev of the same session writes the same.
+        self.assertEqual(self.read_bytes(os.path.join(transfer, "hd-archive-keyring_1_all.deb")),
+                         self.read_bytes("repository/hd-archive-keyring_1_all.deb"))
+        self.assertIn("hd-archive-keyring_1_all.deb next to it, unencrypted", output)
         status, output = run_in_terminal([sys.executable, HD_CA, "vault", "repo-export", self.path, "repo",
                                           transfer], PASSPHRASE)
         self.assertEqual(status, 1)
         self.assertIn("exists already", output)
+        status, output = run_in_terminal([sys.executable, HD_CA, "vault", "repo-export", self.path, "repo-dev",
+                                          transfer], PASSPHRASE)
+        self.assertEqual(status, 0, output)
+        self.assertEqual(sorted(os.listdir(transfer)),
+                         ["hd-archive-keyring_1_all.deb", "repo-dev-signing.age", "repo-signing.age"])
 
 
 if __name__ == "__main__":

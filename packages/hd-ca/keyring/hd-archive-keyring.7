@@ -57,29 +57,68 @@ the one on the systems.
 .SH ROLLOVER
 At least 2 months before a subkey expires, a new one is made in a session of
 the offline vault, with a new version of this package.
+The export of the session for the repository host carries the package, and
+.BR "hd\-repo\-key import" (8)
+on the repository host adds it to the repository, together with the new
+subkey.
 The repository still signs with the old subkey, so the systems take the new
 version with a normal upgrade, as
 .BR hd-up (8)
-does every week.
-The repository host takes the new subkey with
-.BR "hd\-repo\-key import" (8),
-and signs with it by itself from 30 days before the old one expires.
+does every week; the repository signs with the new subkey by itself from 30
+days before the old one expires.
 Nothing changes by hand on the systems.
-.PP
-A stolen or lost subkey is revoked in the offline vault and the revocation
+.SH REVOCATION
+A stolen or lost subkey is revoked in the offline vault, and the revocation
 comes with a new version of this package.
 A revoked subkey makes every signature it made invalid, whatever time the
 signature gives.
+The repository host signs with the new subkey at once after
+.BR "hd\-repo\-key import" ,
+which the systems do not know yet, so apt could not fetch the package that
+teaches them.
+So a manager pushes the package first, from the plain stick of the session,
+where the vault writes it unencrypted:
+.PP
+.RS
+.EX
+hd-manager push-keyring hd-archive-keyring_<version>_all.deb all
+.EE
+.RE
+.PP
+It installs the package on the manager first, then on every enrolled system;
+then
+.B hd\-repo\-key import
+runs on the repository host.
+A system that was off during the push fails its next upgrade; a push to that
+host alone fixes it.
 .SH ENROLMENT
-A system gets the keyrings with its enrolment from a manager, which pushes
-them with the anchors of the estate and installs this package after
-.BR "apt\-get update" ;
-from then on the package keeps them up to date, and a later enrolment leaves
-them alone.
+The package reaches a system only from a manager:
+.BR "hd\-manager enrol" (1)
+pushes it with the anchors of the estate, and
+.BR hd-enrol-system (8)
+installs it with
+.BR "dpkg \-i" ,
+before it writes the apt source.
+A manager that has the package pushes the one of the repository, downloaded
+right before the push; a manager without it, before its own enrolment, the
+one the vault session wrote with the anchors.
+Before
+.B dpkg \-i
+the system refuses a package that is not
+.BR hd-archive-keyring ,
+whose version is not a whole number, that holds anything but the two keyrings
+and this man page or has a maintainer script, a keyring with other than one
+primary key of version 4 or with a secret key, a primary key other than that
+of the installed package, or a version older than the installed one.
+The same version is left as it is.
+So a push brings only new subkeys and revocations of the keys the system
+trusts already.
 The live ISO and the installer hold no key of an estate, so the package is not
 on the ISO.
 .PP
-The enrolment removes the keyrings of HyprDebian 1.x,
+The enrolment and
+.B hd\-manager push\-keyring
+remove the keyrings of HyprDebian 1.x,
 .I /usr/share/keyrings/hyprdebian\-archive\-keyring.pgp
 and
 .IR hyprdebian\-dev\-archive\-keyring.pgp ,
@@ -87,6 +126,7 @@ when no package owns them.
 .SH SEE ALSO
 .BR hd-repo (7),
 .BR hd-repo-key (8),
+.BR hd-manager (1),
 .BR hd-link-repo (8),
 .BR hd-enrol-system (8),
 .BR hd-ca (8),

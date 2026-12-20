@@ -122,6 +122,10 @@ RAM. Every VM and its qemu threads stay off core 0 (host CPUs 0 and 8). The cons
 - **The 2.0 estate**, snapshot `enrolled` of all six, from the run of ticket 47: every VM at 2.16,
   enrolled and hardened, `mgr` with the manager key and the two test keys `id_key_a` and
   `id_key_b` in `key_handles`. Start a test of 2.x from there instead of enrolling again.
+  Snapshot `t02-done`, of the run of roles 02: every VM at hd-base 2.21 with `hd-archive-keyring`
+  4 of the repository keys that the test vault holds now, and `repo` signing with them. The steps
+  before it: `t02-base`, at 2.21 before the import, whose `repo` signs with the old repository
+  keys (their vault is `estate/vault-pre02`), and `t02-enrolled`, every VM with version 1.
 - **Test vault:** `local-testvm/vault/` (in `.gitignore`) stands in for the LUKS sticks. Never the
   real vault or a real stick.
 - **Logins after `hd-harden --ssh`:** a hardened VM takes certificates alone, so `estate.py ssh`
@@ -143,11 +147,12 @@ RAM. Every VM and its qemu threads stay off core 0 (host CPUs 0 and 8). The cons
   hd-repo-upload list unstable`. A key with `-n <login>` makes a login certificate, which `repo`
   refuses.
 - **Repository keys:** `hd-ca vault repo-init local-testvm/vault` gives the test vault the keys of
-  `repo` and `repo-dev` and `hd-archive-keyring` 1; `vault anchors` writes their keyrings and the
-  `.deb` of the keyring package, `vault repo-export` the export for `repo`, which takes it with
-  `sudo hd-repo-key import` before its enrolment. The keyring package is the `.deb` of the anchors,
-  never built anew: each `repo-subkey` or `repo-revoke` on the test vault makes the next version. A
-  test vault whose repository keys were made before hd-ca 0.5 has no package: make it again.
+  `repo` and `repo-dev` and `hd-archive-keyring` 1; `vault anchors` writes the `.deb` of the
+  keyring package, `vault repo-export` the export for `repo` with the package inside and next to
+  it, which `repo` takes with `sudo hd-repo-key import` before its enrolment; the import adds the
+  package to both suites. The keyring package is the `.deb` of the vault, never built anew: each `repo-subkey` or `repo-revoke` on the test vault makes the next version. A
+  test vault whose repository keys were made before hd-ca 0.5 has no package: make it again; an
+  export of before hd-ca 0.6 has no package, which `hd-repo-key import` refuses.
   Before a client is enrolled, `repo` needs 2.x, an enrolment and `sudo hd-harden --ufw`: the ufw
   of 1.x lets only 22 and 80 in, so apt of the client cannot reach 443.
 - **Permissions:** the owner gives them once; `estate.py` prints the commands when one is missing:

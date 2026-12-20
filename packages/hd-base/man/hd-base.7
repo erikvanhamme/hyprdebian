@@ -808,10 +808,13 @@ The work lock, which the commands that upgrade, back up and restore import as
 .TP
 .I /usr/lib/hd\-base/hd\-enrol\-system
 The system's half of an enrolment, which
-.B hd-manager enrol
-and
+.BR "hd-manager enrol" ,
 .B push-keys
-copy to the system and run there with sudo; see
+and
+.B push-keyring
+copy to the system and run there with sudo, and the checks of
+.BR hd-archive-keyring (7);
+see
 .BR hd-enrol-system (8).
 .TP
 .I /usr/lib/python3/dist\-packages/hyprdebian/estate.py

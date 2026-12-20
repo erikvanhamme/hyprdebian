@@ -4,16 +4,19 @@
 The package hd-base installs this as /usr/lib/hd-base/hd-enrol-system. It is not run from there:
 hd-manager enrol and push-keys copy the one of the manager's own hd-base with scp into a temporary
 folder in the home of the user they log in as, and run that copy with sudo, so a 1.x system runs
-the same script as a 2.x one. It uses only what 1.x has: python3 with jinja2, openssl and
-ssh-keygen.
+the same script as a 2.x one. It uses only what 1.x has: python3 with jinja2, openssl,
+ssh-keygen and dpkg.
 
     hd-enrol-system prepare <folder> --name <host> --domain <domain> [--replace]
     hd-enrol-system install <folder> [--dev]
     hd-enrol-system push-keys <folder>
+    hd-enrol-system check-keyring <deb> [--json]
+    hd-enrol-system install-keyring <deb>
 
 prepare checks the system and makes its new keys; it changes nothing else. It refuses when the
-host name of the system is not <host>, or when the estate domain in the key hd-network of
-/etc/hyprdebian/config.json is another one than <domain>. It finds the roles from the packages that
+host name of the system is not <host>, when the estate domain in the key hd-network of
+/etc/hyprdebian/config.json is another one than <domain>, or when the pushed package
+hd-archive-keyring does not pass the checks of check-keyring. It finds the roles from the packages that
 are installed (ROLE_PACKAGES) and makes the keys of the identities the system does not hold yet, in
 PENDING_DIR, root 0700: on a system without a valid machine certificate, or with --replace, every
 one of them, a machine key, a new Ed25519 host key, a server key with a role of SERVER_ROLES and an
@@ -29,9 +32,8 @@ user.krl), root-owned; the machine key and certificate, the server key and certi
 folder of its role, the new host key and its certificate with every old host key deleted and sshd
 reloaded, the upload key and certificate of hd-buildserver; manager_keys into the settings of
 hd-agent, hd-dashboard and hd-ca, those that are installed; the estate domain when it is not set;
-the estate root in the store of the system; the keyrings of the repositories, unless the package
-hd-archive-keyring holds them already, and it removes the keyrings of 1.x, OLD_KEYRINGS, when no
-package owns them; the apt settings APT_CONF,
+the estate root in the store of the system; the pushed package hd-archive-keyring, as
+install-keyring does, before the apt source; the apt settings APT_CONF,
 with which apt trusts only the estate root for repo.<domain> and repo-dev.<domain> and checks the
 CRL file (TLS-4), and the apt source hyprdebian.sources for https://repo.<domain>/, or
 https://repo-dev.<domain>/ with --dev; the
@@ -45,12 +47,25 @@ its roles finishes the rest of an enrolment.
 
 push-keys writes <folder>/manager_keys into the same settings, for hd-manager push-keys (ENR-12).
 
+check-keyring checks a package hd-archive-keyring and changes nothing; any user may run it. It reads
+the package with dpkg-deb and its keyrings with a small reader of OpenPGP packets, pgp_packets, and
+refuses a package that is not hd-archive-keyring, whose version is not a whole number from 1 up,
+that holds anything but the two keyrings and the man page or has a maintainer script, a keyring
+with other than exactly one primary key, a secret key, or a key of another version than 4, a primary
+key whose fingerprint is not that of the same keyring of the hd-archive-keyring installed on the
+system, or a version older than the installed one (BLD-2, D10 of the feature). The same version
+passes: install-keyring leaves it as it is. hd-repo-key import and hd-manager run it from
+/usr/lib/hd-base/hd-enrol-system, with --json for what they read.
+
+install-keyring runs the same checks, as root, installs the package with dpkg -i unless it is the
+version installed already, and removes the keyrings of 1.x, OLD_KEYRINGS, when no package owns them;
+hd-manager push-keyring pushes it with the package, as enrol does.
+
 The pushed folder holds what the manager sends:
 
     estate-root.pem, host-ca.pub, user-ca.pub     the anchors
     crl.pem, host.krl, user.krl                    the lists, fetched from ca by the manager
-    hd-archive-keyring.pgp                         the keyring of repo
-    hd-dev-archive-keyring.pgp                     the keyring of repo-dev
+    hd-archive-keyring_<version>_all.deb           the keyrings of repo and repo-dev
     manager_keys                                   one public manager key per line
     hyprdebian.sources.j2                          the template of the apt source
     hyprdebian-estate.apt.conf.j2                  the template of the apt settings
@@ -62,6 +77,7 @@ import base64
 import datetime
 import fcntl
 import hashlib
+import io
 import json
 import os
 import pwd
@@ -70,6 +86,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 sys.dont_write_bytecode = True
@@ -79,6 +96,8 @@ SSH_KEYGEN = "/usr/bin/ssh-keygen"
 SYSTEMCTL = "/usr/bin/systemctl"
 UPDATE_CA_CERTIFICATES = "/usr/sbin/update-ca-certificates"
 HD_ISSUE = "/usr/sbin/hd-issue"
+DPKG = "/usr/bin/dpkg"
+DPKG_DEB = "/usr/bin/dpkg-deb"
 
 # The paths on the system, below its root.
 CONFIG_FILE = "etc/hyprdebian/config.json"
@@ -95,11 +114,23 @@ UPLOAD_KEY = "var/lib/hd-buildserver/.ssh/id_ed25519"
 SOURCES = "etc/apt/sources.list.d/hyprdebian.sources"
 DEBIAN_SOURCES = "etc/apt/sources.list.d/debian.sources"
 APT_CONF = "etc/apt/apt.conf.d/60hyprdebian-estate"
-# The keyrings of the repositories, by role (BLD-3), and the package that keeps them up to date once
-# it is installed (BLD-2).
+# The keyrings of the repositories, by role (BLD-3), and the package that holds them (BLD-2): its
+# file, the man page it may hold besides, the folders, and what its control part may hold.
 KEYRINGS = {"repo": "usr/share/keyrings/hd-archive-keyring.pgp",
             "repo-dev": "usr/share/keyrings/hd-dev-archive-keyring.pgp"}
 KEYRING_PACKAGE = "hd-archive-keyring"
+KEYRING_DEB = re.compile(r"^hd-archive-keyring_[^_/]+_all\.deb$")
+KEYRING_VERSION = re.compile(r"^[1-9][0-9]*$")
+KEYRING_MANPAGE = "usr/share/man/man7/hd-archive-keyring.7.gz"
+KEYRING_FOLDERS = {"", "usr", "usr/share", "usr/share/keyrings", "usr/share/man", "usr/share/man/man7"}
+KEYRING_CONTROL = {"", "control", "md5sums"}
+MAINTAINER_SCRIPTS = {"preinst", "postinst", "prerm", "postrm", "config", "triggers"}
+# The tags of the OpenPGP packets (RFC 9580): the secret keys, which a keyring never holds, and the
+# public keys; only keys of version 4 are taken.
+SECRET_KEY_TAGS = {5: "secret key", 7: "secret subkey"}
+PUBLIC_KEY_TAG = 6
+PUBLIC_SUBKEY_TAG = 14
+KEY_VERSION = 4
 # The keyrings that hd-link-repo of 1.x wrote, which no package owns; they go with the enrolment.
 OLD_KEYRINGS = ["usr/share/keyrings/hyprdebian-archive-keyring.pgp",
                 "usr/share/keyrings/hyprdebian-dev-archive-keyring.pgp"]
@@ -323,16 +354,21 @@ class System:
 
     # What the system has.
 
-    def installed_packages(self):
-        """The names of the packages that dpkg has installed."""
+    def installed_versions(self):
+        """The packages that dpkg has installed, with their versions."""
         text = read_text(self.path(DPKG_STATUS)) or ""
-        installed = set()
+        installed = {}
         for paragraph in text.split("\n\n"):
             name = re.search(r"^Package: (\S+)$", paragraph, re.M)
             status = re.search(r"^Status: (.*)$", paragraph, re.M)
+            version = re.search(r"^Version: (\S+)$", paragraph, re.M)
             if name and status and status.group(1).split()[-1] == "installed":
-                installed.add(name.group(1))
+                installed[name.group(1)] = version.group(1) if version else None
         return installed
+
+    def installed_packages(self):
+        """The names of the packages that dpkg has installed."""
+        return set(self.installed_versions())
 
     def owned(self, relative):
         """Whether an installed package owns the file at the path relative to the root, as
@@ -426,6 +462,222 @@ class System:
         return end is None or end > self.now()
 
 
+# The package hd-archive-keyring
+
+def pgp_packets(data):
+    """The packets of OpenPGP data, a keyring, as (tag, body), in the old and the new format of
+    their headers (RFC 9580, section 4.2). Raises EnrolError on data that is not a series of whole
+    packets, or that uses partial lengths, which a keyring never does."""
+    packets = []
+    offset = 0
+    try:
+        while offset < len(data):
+            header = data[offset]
+            offset += 1
+            if not header & 0x80:
+                raise EnrolError("it is no OpenPGP data")
+            if header & 0x40:
+                tag = header & 0x3F
+                first = data[offset]
+                if first < 192:
+                    length, offset = first, offset + 1
+                elif first < 224:
+                    length, offset = ((first - 192) << 8) + data[offset + 1] + 192, offset + 2
+                elif first == 255:
+                    if offset + 5 > len(data):
+                        raise IndexError
+                    length, offset = int.from_bytes(data[offset + 1:offset + 5], "big"), offset + 5
+                else:
+                    raise EnrolError("it has a packet of partial lengths, which no keyring has")
+            else:
+                tag = (header >> 2) & 0x0F
+                size = {0: 1, 1: 2, 2: 4}.get(header & 0x03)
+                if size is None:
+                    raise EnrolError("it has a packet of an indeterminate length, which no keyring has")
+                if offset + size > len(data):
+                    raise IndexError
+                length, offset = int.from_bytes(data[offset:offset + size], "big"), offset + size
+            if offset + length > len(data):
+                raise IndexError
+            packets.append((tag, data[offset:offset + length]))
+            offset += length
+    except IndexError:
+        raise EnrolError("it ends in the middle of a packet") from None
+    return packets
+
+
+def keyring_primary(data, name):
+    """The fingerprint of the one primary key of a keyring, of version 4: SHA-1 of 0x99, the length
+    of the packet in 2 bytes and the packet (RFC 9580, section 5.5.4.2), in upper-case hex. Raises
+    EnrolError when the keyring holds a secret key, a key of another version, or other than one
+    primary key."""
+    primaries = []
+    try:
+        packets = pgp_packets(data)
+    except EnrolError as error:
+        raise EnrolError(f"{name} cannot be read: {error}") from None
+    for tag, body in packets:
+        if tag in SECRET_KEY_TAGS:
+            raise EnrolError(f"{name} holds a {SECRET_KEY_TAGS[tag]}")
+        if tag in (PUBLIC_KEY_TAG, PUBLIC_SUBKEY_TAG):
+            if not body or body[0] != KEY_VERSION:
+                raise EnrolError(f"{name} holds a key of version {body[0] if body else 'none'}; only version "
+                                 f"{KEY_VERSION} is taken")
+            if tag == PUBLIC_KEY_TAG:
+                if len(body) > 0xFFFF:
+                    raise EnrolError(f"{name} holds a primary key too long for version {KEY_VERSION}")
+                primaries.append(hashlib.sha1(b"\x99" + len(body).to_bytes(2, "big") + body).hexdigest().upper())
+    if len(primaries) != 1:
+        raise EnrolError(f"{name} holds {len(primaries)} primary keys, not one")
+    return primaries[0]
+
+
+def deb_part(deb, option):
+    """A part of a package as an open tar archive: --ctrl-tarfile or --fsys-tarfile of dpkg-deb."""
+    result = subprocess.run([DPKG_DEB, option, deb], capture_output=True)
+    if result.returncode != 0:
+        lines = result.stderr.decode(errors="replace").strip().splitlines()
+        raise EnrolError(f"{os.path.basename(deb)} is no package that dpkg-deb can read: "
+                         f"{lines[-1] if lines else 'exit code ' + str(result.returncode)}")
+    try:
+        return tarfile.open(fileobj=io.BytesIO(result.stdout), mode="r:")
+    except tarfile.TarError as error:
+        raise EnrolError(f"{os.path.basename(deb)} has a part that is no tar archive: {error}") from None
+
+
+def member_name(member):
+    name = member.name
+    while name.startswith("./"):
+        name = name[2:]
+    return name.rstrip("/") if name not in (".", "./") else ""
+
+
+def control_fields(text):
+    """The fields of a control file, without continuation lines."""
+    fields = {}
+    for line in text.splitlines():
+        match = re.match(r"^([A-Za-z0-9-]+):\s*(.*?)\s*$", line)
+        if match:
+            fields[match.group(1)] = match.group(2)
+    return fields
+
+
+def check_keyring(system, deb):
+    """Checks a package hd-archive-keyring against the one installed on the system, if any.
+    Returns its version, the fingerprints of the primary keys of its keyrings by file name, and the
+    version installed, or None. Raises EnrolError on a refusal."""
+    name = os.path.basename(deb)
+    if not os.path.isfile(deb):
+        raise EnrolError(f"there is no package {deb}")
+    with deb_part(deb, "--ctrl-tarfile") as control_part:
+        control = None
+        for member in control_part.getmembers():
+            entry = member_name(member)
+            if entry in MAINTAINER_SCRIPTS:
+                raise EnrolError(f"{name} has the maintainer script {entry}, and {KEYRING_PACKAGE} has none")
+            if entry not in KEYRING_CONTROL or (entry and not member.isfile()) or (not entry and not member.isdir()):
+                raise EnrolError(f"{name} holds {entry or member.name} in its control part, which "
+                                 f"{KEYRING_PACKAGE} does not")
+            if entry == "control":
+                control = control_part.extractfile(member).read().decode("utf-8", errors="replace")
+    if control is None:
+        raise EnrolError(f"{name} has no control file")
+    fields = control_fields(control)
+    if fields.get("Package") != KEYRING_PACKAGE:
+        raise EnrolError(f"{name} is the package {fields.get('Package')}, not {KEYRING_PACKAGE}")
+    if not KEYRING_VERSION.match(fields.get("Version", "")):
+        raise EnrolError(f"{name} has the version {fields.get('Version')}, not a whole number from 1 up")
+    version = int(fields["Version"])
+
+    wanted = {path: role for role, path in KEYRINGS.items()}
+    keyrings = {}
+    with deb_part(deb, "--fsys-tarfile") as data_part:
+        for member in data_part.getmembers():
+            entry = member_name(member)
+            if entry in KEYRING_FOLDERS and member.isdir():
+                continue
+            if entry in wanted and member.isfile():
+                keyrings[wanted[entry]] = data_part.extractfile(member).read()
+                continue
+            if entry == KEYRING_MANPAGE and member.isfile():
+                continue
+            raise EnrolError(f"{name} holds /{entry}, and {KEYRING_PACKAGE} holds only the two keyrings and "
+                             "its man page")
+    missing = [KEYRING_FILES[role] for role in KEYRINGS if role not in keyrings]
+    if missing:
+        raise EnrolError(f"{name} has no {' and no '.join(missing)}")
+    primaries = {KEYRING_FILES[role]: keyring_primary(keyrings[role], KEYRING_FILES[role]) for role in KEYRINGS}
+
+    installed = system.installed_versions().get(KEYRING_PACKAGE, False)
+    if installed is False:
+        return {"version": version, "keyrings": primaries, "installed": None}
+    if not KEYRING_VERSION.match(installed or ""):
+        raise EnrolError(f"the installed {KEYRING_PACKAGE} has the version {installed}, not a whole number")
+    installed = int(installed)
+    for role, path in KEYRINGS.items():
+        with open_installed(system, path) as f:
+            ours = keyring_primary(f.read(), f"the installed /{path}")
+        if primaries[KEYRING_FILES[role]] != ours:
+            raise EnrolError(f"the primary key {primaries[KEYRING_FILES[role]]} of {KEYRING_FILES[role]} in {name} is "
+                             f"not {ours}, that of the installed {KEYRING_PACKAGE}")
+    if version < installed:
+        raise EnrolError(f"{name} is version {version}, older than the installed {KEYRING_PACKAGE} {installed}")
+    return {"version": version, "keyrings": primaries, "installed": installed}
+
+
+def open_installed(system, path):
+    try:
+        return open(system.path(path), "rb")
+    except FileNotFoundError:
+        raise EnrolError(f"{KEYRING_PACKAGE} is installed, but /{path} is missing") from None
+
+
+def remove_old_keyrings(system):
+    """Removes the keyrings that hd-link-repo of 1.x wrote, OLD_KEYRINGS, when no package owns
+    them."""
+    for old in OLD_KEYRINGS:
+        if os.path.lexists(system.path(old)) and not system.owned(old):
+            os.unlink(system.path(old))
+            system.say(f"Removed the keyring of 1.x /{old}.")
+
+
+def install_keyring(system, deb):
+    """Checks the package hd-archive-keyring and installs it with dpkg -i, unless it is the
+    version installed already; removes the keyrings of 1.x. Returns what check_keyring found."""
+    checked = check_keyring(system, deb)
+    if checked["installed"] == checked["version"]:
+        system.say(f"{KEYRING_PACKAGE} {checked['version']} is installed already.")
+    else:
+        system.command([DPKG, "-i", deb])
+        system.say(f"Installed {KEYRING_PACKAGE} {checked['version']}"
+                   + (f" in place of {checked['installed']}." if checked["installed"] is not None else "."))
+    remove_old_keyrings(system)
+    return checked
+
+
+def pushed_keyring(folder):
+    """The path of the package hd-archive-keyring that the manager pushed into the folder."""
+    found = sorted(entry for entry in os.listdir(folder) if KEYRING_DEB.match(entry))
+    if not found:
+        raise EnrolError(f"the folder holds no {KEYRING_PACKAGE}_<version>_all.deb")
+    if len(found) > 1:
+        raise EnrolError(f"the folder holds {len(found)} packages {KEYRING_PACKAGE}, not one")
+    return os.path.join(folder, found[0])
+
+
+def keyring_lines(deb, checked):
+    lines = [f"{os.path.basename(deb)} passes the checks: {KEYRING_PACKAGE} {checked['version']}."]
+    for file_name, fingerprint in checked["keyrings"].items():
+        lines.append(f"  {file_name:<28}primary key {fingerprint}")
+    if checked["installed"] is None:
+        lines.append(f"  This system has no {KEYRING_PACKAGE}.")
+    elif checked["installed"] == checked["version"]:
+        lines.append("  This system has the same version, which install-keyring leaves as it is.")
+    else:
+        lines.append(f"  This system has version {checked['installed']}.")
+    return lines
+
+
 # prepare
 
 def check_name(name, domain):
@@ -465,6 +717,10 @@ def prepare(system, folder, name, domain, replace=False):
     root_pem = read_text(os.path.join(folder, ROOT))
     if root_pem is None:
         raise EnrolError(f"the folder holds no {ROOT}")
+    # A package that install would refuse stops the enrolment before the issuer is asked.
+    keyring = pushed_keyring(folder)
+    for line in keyring_lines(keyring, check_keyring(system, keyring)):
+        system.say(line)
     full_name = f"{name}.{domain}"
     packages = system.installed_packages()
     roles = system.roles(packages)
@@ -689,9 +945,8 @@ def install(system, folder, dev=False):
         raise EnrolError(f"this system is {system.hostname().split('.')[0]}, not {name}: nothing changed")
     pushed = read_pushed(folder)
     keys = read_manager_keys(os.path.join(folder, MANAGER_KEYS))
-    for file_name in KEYRING_FILES.values():
-        if not os.path.isfile(os.path.join(folder, file_name)):
-            raise EnrolError(f"the folder holds no {file_name}")
+    keyring = pushed_keyring(folder)
+    check_keyring(system, keyring)
     for template in (TEMPLATE, APT_TEMPLATE):
         if not os.path.isfile(os.path.join(folder, template)):
             raise EnrolError(f"the folder holds no {template}")
@@ -800,20 +1055,8 @@ def install(system, folder, dev=False):
     system.command([UPDATE_CA_CERTIFICATES])
     system.say("Put the estate root in the store of the system.")
     repo = f"https://{'repo-dev' if dev else 'repo'}.{domain}/"
-    # Once the package holds the keyrings, it keeps them up to date; a pushed copy could be older.
-    if KEYRING_PACKAGE in system.installed_packages():
-        system.say(f"Kept the keyrings of the repositories of {KEYRING_PACKAGE}.")
-    else:
-        for role, file_name in KEYRING_FILES.items():
-            with open(os.path.join(folder, file_name), "rb") as f:
-                keyring_path = system.path(KEYRINGS[role])
-                make_dir(os.path.dirname(keyring_path), 0o755)
-                write_file(keyring_path, f.read(), 0o644)
-        system.say("Installed the keyrings of the repositories.")
-    for old in OLD_KEYRINGS:
-        if os.path.lexists(system.path(old)) and not system.owned(old):
-            os.unlink(system.path(old))
-            system.say(f"Removed the keyring of 1.x /{old}.")
+    # The keyrings are files of the package alone, before the apt source names them (D10).
+    install_keyring(system, keyring)
     apt_conf = system.path(APT_CONF)
     make_dir(os.path.dirname(apt_conf), 0o755)
     write_file(apt_conf, render_apt_conf(folder, domain).encode("utf-8"), 0o644)
@@ -861,7 +1104,7 @@ def push_keys(system, folder):
 
 def main(arguments=None, system=None):
     parser = argparse.ArgumentParser(description="The system's half of an enrolment in the estate, "
-                                     "run with sudo by hd-manager enrol and push-keys.")
+                                     "run with sudo by hd-manager enrol, push-keys and push-keyring.")
     commands = parser.add_subparsers(dest="command", required=True)
     prepare_parser = commands.add_parser("prepare", help="check the system, make its new keys and write the request")
     prepare_parser.add_argument("folder")
@@ -873,20 +1116,34 @@ def main(arguments=None, system=None):
     install_parser.add_argument("--dev", action="store_true", help="link apt to the dev repository")
     push_parser = commands.add_parser("push-keys", help="write manager_keys into the settings")
     push_parser.add_argument("folder")
+    check_parser = commands.add_parser("check-keyring", help="check a package hd-archive-keyring; changes nothing")
+    check_parser.add_argument("deb")
+    check_parser.add_argument("--json", action="store_true", help="print what the checks found as JSON")
+    keyring_parser = commands.add_parser("install-keyring", help="check a package hd-archive-keyring and install it")
+    keyring_parser.add_argument("deb")
     args = parser.parse_args(arguments)
 
     system = system or System()
-    if system.root == "/" and os.geteuid() != 0:
+    # check-keyring changes nothing, and hd-manager runs it as the user.
+    if system.root == "/" and os.geteuid() != 0 and args.command != "check-keyring":
         print("hd-enrol-system: run it as root, with sudo", file=sys.stderr)
         return 1
-    folder = os.path.abspath(args.folder)
     try:
-        if args.command == "prepare":
-            prepare(system, folder, args.name, args.domain, args.replace)
+        if args.command == "check-keyring":
+            checked = check_keyring(system, os.path.abspath(args.deb))
+            if args.json:
+                print(json.dumps(checked))
+            else:
+                for line in keyring_lines(args.deb, checked):
+                    print(line)
+        elif args.command == "install-keyring":
+            install_keyring(system, os.path.abspath(args.deb))
+        elif args.command == "prepare":
+            prepare(system, os.path.abspath(args.folder), args.name, args.domain, args.replace)
         elif args.command == "install":
-            install(system, folder, args.dev)
+            install(system, os.path.abspath(args.folder), args.dev)
         else:
-            push_keys(system, folder)
+            push_keys(system, os.path.abspath(args.folder))
     except EnrolError as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

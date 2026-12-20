@@ -21,7 +21,9 @@ of the signing user
 cannot read them and never signs, see
 .BR hd-repo (7).
 .B hd-repo-key
-takes them from the export of the offline vault and shows them.
+takes them, with the package
+.BR hd-archive-keyring (7),
+from the export of the offline vault and shows them.
 .SH COMMANDS
 .TP
 .B show
@@ -33,13 +35,18 @@ holds, each with its fingerprint, its dates and its state:
 .BR expired ,
 .B revoked
 or
-.BR "no secret" .
+.BR "no secret" ,
+and the version of
+.BR hd-archive-keyring (7)
+it holds for the pools.
 It warns when the subkey that signs expires within 60 days and no other takes
 over.
 Run it as root.
 .TP
 .BI import " file"
-Takes the subkeys of
+Takes the subkeys and the package
+.B hd-archive-keyring
+of
 .IR file ,
 the
 .I repo\-signing.age
@@ -47,37 +54,50 @@ or
 .I repo\-dev\-signing.age
 that
 .B hd\-ca vault repo\-export
-wrote on the plain stick, into the gpg home of
-.BR repo\-sign .
+wrote on the plain stick.
 .BR age (1)
 asks for the passphrase of that transfer.
-The export is decrypted in memory and checked first: it must hold the subkeys
-of one primary key, without the secret of that primary, with at least one
-valid signing subkey, and the primary key must be in the keyring this host
-trusts for its repository,
-.I /usr/share/keyrings/hd\-dev\-archive\-keyring.pgp
+The export is decrypted in memory: a tar.gz of
+.IR keys.pgp ,
+the public keyring of the repository with the secret signing subkeys, and
+.IR hd\-archive\-keyring_<version>_all.deb ;
+an export of another form, or without the package, is refused.
+In this order it checks the package with
+.B hd\-enrol\-system check\-keyring
+of hd-base, see
+.BR hd-enrol-system (8),
+against the
+.B hd\-archive\-keyring
+installed on this host, if any; that the subkeys are of one primary key,
+without the secret of that primary, with at least one valid signing subkey,
+and that this primary key is the one of the keyring of this repository in the
+package,
+.I hd\-dev\-archive\-keyring.pgp
 on the host
 .BR repo\-dev ,
 else
-.IR /usr/share/keyrings/hd\-archive\-keyring.pgp .
-Before the enrolment of the host, without the estate root in
-.IR /etc/hyprdebian/ca ,
-it trusts no keyring there: it prints the fingerprint of the primary key and
-asks to type
+.IR hd\-archive\-keyring.pgp ;
+and on a host without
+.BR hd\-archive\-keyring ,
+before its enrolment, it prints the fingerprint of that primary key and asks
+to type
 .B yes
 after comparing it with the one the vault printed.
-So the subkey is taken before the enrolment, whose last step runs
-.B apt\-get update
-against the repository.
 It refuses the subkeys of another primary key than the one
 .B repo\-sign
-holds.
-An import also takes the revocations of the keyring in the export.
-When the import changes the subkey that signs, the first import on a
-repository of 1.x or a new subkey after a revocation, it signs the indices
-again with
-.BR "hd\-repo\-update \-\-sign\-only" ,
-so apt of the enrolled systems takes them.
+holds, a package older than the one
+.B repo\-sign
+holds, and another file of the same version; the same file is nothing to add.
+Then it imports the subkeys, with the revocations of the keyring, puts a newer
+package into
+.I /var/lib/hd\-repo\-sign/keyring
+in place of the one there, and runs
+.BR hd\-repo\-update ,
+which adds it to the pools of both suites and signs the indices, with a new
+subkey at once when the subkey that signs changed: the first import on a
+repository of 1.x, or a new subkey after a revocation.
+It never installs the package on this host, which gets it as every other
+system does.
 Run it as root, on the console.
 .TP
 .B current
@@ -102,22 +122,28 @@ In the vault session:
 and
 .BR "hd\-ca vault repo\-export" ;
 the subkey step makes a new version of
-.BR hd\-archive\-keyring .
+.BR hd\-archive\-keyring ,
+which goes into the export.
 .IP 2. 4
-That new version of
-.B hd\-archive\-keyring
-with the new keyrings is uploaded; the repository still signs it with the old
-subkey.
-.IP 3. 4
 On the repository host:
 .B sudo hd\-repo\-key import
-.IR /mnt/transfer/repo\-signing.age .
+.IR /mnt/transfer/repo\-signing.age ,
+which adds the package to the repository, still signed with the old subkey;
+the systems take it with their upgrade.
 .PP
 For a stolen subkey,
 .B hd\-ca vault repo\-revoke
-and a new subkey in the same session; the import on the repository host waits
-until the new keyring package has reached the systems, as from then on the
-new subkey alone signs.
+and a new subkey in the same session, and
+.BR repo\-export ,
+which also writes the package unencrypted on the plain stick.
+First
+.B hd\-manager push\-keyring
+.I deb
+.B all
+installs that package on every system, see
+.BR hd-manager (1);
+then the import on the repository host, which signs with the new subkey at
+once.
 .SH EXIT STATUS
 0 on success; 1 on an error, or for
 .B show
@@ -131,15 +157,20 @@ The gpg home of
 .BR repo\-sign ,
 with the subkeys.
 .TP
-.I /usr/share/keyrings/hd\-archive\-keyring.pgp
-.TQ
-.I /usr/share/keyrings/hd\-dev\-archive\-keyring.pgp
-The keyrings that an import is checked against.
+.I /var/lib/hd\-repo\-sign/keyring
+The package
+.B hd\-archive\-keyring
+of the last import, which every update adds to the pools.
+.TP
+.I /usr/lib/hd\-base/hd\-enrol\-system
+The checks of the package.
 .SH SEE ALSO
 .BR hd-repo (7),
 .BR hd-repo-update (1),
 .BR hd-archive-keyring (7),
 .BR hd-ca (8),
+.BR hd-manager (1),
+.BR hd-enrol-system (8),
 .BR age (1),
 .BR gpg (1)
 .SH AUTHOR

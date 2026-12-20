@@ -69,7 +69,7 @@ On any computer booted from the ISO stick, with the network unplugged, such as t
    sudo hd-ca vault export /mnt/vault /mnt/transfer
    sudo hd-ca vault repo-export /mnt/vault repo /mnt/transfer
    ```
-   The anchors with both keyrings and the keyring package `hd-archive-keyring_1_all.deb`, `issuer.age` for `ca` and `repo-signing.age` for `repo`. Write each passphrase that `age` makes on a slip of its own, marked `ca` or `repo`. Add `repo-dev` the same way when the estate gets one.
+   The anchors with the keyring package `hd-archive-keyring_1_all.deb`, `issuer.age` for `ca`, and `repo-signing.age` for `repo` with the same package next to it. Write each passphrase that `age` makes on a slip of its own, marked `ca` or `repo`. Add `repo-dev` the same way when the estate gets one.
 5. [The paper copy](../HyprDebian/Offline%20vault.md#the-paper-copy), and [copy stick 1](../HyprDebian/Offline%20vault.md#copying-stick-1-to-a-new-stick) to stick 2.
 6. [Close the offline vault](../HyprDebian/Offline%20vault.md#opening-and-closing-the-offline-vault) and shut the live system down.
 
@@ -164,18 +164,17 @@ curl --tlsv1.3 --cacert ~/anchors/estate-root.pem --fail -o /dev/null https://ca
    sudo hd-repo-key import /mnt/transfer/repo-signing.age
    sudo install -o repo -g repo -m 0600 /mnt/transfer/upload_key.pub /var/lib/hd-repo/.ssh/authorized_keys
    ```
-   `hd-repo-key import` asks for the passphrase of the slip `repo`, prints the fingerprint of the primary key and asks to type `yes` after comparing it with the one of the vault session. Delete `repo-signing.age` from the plain stick and throw the slip away.
-3. On the build computer, upload every package of the build, and the keyring package of the anchors to both suites:
+   `hd-repo-key import` asks for the passphrase of the slip `repo`, prints the fingerprint of the primary key of the package in the export and asks to type `yes` after comparing it with the one of the vault session. It adds `hd-archive-keyring` to both suites of the repository. Delete `repo-signing.age` from the plain stick and throw the slip away.
+3. On the build computer, upload every package of the build:
    ```
    make update-repo
-   python3 update-repo/update-repo.py trixie,unstable:/media/<stick>/anchors/hd-archive-keyring_1_all.deb
    ```
-   Each asks for the host name: `repo.<domain>`. The first ssh to `repo` asks for its host key: compare it with the banner. Before its enrolment `repo` takes the plain key and runs `hd-repo-upload` as the command, see [Uploads](../packages/hd-repo.md#uploads). The repository now holds `hd-archive-keyring`, which the enrolment of every system installs.
+   It asks for the host name: `repo.<domain>`. The first ssh to `repo` asks for its host key: compare it with the banner. Before its enrolment `repo` takes the plain key and runs `hd-repo-upload` as the command, see [Uploads](../packages/hd-repo.md#uploads). An upload never brings `hd-archive-keyring`, which only the import adds.
 4. On the manager, enrol `repo`, as in [part 3 of Installing and enrolling a new system](Installing%20and%20enrolling%20a%20new%20system.md#3-enrol):
    ```
    hd-manager enrol repo
    ```
-   There is no dashboard yet, so the cross-check of the issuance log only says so. It ends with `repo` not hardened, as `key_handles` is empty: that is step 9.
+   It pushes the keyring package of the anchors, as the manager has none yet. There is no dashboard yet, so the cross-check of the issuance log only says so. It ends with `repo` not hardened, as `key_handles` is empty: that is step 9.
 5. On `repo`, open port 443, which every other enrolment needs for its `apt-get update`:
    ```
    sudo hd-harden --ufw
@@ -205,7 +204,7 @@ From then on `repo` takes uploads with an upload certificate alone; its `authori
    ```
    hd-manager enrol <manager>
    ```
-   Compare the host key with its own banner. Then point `anchors` back at the default, `/etc/hyprdebian/ca`, which the enrolment filled:
+   Compare the host key with its own banner. The enrolment installs `hd-archive-keyring` on the manager too, so from now on it pushes the package of the repository, never the one of the anchors. Then point `anchors` back at the default, `/etc/hyprdebian/ca`, which the enrolment filled:
    ```
    hd-config-update hd-manager '{"manager_keys": ["<the line of ~/.ssh/hd-manager.pub>"]}'
    ```

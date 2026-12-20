@@ -3,8 +3,10 @@
 # with a FakeRemote in place of ssh, which runs the copy of hd-enrol-system that enrol pushed on a
 # fake root. The host key check, the summary, the refusal of a name with valid certificates and
 # --replace, a re-run for a role added later and one with every certificate held (ENR-8), the signing of the requests, hd-ssh-cert renew on a desktop, the login with a
-# certificate before hd-harden --ssh (step 9), and push-keys. The command of that login, with the real
-# ssh against an sshd of the user.
+# certificate before hd-harden --ssh (step 9), push-keys, and the package hd-archive-keyring: where
+# enrol and push-keyring get it, its checks before the issuer is asked, and push-keyring with a
+# package installed here first. The command of that login, with the real ssh against an sshd of the
+# user.
 
 import contextlib
 import importlib.machinery
@@ -23,10 +25,9 @@ import unittest
 import unittest.mock
 
 PACKAGES_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
-# What step 7 of enrol installs after apt-get update: the package that keeps the keyrings up to date.
-INSTALL_KEYRING = ["apt-get", "install", "--yes", "hd-archive-keyring"]
+UPDATE = ["apt-get", "update", "--error-on=any"]
 sys.path.insert(0, os.path.join(PACKAGES_DIR, 'hd-base', 'tests'))
-from estate_fixture import DOMAIN, Estate, FakeRoot  # noqa: E402
+from estate_fixture import DOMAIN, KEYRING, Estate, FakeRoot, keyring_deb, pgp_keyring  # noqa: E402
 
 
 def load(name, path):
@@ -73,7 +74,8 @@ class FakeRemote:
 
     def script(self, folder, arguments):
         module = load("pushed_enrol_system", os.path.join(folder, "hd-enrol-system"))
-        return module.main(list(arguments) + [folder], self.root.system(module, self.test.hostnames.get(self.root.name)))
+        self.test.scripts.append((self.root.name, list(arguments)))
+        return module.main(list(arguments), self.root.system(module, self.test.hostnames.get(self.root.name)))
 
     def sudo(self, arguments):
         self.sudo_commands.append(arguments)
@@ -124,12 +126,39 @@ class Manager(Estate):
         self.logins = []
         self.login_result = 0
         self.ssh_state = "off"
-        with open(self.path("ca-anchors", "hd-archive-keyring.pgp"), "wb") as f:
-            f.write(b"keyring\n")
-        with open(self.path("ca-anchors", "hd-dev-archive-keyring.pgp"), "wb") as f:
-            f.write(b"dev keyring\n")
+        self.scripts = []
+        # The package of the anchors, which the vault session wrote; the manager has no
+        # hd-archive-keyring of its own until manager_root gets it, and then downloads repo_deb.
+        keyring_deb(self.path("ca-anchors"), 1)
+        os.makedirs(self.path("repository"))
+        self.repo_deb = keyring_deb(self.path("repository"), 2)
+        self.downloads = 0
+        self.manager_root = FakeRoot(tempfile.mkdtemp(dir=self.dir), name="mgr")
+        enrol_system = load("manager_enrol_system", os.path.join(PACKAGES_DIR, "hd-base", "hd-enrol-system"))
+        self.manager_system = self.manager_root.system(enrol_system)
+        for name, value in (("has_keyring_package", self.manager_has_keyring), ("check_keyring", self.check_keyring),
+                            ("download_keyring", self.download_keyring)):
+            patcher = unittest.mock.patch.object(manager, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.enrol_module = enrol_system
         self.settings = {"url": "http://dash/", "key": self.manager_key, "manager_keys": [self.manager_public],
                          "anchors": self.path("ca-anchors"), "key_handles": []}
+
+    # The package hd-archive-keyring on the manager, its fake root manager_root.
+
+    def manager_has_keyring(self):
+        return "hd-archive-keyring" in self.manager_system.installed_packages()
+
+    def check_keyring(self, deb):
+        try:
+            return self.enrol_module.check_keyring(self.manager_system, deb)
+        except self.enrol_module.EnrolError as error:
+            raise manager.Failure(f"{os.path.basename(deb)} does not pass the checks of hd-enrol-system: {error}.")
+
+    def download_keyring(self, directory):
+        self.downloads += 1
+        return shutil.copy(self.repo_deb, directory)
 
     def new_root(self, name="client", **arguments):
         root = FakeRoot(tempfile.mkdtemp(dir=self.dir), name=name, **arguments)
@@ -171,8 +200,11 @@ class TestEnrol(Manager):
         self.assertTrue(root.exists("etc/hyprdebian/ca/machine/certificate.pem"))
         self.assertEqual({entry["type"]: entry["state"] for entry in self.issuer.certificates(f"client.{DOMAIN}")},
                          {"machine": "valid", "host": "valid"})
-        self.assertEqual(self.remotes[0].sudo_commands, [["apt-get", "update", "--error-on=any"], INSTALL_KEYRING,
-                                                         ["hd-up"]])
+        self.assertEqual(self.remotes[0].sudo_commands, [UPDATE, ["hd-up"]])
+        # The package of the anchors, as the manager has none, installed before the apt source.
+        self.assertIn("Pushing hd-archive-keyring 1, from", output)
+        self.assertIn(["/usr/bin/dpkg", "-i"], [command[:2] for command in root.commands])
+        self.assertEqual(root.read_bytes("usr/share/keyrings/hd-archive-keyring.pgp"), KEYRING)
         # The request is signed by the manager key and written into the log.
         requests = [entry for entry in self.issuer.chain().entries if entry["event"] == "request"]
         self.assertEqual(requests[-1]["kind"], "enrol")
@@ -249,7 +281,7 @@ class TestEnrol(Manager):
         self.new_root(version="2.3")
         result, output, _ = self.run_enrol("client", "yes", "yes")
         self.assertEqual(result, 0, output)
-        self.assertEqual(self.remotes[0].sudo_commands, [["apt-get", "update", "--error-on=any"], INSTALL_KEYRING])
+        self.assertEqual(self.remotes[0].sudo_commands, [UPDATE])
 
     def test_a_fingerprint_that_is_not_confirmed_stops(self):
         root = self.new_root()
@@ -344,7 +376,9 @@ class TestEnrol(Manager):
         self.assertEqual(root.read("etc/ssh/ssh_host_ed25519_key.pub"), host)
         self.assertTrue(root.exists("etc/apt/sources.list.d/hyprdebian.sources"))
         self.assertFalse(root.exists("etc/hyprdebian/ca/pending"))
-        self.assertEqual(self.remotes[-1].sudo_commands, [["apt-get", "update", "--error-on=any"], INSTALL_KEYRING])
+        self.assertEqual(self.remotes[-1].sudo_commands, [UPDATE])
+        # The same version of hd-archive-keyring again: nothing installed, no error.
+        self.assertIn("hd-archive-keyring 1 is installed already.", output)
         self.assertIn(f"Enrolled client.{DOMAIN}.", output)
 
     def test_a_rerun_not_confirmed_changes_nothing(self):
@@ -383,7 +417,6 @@ class TestEnrol(Manager):
         self.assertEqual(self.run_enrol("issuer", "yes", "yes")[0], 0)
         self.assertTrue(root.exists("var/lib/hd-ca/server/certificate.pem"))
         os.remove(root.path("etc/apt/sources.list.d/hyprdebian.sources"))
-        os.remove(root.path("usr/share/keyrings/hd-archive-keyring.pgp"))
         self.key_handles()
         requests = len(self.requests())
         result, output, _ = self.run_enrol("issuer", "yes", "yes")
@@ -391,8 +424,7 @@ class TestEnrol(Manager):
         self.assertEqual(len(self.requests()), requests)
         self.assertIn(f"https://repo.{DOMAIN}/", root.read("etc/apt/sources.list.d/hyprdebian.sources"))
         self.assertTrue(root.exists("usr/share/keyrings/hd-archive-keyring.pgp"))
-        self.assertEqual(self.remotes[-1].sudo_commands,
-                         [["apt-get", "update", "--error-on=any"], INSTALL_KEYRING, ["hd-harden", "--ssh"]])
+        self.assertEqual(self.remotes[-1].sudo_commands, [UPDATE, ["hd-harden", "--ssh"]])
 
     def test_a_rerun_asks_for_a_role_added_later(self):
         root = self.new_root(name="repo")
@@ -436,6 +468,223 @@ class TestEnrol(Manager):
         result, _, _ = self.run_enrol("client", "yes", "yes")
         self.assertIsInstance(result, manager.Failure)
         self.assertIn("manager_keys", str(result))
+
+
+class TestKeyringPackage(Manager):
+    """Where enrol gets the package hd-archive-keyring, and its checks before the issuer is asked."""
+
+    def test_a_manager_with_the_package_pushes_the_downloaded_one(self):
+        self.manager_root.install_deb(keyring_deb(self.dir, 1))
+        root = self.new_root(version="2.3")
+        result, output, _ = self.run_enrol("client", "yes", "yes")
+        self.assertEqual(result, 0, output)
+        self.assertEqual(self.downloads, 1)
+        self.assertIn("Pushing hd-archive-keyring 2, from the repository.", output)
+        self.assertEqual(root.system(self.enrol_module).installed_versions()["hd-archive-keyring"], "2")
+
+    def test_the_anchors_are_never_used_once_the_manager_has_the_package(self):
+        self.manager_root.install_deb(keyring_deb(self.dir, 1))
+        self.download_keyring = None
+
+        def broken(directory):
+            raise manager.Failure("apt-get download hd-archive-keyring failed: unable to locate it.")
+        with unittest.mock.patch.object(manager, "download_keyring", broken):
+            root = self.new_root(version="2.3")
+            result, _, questions = self.run_enrol("client", "yes", "yes")
+        self.assertIsInstance(result, manager.Failure)
+        self.assertIn("apt-get download hd-archive-keyring failed", str(result))
+        self.assertEqual(len(questions), 1)
+        self.assertFalse(root.exists("etc/hyprdebian/ca/pending"))
+
+    def test_the_newest_package_of_the_anchors(self):
+        keyring_deb(self.path("ca-anchors"), 10)
+        keyring_deb(self.path("ca-anchors"), 9)
+        root = self.new_root(version="2.3")
+        result, output, _ = self.run_enrol("client", "yes", "yes")
+        self.assertEqual(result, 0, output)
+        self.assertIn("Pushing hd-archive-keyring 10, from", output)
+        self.assertEqual(self.downloads, 0)
+
+    def test_a_downloaded_package_of_another_key_is_refused_here(self):
+        self.manager_root.install_deb(keyring_deb(self.dir, 1))
+        self.repo_deb = keyring_deb(self.path("repository"), 3, keyrings={
+            "hd-archive-keyring.pgp": pgp_keyring("other"), "hd-dev-archive-keyring.pgp": pgp_keyring("repo-dev")})
+        root = self.new_root(version="2.3")
+        result, _, _ = self.run_enrol("client", "yes", "yes")
+        self.assertIsInstance(result, manager.Failure)
+        self.assertIn("does not pass the checks of hd-enrol-system: the primary key", str(result))
+        self.assertFalse(root.exists("etc/hyprdebian/ca/pending"))
+
+    def test_a_refusal_in_prepare_sends_nothing_to_the_issuer(self):
+        # The system has a newer package than the one the manager pushes.
+        root = self.new_root(version="2.3")
+        root.install_deb(keyring_deb(self.dir, 5))
+        requests = [entry for entry in self.issuer.chain().entries if entry["event"] == "request"]
+        result, output, questions = self.run_enrol("client", "yes", "yes")
+        self.assertIsInstance(result, manager.Failure)
+        self.assertIn("nothing was sent to the issuer", str(result))
+        self.assertIn("older than the installed hd-archive-keyring 5", output)
+        self.assertEqual(len(questions), 1)
+        self.assertEqual([entry for entry in self.issuer.chain().entries if entry["event"] == "request"], requests)
+        self.assertFalse(root.exists("etc/hyprdebian/ca/pending"))
+
+
+class TestDownloadKeyring(unittest.TestCase):
+    """download_keyring runs apt-get update and download without root, with lists of its own and
+    the apt source of the estate alone, so old lists of this system never give an old package."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.sources = os.path.join(self.dir, "hyprdebian.sources")
+        with open(self.sources, "w") as f:
+            f.write("Types: deb\nURIs: https://repo.hdtest.internal/\n")
+        self.calls = os.path.join(self.dir, "calls")
+        os.makedirs(os.path.join(self.dir, "repository"))
+        self.package = keyring_deb(os.path.join(self.dir, "repository"), 3)
+        # A fake apt-get: records each call with the source parts it sees, and downloads the
+        # package into its folder; FAIL names the step that fails.
+        self.apt_get = os.path.join(self.dir, "apt-get")
+        with open(self.apt_get, "w") as f:
+            f.write(f"""#!/usr/bin/python3
+import os, re, shutil, sys
+arguments = sys.argv[1:]
+parts = [a.split("=", 1)[1] for a in arguments if a.startswith("Dir::Etc::SourceParts=")][0]
+step = [a for a in arguments if not a.startswith("-") and "=" not in a][0]
+with open({self.calls!r}, "a") as f:
+    f.write(" ".join(arguments) + " | " + ",".join(sorted(os.listdir(parts))) + "\\n")
+if os.environ.get("FAIL") == step:
+    print("E: The repository is not signed.", file=sys.stderr)
+    sys.exit(100)
+if step == "download":
+    shutil.copy({self.package!r}, os.getcwd())
+""")
+        os.chmod(self.apt_get, 0o755)
+        for name, value in (("APT_GET", self.apt_get), ("HYPRDEBIAN_SOURCES", self.sources)):
+            patcher = unittest.mock.patch.object(manager, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.folder = os.path.join(self.dir, "keyring")
+        os.makedirs(self.folder)
+
+    def read_calls(self):
+        with open(self.calls) as f:
+            return f.read().splitlines()
+
+    def test_update_then_download_with_lists_of_its_own(self):
+        path = manager.download_keyring(self.folder)
+        self.assertEqual(os.path.basename(path), "hd-archive-keyring_3_all.deb")
+        self.assertEqual(os.listdir(self.folder), ["hd-archive-keyring_3_all.deb"])
+        calls = self.read_calls()
+        self.assertEqual(len(calls), 2)
+        for call, step in zip(calls, ("update --error-on=any", "download hd-archive-keyring")):
+            arguments, parts = call.split(" | ")
+            self.assertTrue(arguments.endswith(step), call)
+            self.assertIn("Dir::Etc::SourceList=/dev/null", arguments)
+            self.assertIn("Dir::State::Lists=", arguments)
+            self.assertNotIn("Dir::State::Lists=/var", arguments)
+            self.assertIn("Dir::Cache=", arguments)
+            self.assertEqual(parts, "hyprdebian.sources")
+        # The temporary lists are gone.
+        state = [a for a in calls[0].split() if a.startswith("Dir::State::Lists=")][0].split("=", 1)[1]
+        self.assertFalse(os.path.exists(state))
+
+    def test_a_failed_update_downloads_nothing(self):
+        with unittest.mock.patch.dict(os.environ, {"FAIL": "update"}):
+            with self.assertRaises(manager.Failure) as raised:
+                manager.download_keyring(self.folder)
+        self.assertIn("apt-get update for hd-archive-keyring failed: E: The repository is not signed.", str(raised.exception))
+        self.assertIn("push-keyring takes the package of the plain stick", str(raised.exception))
+        self.assertEqual(len(self.read_calls()), 1)
+        self.assertEqual(os.listdir(self.folder), [])
+
+    def test_a_failed_download(self):
+        with unittest.mock.patch.dict(os.environ, {"FAIL": "download"}):
+            with self.assertRaises(manager.Failure) as raised:
+                manager.download_keyring(self.folder)
+        self.assertIn("apt-get download for hd-archive-keyring failed", str(raised.exception))
+
+    def test_without_the_apt_source(self):
+        os.unlink(self.sources)
+        with self.assertRaises(manager.Failure) as raised:
+            manager.download_keyring(self.folder)
+        self.assertIn("cannot be read", str(raised.exception))
+        self.assertFalse(os.path.exists(self.calls))
+
+
+class TestPushKeyring(Manager):
+    def enrolled(self, *names):
+        for name in names:
+            self.new_root(name=name, version="2.3")
+            self.assertEqual(self.run_enrol(name, "yes", "yes")[0], 0)
+        self.remotes = []
+        self.scripts = []
+
+    def push(self, targets, deb=None, install=None, hostname="mgr"):
+        installed = []
+
+        def install_here(path):
+            installed.append(os.path.basename(path))
+            module = load("here_enrol_system", os.path.join(PACKAGES_DIR, "hd-base", "hd-enrol-system"))
+            return module.main(["install-keyring", path], self.manager_root.system(module))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                code = manager.push_keyring(self.settings, targets, deb,
+                                            remote_class=lambda *a, **k: FakeRemote(self, *a, **k),
+                                            issuer=self.issuer_client(), domain=DOMAIN, now=int(time.time()),
+                                            install=install or install_here, hostname=hostname)
+            except manager.Failure as error:
+                code = error
+        return code, out.getvalue(), installed
+
+    def test_with_a_package_it_installs_here_first_and_leaves_this_system_out(self):
+        # ca, enrolled by hd-ca init, is in the issuance log too.
+        self.new_root(name="ca", packages=["hd-base", "hd-agent", "hd-ca"])
+        self.enrolled("mgr", "client", "web")
+        deb = keyring_deb(self.dir, 4)
+        code, output, installed = self.push(["all"], deb)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(installed, ["hd-archive-keyring_4_all.deb"])
+        self.assertEqual(self.manager_system.installed_versions()["hd-archive-keyring"], "4")
+        self.assertEqual([remote.address for remote in self.remotes], ["ca", "client", "web"])
+        for name in ("ca", "client", "web"):
+            self.assertEqual(self.roots[name].system(self.enrol_module).installed_versions()["hd-archive-keyring"], "4")
+        self.assertEqual(self.scripts[0][1][0], "install-keyring")
+        self.assertIn("Pushed hd-archive-keyring_4_all.deb to client.", output)
+
+    def test_a_package_refused_here_is_pushed_nowhere(self):
+        self.enrolled("client")
+        code, _, _ = self.push(["client"], keyring_deb(self.dir, 4), install=lambda path: 1)
+        self.assertIsInstance(code, manager.Failure)
+        self.assertIn("nothing was pushed", str(code))
+        self.assertEqual(self.remotes, [])
+
+    def test_without_a_package_it_pushes_the_one_enrol_takes(self):
+        self.enrolled("client")
+        self.manager_root.install_deb(keyring_deb(self.dir, 1))
+        code, output, installed = self.push(["client"])
+        self.assertEqual(code, 0, output)
+        self.assertEqual(installed, [])
+        self.assertEqual(self.downloads, 1)
+        self.assertEqual(self.roots["client"].system(self.enrol_module).installed_versions()["hd-archive-keyring"], "2")
+
+    def test_the_hosts_that_fail_are_named(self):
+        self.enrolled("client", "web")
+        # web has a newer package than the one pushed.
+        self.roots["web"].install_deb(keyring_deb(self.dir, 7))
+        code, output, _ = self.push(["client", "web"], keyring_deb(self.dir, 4))
+        self.assertEqual(code, 1, output)
+        self.assertIn("older than the installed hd-archive-keyring 7", output)
+        self.assertIn("Pushing hd-archive-keyring failed on web.", output)
+        self.assertEqual(self.roots["client"].system(self.enrol_module).installed_versions()["hd-archive-keyring"], "4")
+
+    def test_a_file_that_is_not_the_package(self):
+        other = os.path.join(self.dir, "keyring.deb")
+        shutil.copy(keyring_deb(self.dir, 4), other)
+        code, _, installed = self.push(["client"], other)
+        self.assertIsInstance(code, manager.Failure)
+        self.assertEqual(installed, [])
 
 
 class TestSshState(unittest.TestCase):

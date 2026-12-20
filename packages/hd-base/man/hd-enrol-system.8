@@ -16,12 +16,20 @@ hd-enrol-system \- the system's half of an enrolment in the estate
 .br
 .B hd-enrol-system push-keys
 .I folder
+.br
+.B hd-enrol-system check-keyring
+.I deb
+.RB [ \-\-json ]
+.br
+.B hd-enrol-system install-keyring
+.I deb
 .SH DESCRIPTION
 .B hd-enrol-system
 is not run by hand.
-.B hd-manager enrol
-and
+.BR "hd-manager enrol" ,
 .B hd-manager push-keys
+and
+.B hd-manager push-keyring
 copy the one of the hd-base of the manager, in
 .IR /usr/lib/hd-base/hd-enrol-system ,
 with
@@ -35,9 +43,16 @@ So a system of 1.x runs the same script as one of 2.x.
 It needs only
 .B python3
 with jinja2,
-.B openssl
+.BR openssl ,
+.B ssh-keygen
 and
-.BR ssh-keygen .
+.BR dpkg .
+.B hd-repo-key import
+and
+.B hd-manager
+also run
+.I /usr/lib/hd-base/hd-enrol-system check-keyring
+itself.
 .SH COMMANDS
 .TP
 .B prepare
@@ -49,7 +64,12 @@ or when the estate domain in the key
 of
 .I /etc/hyprdebian/config.json
 is set to another domain than
-.IR domain .
+.IR domain ,
+or when the pushed package
+.I hd-archive-keyring_<version>_all.deb
+does not pass the checks of
+.BR check-keyring ,
+so a refusal comes before the issuer is asked.
 It finds the roles of the system from its packages:
 .B hd-repo
 gives
@@ -154,19 +174,11 @@ those that are installed, and restarts the services of the last two; sets the
 estate domain when it is not set; puts the estate root in the store of the
 system with
 .BR update-ca-certificates ;
-installs the pushed keyrings of both repositories,
-.B repo
-and
-.BR repo\-dev ,
-in
-.IR /usr/share/keyrings ,
-unless
+installs the pushed package
 .BR hd-archive-keyring (7)
-is installed, whose keyrings it leaves alone; removes the keyrings of 1.x,
-.I /usr/share/keyrings/hyprdebian\-archive\-keyring.pgp
-and
-.IR hyprdebian\-dev\-archive\-keyring.pgp ,
-when no package owns them; writes
+as
+.B install-keyring
+does, with the keyrings of both repositories; writes
 .IR /etc/apt/apt.conf.d/60hyprdebian\-estate ,
 with which apt trusts only the estate root for
 .BI repo. domain
@@ -209,6 +221,45 @@ of
 into the settings as
 .B install
 does.
+.TP
+.B check-keyring
+Checks a package
+.BR hd-archive-keyring (7)
+against the one installed on the system, if any, and changes nothing; any user
+may run it.
+It reads the package with
+.B dpkg-deb
+and the keyrings with a small reader of OpenPGP packets, and refuses a
+package that is not
+.BR hd-archive-keyring ,
+whose version is not a whole number from 1 up, that holds anything but
+.IR /usr/share/keyrings/hd\-archive\-keyring.pgp ,
+.I /usr/share/keyrings/hd\-dev\-archive\-keyring.pgp
+and the man page, or has a maintainer script, a keyring with other than one
+primary key, a secret key or a key of another version than 4, a primary key
+whose fingerprint is not that of the same keyring of the installed package, or
+a version older than the installed one.
+The same version passes.
+It prints the version, the fingerprints of the primary keys and the version
+installed; with
+.B \-\-json
+the same as a JSON object with
+.BR version ,
+.B keyrings
+and
+.BR installed .
+.TP
+.B install-keyring
+Runs the checks of
+.BR check-keyring ,
+installs the package with
+.B dpkg \-i
+unless the same version is installed already, which is no error, and removes
+the keyrings of 1.x,
+.I /usr/share/keyrings/hyprdebian\-archive\-keyring.pgp
+and
+.IR hyprdebian\-dev\-archive\-keyring.pgp ,
+when no package owns them.
 .SH FILES
 .TP
 .I /etc/hyprdebian/ca/pending
@@ -224,4 +275,6 @@ and
 .BR hd-revocation-fetch (8),
 .BR hd-issue (8),
 .BR hd-estate-ssh (8),
+.BR hd-archive-keyring (7),
+.BR hd-repo-key (8),
 .BR hd-base (7)

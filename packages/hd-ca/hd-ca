@@ -44,8 +44,9 @@ Offline vault for the procedures.
                                  revoke a stolen or lost signing subkey, and a new
                                  hd-archive-keyring
     hd-ca vault repo-export <vault> <repo|repo-dev> <folder>
-                                 the signing subkeys for the repository host, <name>-signing.age,
-                                 encrypted with age -p under a passphrase of this one transfer
+                                 the signing subkeys and hd-archive-keyring for the repository
+                                 host, <name>-signing.age, encrypted with age -p under a
+                                 passphrase of this one transfer, and the package unencrypted
 """
 
 import argparse
@@ -254,14 +255,20 @@ def vault_repo_revoke(arguments):
 
 def vault_repo_export(arguments):
     vault = hd_ca_vault.Vault(arguments.vault)
-    archive, subkeys = vault.signing_archive(arguments.repository)
+    archive, subkeys, package = vault.signing_export_archive(arguments.repository)
+    target = os.path.join(arguments.folder, hd_ca_vault.SIGNING_EXPORT.format(name=arguments.repository))
+    if os.path.lexists(target):
+        raise hd_ca_vault.VaultError(f"{target} exists already")
     print("age asks for a passphrase for this one transfer: leave it empty and age makes one and\n"
           "prints it. Write it down for hd-repo-key import on the repository host; never the vault "
           "passphrase.")
     armour = hd_ca_vault.encrypt(archive, "the signing subkeys")
+    deb = hd_ca_vault.write_keyring_package(arguments.folder, package)
     path = hd_ca_vault.write_signing_export(arguments.folder, arguments.repository, armour)
-    print(f"Wrote {path}, with the public keyring of {arguments.repository} and the signing subkeys "
-          f"{', '.join(subkey['fingerprint'] for subkey in subkeys)}; never the primary key.")
+    print(f"Wrote {path}, with the public keyring of {arguments.repository}, the signing subkeys "
+          f"{', '.join(subkey['fingerprint'] for subkey in subkeys)} and {os.path.basename(package)}; "
+          "never the primary key.")
+    print(f"Wrote {deb} next to it, unencrypted, for hd-manager push-keyring after a revocation.")
 
 
 def print_summary(vault):
@@ -361,7 +368,8 @@ def main():
     step.add_argument("--yes", action="store_true", help="do not ask")
     step.set_defaults(run=vault_repo_revoke)
 
-    step = vault.add_parser("repo-export", help="write the signing subkeys for the repository host")
+    step = vault.add_parser("repo-export",
+                               help="write the signing subkeys and hd-archive-keyring for the repository host")
     step.add_argument("vault")
     step.add_argument("repository", choices=sorted(hd_ca_vault.REPOSITORIES))
     step.add_argument("folder")

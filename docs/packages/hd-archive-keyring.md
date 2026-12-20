@@ -11,18 +11,33 @@ Each holds the primary key of its repository, with its signing subkeys and their
 The package comes with the man page `man 7 hd-archive-keyring`.
 
 ## Rollover
-At least 2 months before a subkey expires, a new one is made in a session of the offline vault, with a new version of this package. The repository still signs with the old subkey, so the systems take the new version with a normal upgrade, as `hd-up` does every week. The repository host takes the new subkey with `hd-repo-key import`, and signs with it by itself from 30 days before the old one expires. Nothing changes by hand on the systems.
+At least 2 months before a subkey expires, a new one is made in a session of the offline vault, with a new version of this package. The export of the session for the repository host carries the package, and `hd-repo-key import` on the repository host adds it to the repository with the new subkey, see [hd-repo](hd-repo.md#the-signing-subkeys). The repository still signs with the old subkey, so the systems take the new version with a normal upgrade, as `hd-up` does every week; the repository signs with the new subkey by itself from 30 days before the old one expires. Nothing changes by hand on the systems.
 
-A stolen or lost subkey is revoked in the offline vault and the revocation ships the same way. The repository host takes the new subkey only once the new version of this package has reached the systems, as from then on it signs with the new subkey alone. A revoked subkey makes every signature it made invalid, whatever time the signature gives.
+## Revocation
+A stolen or lost subkey is revoked in the offline vault and the revocation comes with a new version of this package. A revoked subkey makes every signature it made invalid, whatever time the signature gives. After `hd-repo-key import` the repository host signs with the new subkey at once, which the systems do not know yet, so apt could not fetch the package that teaches them. So a manager pushes the package first, from the plain stick of the session, where `hd-ca vault repo-export` writes it unencrypted (BLD-2):
+```
+hd-manager push-keyring hd-archive-keyring_<version>_all.deb all
+```
+
+It installs the package on the manager first, then on every enrolled system, see [hd-manager](hd-manager.md#the-keyring-package); then `hd-repo-key import` runs on the repository host. A system that was off during the push fails its next upgrade, which the dashboard shows; `hd-manager push-keyring <host>` fixes it.
 
 ## Enrolment
-A system gets the keyrings with its enrolment from a manager, see [hd-manager](hd-manager.md#enrolment): the manager pushes them with the anchors of the estate, `hd-enrol-system` installs them, and after `apt-get update` the manager installs this package. From then on the package keeps them up to date, and a later enrolment leaves them alone. The enrolment also removes the keyrings of 1.x, `/usr/share/keyrings/hyprdebian-archive-keyring.pgp` and `hyprdebian-dev-archive-keyring.pgp`, which `hd-link-repo` of 1.x wrote, when no package owns them. The live ISO and the installer hold no key of an estate (ADR 0009), so the package is not on the ISO, and `hd-base` does not depend on it.
+The package reaches a system only from a manager, see [hd-manager](hd-manager.md#enrolment): the manager pushes it with the anchors of the estate, and `hd-enrol-system` installs it with `dpkg -i` before it writes the apt source, see [hd-base](hd-base.md#enrolment). A manager that has the package pushes the one of the repository, downloaded right before the push; a manager without it, before its own enrolment, the one the vault session wrote with the anchors. Before `dpkg -i` the system refuses a package that:
+
+- is not the package `hd-archive-keyring`;
+- has a version that is not a whole number from 1 up;
+- holds anything but the two keyrings and the man page, or has a maintainer script;
+- has a keyring with other than one primary key of version 4, or a secret key;
+- has a primary key other than that of the same keyring of the installed package, on a system that has it;
+- is older than the installed version.
+
+The same version is left as it is and is no error, as an enrolment run again pushes the version the system has. So a push brings only new subkeys and revocations of the keys the system trusts already, and every enrolment tries the path that a revocation needs. The enrolment and `push-keyring` also remove the keyrings of 1.x, `/usr/share/keyrings/hyprdebian-archive-keyring.pgp` and `hyprdebian-dev-archive-keyring.pgp`, which `hd-link-repo` of 1.x wrote, when no package owns them. The live ISO and the installer hold no key of an estate (ADR 0009), so the package is not on the ISO, and `hd-base` does not depend on it.
 
 ## Making the package
 Only a session of the offline vault makes the package, never the build of HyprDebian: it is not in `packages/`, and neither the root `Makefile` nor the build server builds it. `hd-ca vault repo-init`, `repo-subkey` and `repo-revoke` build it with `dpkg-deb` on the live ISO, from the public keyrings of both repositories in the vault, see [Offline vault](../HyprDebian/Offline%20vault.md#the-keyring-package):
 
 - The versions are whole numbers: the first is `1`, and every step that changes a keyring makes the next one. A session with two such steps makes two versions; the gap does no harm. After a restore of the vault from paper, the next version is one higher than the version on the systems, which `hd-ca vault restore` asks for.
-- The vault keeps the latest package, `repository/hd-archive-keyring_<version>_all.deb`; its file name is the record of the version. `hd-ca vault anchors` writes that file byte for byte, and nothing builds it again: a build of the same version gives other bytes, which reprepro refuses, and both repositories must serve the same file.
+- The vault keeps the latest package, `repository/hd-archive-keyring_<version>_all.deb`; its file name is the record of the version. `hd-ca vault anchors` and `repo-export` write that file byte for byte, and nothing builds it again: a build of the same version gives other bytes, and both repositories must serve the same file.
 - The package holds the two keyrings and the man page `man 7 hd-archive-keyring`, owned by root, with the time of the step, and no maintainer script.
 
 Its control file and man page are data of [hd-ca](hd-ca.md), installed as `/usr/share/hd-ca/keyring/control` and `/usr/share/hd-ca/keyring/hd-archive-keyring.7`, not as a man page of hd-ca: `ca` installs this package too, and the two would own the same file. The files involved are:

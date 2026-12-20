@@ -20,6 +20,7 @@ INBOX_DIR="${REPO_HOME}/inbox"
 SIGN_USER="repo-sign"
 SIGN_HOME="/var/lib/hd-repo-sign"
 GNUPGHOME="${SIGN_HOME}/gnupg"
+KEYRING_DIR="${SIGN_HOME}/keyring"
 SUITES=(trixie unstable)
 REPO_DIR="/srv/hd-repo"
 ISO_DIR="${REPO_DIR}/iso"
@@ -66,6 +67,8 @@ find "${REPO_DIR}" -xdev -path "${ISO_DIR}" -prune -o -exec chown -h "${SIGN_USE
 install -d -o "${REPO_USER}" -g "${SIGN_USER}" -m 0775 "${ISO_DIR}"
 chown -hR "${REPO_USER}:${SIGN_USER}" "${ISO_DIR}"
 install -d -o "${SIGN_USER}" -g "${SIGN_USER}" -m 0700 "${SIGN_HOME}" "${GNUPGHOME}"
+# The package hd-archive-keyring that hd-repo-key import holds for the pools.
+install -d -o "${SIGN_USER}" -g "${SIGN_USER}" -m 0755 "${KEYRING_DIR}"
 chown -R "${SIGN_USER}:${SIGN_USER}" "${SIGN_HOME}"
 
 for file in "${OLD_KEY_FILES[@]}"; do

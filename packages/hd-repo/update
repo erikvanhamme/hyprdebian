@@ -27,6 +27,11 @@ set -euo pipefail
 # writes, into iso/SHA256SUMS.gpg, a detached signature with the same subkey (TLS-8), which a
 # download checks with sqv against the keyring of the repository.
 #
+# The package hd-archive-keyring that hd-repo-key import holds in KEYRING_DIR goes into the pools of
+# both suites in every run, when a pool does not hold that file; --clean keeps it, so an empty
+# repository still serves the keyring to an enrolment. An inbox may not bring hd-archive-keyring:
+# only a session of the offline vault makes it.
+#
 # The subkey is the one hd-repo-key current names: of the valid subkeys that hd-repo-key import
 # took from the offline vault, the oldest that is valid for more than 30 more days, so a new
 # subkey takes over 30 days before the old one expires, when the keyring package with it has
@@ -38,6 +43,8 @@ INBOX_DIR="/var/lib/hd-repo/inbox"
 LOCK_FILE="/var/lib/hd-repo-sign/update.lock"
 GNUPGHOME="/var/lib/hd-repo-sign/gnupg"
 HD_REPO_KEY="/usr/sbin/hd-repo-key"
+KEYRING_DIR="/var/lib/hd-repo-sign/keyring"
+KEYRING_PACKAGE="hd-archive-keyring"
 # The live ISO, its checksums and their signature.
 ISO_DIR="${REPO_DIR}/iso"
 VALID_DAYS=7
@@ -161,15 +168,43 @@ for suite in "${SELECTED[@]+"${SELECTED[@]}"}"; do
             echo "Error: ${deb} is for ${arch}, the repository holds ${ARCHITECTURES} and all." >&2
             exit 1
         fi
+        if [[ "${package}" == "${KEYRING_PACKAGE}" ]]; then
+            echo "Error: ${deb} is ${KEYRING_PACKAGE}, which only comes from the offline vault, with hd-repo-key import." >&2
+            exit 1
+        fi
         NEW_DEBS+=("${copy}")
         NEW_SUITES+=("${suite}")
         NEW_SOURCES+=("${deb}")
     done
 done
-shopt -u nullglob
 
-if [[ ${#NEW_DEBS[@]} -gt 0 ]]; then
-    # Only new packages change the repository, a run without them only signs it again.
+# The package hd-archive-keyring that repo-sign holds, and the suites whose pool lacks that file;
+# after --clean, every suite.
+HELD=("${KEYRING_DIR}/${KEYRING_PACKAGE}_"*_all.deb)
+shopt -u nullglob
+KEYRING_DEB=""
+KEYRING_SUITES=()
+if [[ ${#HELD[@]} -gt 1 ]]; then
+    echo "Error: ${KEYRING_DIR} holds ${#HELD[@]} packages ${KEYRING_PACKAGE}, not one." >&2
+    exit 1
+elif [[ ${#HELD[@]} -eq 1 ]]; then
+    KEYRING_DEB="${TMP_DIR}/$(basename "${HELD[0]}")"
+    if [[ -L "${HELD[0]}" ]] || ! cp -- "${HELD[0]}" "${KEYRING_DEB}" \
+            || [[ "$(dpkg-deb -f "${KEYRING_DEB}" Package 2>/dev/null)" != "${KEYRING_PACKAGE}" ]]; then
+        echo "Error: ${HELD[0]} is not a package ${KEYRING_PACKAGE}." >&2
+        exit 1
+    fi
+    for suite in "${SUITES[@]}"; do
+        if [[ "${MODE}" == "clean" ]] \
+                || ! cmp -s "${KEYRING_DEB}" "${REPO_DIR}/pool/${suite}/main/$(basename "${KEYRING_DEB}")"; then
+            KEYRING_SUITES+=("${suite}")
+        fi
+    done
+fi
+
+if [[ ${#NEW_DEBS[@]} -gt 0 || ( "${MODE}" != "clean" && ${#KEYRING_SUITES[@]} -gt 0 ) ]]; then
+    # Only new packages, of the inboxes or the keyring held, change the repository; a run without
+    # them only signs it again.
     mount=$(findmnt -n -o FSTYPE,SOURCE --mountpoint "${REPO_DIR}" || true)
     read -r fstype dataset <<< "${mount}"
     # In the units, ReadWritePaths makes /srv/hd-repo a bind mount; a folder of a larger dataset
@@ -184,6 +219,9 @@ if [[ ${#NEW_DEBS[@]} -gt 0 ]]; then
         fi
     fi
 
+fi
+
+if [[ ${#NEW_DEBS[@]} -gt 0 ]]; then
     for i in "${!NEW_DEBS[@]}"; do
         deb="${NEW_DEBS[$i]}"
         pool="${REPO_DIR}/pool/${NEW_SUITES[$i]}/main"
@@ -205,6 +243,13 @@ elif [[ "${MODE}" == "sign-only" ]]; then
 else
     echo "==> No new packages in the inboxes, signing the repository again..."
 fi
+for suite in "${KEYRING_SUITES[@]+"${KEYRING_SUITES[@]}"}"; do
+    pool="${REPO_DIR}/pool/${suite}/main"
+    echo "==> Adding $(basename "${KEYRING_DEB}") to ${pool}..."
+    mkdir -p "${pool}"
+    rm -f "${pool}/${KEYRING_PACKAGE}_"*.deb
+    install -m 0644 "${KEYRING_DEB}" "${pool}/"
+done
 echo "==> Signing with the subkey ${SUBKEY}."
 
 # The indices and the Release file of a suite are made and signed in the temporary directory,

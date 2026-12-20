@@ -35,9 +35,9 @@ Every command falls in one of three tiers, on this system and over ssh alike.
   the normal permission prompt.
 - **Owner-only**: everything that needs sudo or another user (`sudo`, `sudo -u`, `runuser`),
   everything that asks questions while it runs, `hd-manager key`, `schedule`, `enrol`,
-  `enrol-key`, `push-keys`, `cut-off` and `revoke-key`, every `hd-ca` command, and everything of
-  the offline vault: a session on the live ISO, its sticks, its passphrase and its exports
-  (`docs/HyprDebian/Offline vault.md`). The owner runs these; your part ends at the command line.
+  `enrol-key`, `push-keys`, `push-keyring`, `cut-off` and `revoke-key`, every `hd-ca` command,
+  and everything of the offline vault: a session on the live ISO, its sticks, its passphrase and
+  its exports (`docs/HyprDebian/Offline vault.md`). The owner runs these; your part ends at the command line.
   Never run an owner-only command, also not when the owner says they are sure. `cut-off` and
   `revoke-key` have no undo: a cut-off system comes back only by a new enrolment with new keys, a
   revoked FIDO2 key never; give them only when the owner asks for that system or key. Instead:
@@ -69,7 +69,7 @@ R is read-only, U user-level, O owner-only. The man page of each command has its
 | `hd-harden` | Shows and hardens ssh (in an estate: certificates of the user CA alone), sysctl, modules, zfs and ufw; `--recpwd` sets the recovery password of the recovery rows, asked for on a terminal. | no options, `--json` R; the rest O |
 | `hd-zfs-passphrase` | Changes the passphrase of an encrypted ZFS pool; asks for it on a terminal. | O |
 | `hd-revocation-fetch` | Fetches the revocation lists of the Estate CA from `ca` and keeps only newer ones, and ends the ssh connections a new user KRL revokes; its timer runs it every 15 minutes, once the anchors are in `/etc/hyprdebian/ca`. | `--status` R; the rest O |
-| `hd-enrol-system` | `/usr/lib/hd-base/hd-enrol-system`: the system's half of an enrolment, which `hd-manager enrol` and `push-keys` copy to a system and run there with sudo; never run by hand. | O |
+| `hd-enrol-system` | `/usr/lib/hd-base/hd-enrol-system`: the system's half of an enrolment, which `hd-manager enrol`, `push-keys` and `push-keyring` copy to a system and run there with sudo; never run by hand. | O |
 | `hd-estate-ssh` | `/usr/lib/hd-base/hd-estate-ssh`: writes the ssh config of the estate (sshd with the host certificate; `ssh_known_hosts` with the host CA and the client config that trusts `*.<domain>` only through it); the postinst, enrolment and `hd-estate-ssh.path` run it, never by hand. `journalctl -u hd-estate-ssh.service` R. | O |
 | `hd-cert-renew` | Renews the certificates of the Estate CA the system holds at two thirds of their lifetime; its timer runs it every 6 hours. | `--status` R; the rest O |
 | `hd-secboot` | The Secure Boot keys of the owner (`man 7 hd-secboot`). | `--status` R; the rest O |
@@ -116,7 +116,7 @@ keyboard, and `hd-askpass`, which ssh runs (`man hd-askpass`). The screensaver i
 | Command | What it does | Tier |
 | --- | --- | --- |
 | `hd-agent` | Sends the report and runs the jobs. | O |
-| `hd-manager` | Makes, signs and lists the jobs, which upgrade or reboot systems; enrols a system in the estate (`enrol <host>`, host key checked against its console, ENR-6) and the owner's FIDO2 keys (`enrol-key`) at the issuer; writes `manager_keys` into systems (`push-keys`); cuts a system off (`cut-off <host>`) and revokes a FIDO2 key of the owner (`revoke-key <key ID>`), both without undo. | `jobs` R; `schedule`, `key`, `enrol`, `enrol-key`, `push-keys`, `cut-off`, `revoke-key` O |
+| `hd-manager` | Makes, signs and lists the jobs, which upgrade or reboot systems; enrols a system in the estate (`enrol <host>`, host key checked against its console, ENR-6) and the owner's FIDO2 keys (`enrol-key`) at the issuer; writes `manager_keys` into systems (`push-keys`); installs the package `hd-archive-keyring` on systems (`push-keyring [<deb>] <host>...\|all`, after a revocation with the `.deb` of the plain stick); cuts a system off (`cut-off <host>`) and revokes a FIDO2 key of the owner (`revoke-key <key ID>`), both without undo. | `jobs` R; `schedule`, `key`, `enrol`, `enrol-key`, `push-keys`, `push-keyring`, `cut-off`, `revoke-key` O |
 | `hd-dashboard` | Runs the dashboard; lists its hosts (`hosts`); forgets a host and its firmware key pin (`forget <host>`), also after its PK, KEK or db changed; forgets the issuance log it checked after `ca` was installed anew (`reset-log`); every subcommand needs root. | O |
 | `hd-ca init` | Sets up the issuer of the Estate CA on the console of a fresh `ca` from the export of a vault session (`issuer.age`, its passphrase typed there): the manager keys, the certificates of `ca`, `hd-ca.service`. | O |
 | `hd-ca update` | Takes the new intermediate and the CRL of the root from the export of the yearly renewal on `ca`. | O |
@@ -129,7 +129,7 @@ keyboard, and `hd-askpass`, which ssh runs (`man hd-askpass`). The screensaver i
 | --- | --- | --- |
 | `hd-repo-update` | Asks the signing user `repo-sign` to add uploaded packages to the repository and sign it; `--sign-only` only signs it again; every run also signs `iso/SHA256SUMS`. | O |
 | `hd-repo-upload` | The forced command of the upload account `repo` (`man hd-repo-upload`): allows the steps of `update-repo.py` alone, `list`, `put`, `put-iso`, `update`, `clean`; an enrolled repository takes for `repo` only upload certificates, never a login certificate, and gives no shell. | O |
-| `hd-repo-key` | The signing subkeys of a repository host: `show`; `import` takes the export of a vault session (`repo-signing.age`, its passphrase typed there). | O |
+| `hd-repo-key` | The signing subkeys of a repository host: `show`; `import` takes the export of a vault session (`repo-signing.age`, its passphrase typed there) with the package `hd-archive-keyring`, which it adds to the repository. | O |
 | `hd-buildserver` | Builds HyprDebian and updates a repository. | O |
 | `hd-installer` | Installs HyprDebian from a live system. | O |
 | `hd-bootloader-update` | Writes the bootloader to an ESP. | O |

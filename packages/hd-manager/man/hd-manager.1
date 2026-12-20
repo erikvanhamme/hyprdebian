@@ -27,6 +27,10 @@ hd-manager \- make and sign the jobs of the hyprdebian estate, and enrol and cut
 .B hd-manager push-keys
 .IR host ...\ | \ all
 .br
+.B hd-manager push-keyring
+.RI [ deb ]
+.IR host ...\ | \ all
+.br
 .B hd-manager cut-off
 .I host
 .br
@@ -152,13 +156,18 @@ file of its own, over one
 so it logs in once, with the password of the user or an old key.
 It copies the anchors, the current lists of the issuer,
 .BR manager_keys ,
-the keyrings of both repositories, the templates of the apt source and of the apt
+the package
+.BR hd-archive-keyring (7),
+see
+.B THE KEYRING PACKAGE
+below, the templates of the apt source and of the apt
 settings of the estate, and the script
 .BR hd-enrol-system (8)
 of the hd-base of this system into a temporary folder in the home of the user,
 and runs it with
 .BR sudo ,
-which checks the host name and makes the new keys.
+which checks the host name and the package, before anything reaches the
+issuer, and makes the new keys.
 Then it shows one summary: the full name, the roles, the version of
 HyprDebian, the fingerprints of the new keys and what the issuer already holds
 for the name; a
@@ -166,12 +175,13 @@ for the name; a
 signs the request with the manager key and sends it to the issuer.
 A name that holds valid certificates is refused without
 .BR \-\-replace .
-The certificates go back to the system, which installs them with the rest and
-enables the renewal and revocation timers; then
+The certificates go back to the system, which installs them with the rest,
+.B hd-archive-keyring
+with
+.B dpkg \-i
+before the apt source, and enables the renewal and revocation timers; then
 .B sudo apt-get update \-\-error\-on=any
-runs there, which fails when a source cannot be reached,
-.B sudo apt-get install \-\-yes hd-archive-keyring
-installs the package that keeps the keyrings up to date, and on a system of 1.x
+runs there, which fails when a source cannot be reached, and on a system of 1.x
 .B sudo hd-up
 follows. The reboot is left to you.
 On a system with hd-desktop,
@@ -236,6 +246,32 @@ system, those that are installed, over ssh, with
 With
 .BR all ,
 every system with a valid machine certificate in the issuance log.
+.TP
+.BI "push-keyring " "\fR[\fIdeb\fR] \fIhost\fR ..."
+Install the package
+.BR hd-archive-keyring (7)
+on each system over ssh, with
+.B hd-enrol-system install-keyring
+on the system, which checks it as an enrolment does and leaves the version
+installed already as it is.
+With
+.BR all ,
+every system with a valid machine certificate in the issuance log.
+Without
+.IR deb ,
+the package is the one
+.B enrol
+pushes.
+With
+.IR deb ,
+.IR hd-archive-keyring_<version>_all.deb ,
+it installs that package on this system first, with
+.BR sudo ,
+and leaves this system out of the hosts; when that fails, nothing is pushed.
+That is the step after a revocation of a subkey, with the package of the
+plain stick, before
+.B hd-repo-key import
+on the repository host.
 .TP
 .BI "cut-off " host
 Cut a system off: the issuer revokes every certificate of
@@ -375,6 +411,33 @@ in local time.
 When the job expires if it has not run, as
 .BR \-\-at ;
 the default is 24 hours after the time it may run.
+.SH THE KEYRING PACKAGE
+The keyrings of the repositories reach a system only in the package
+.BR hd-archive-keyring (7),
+by a push of
+.B enrol
+or
+.BR push-keyring .
+On a manager that has the package installed, the package pushed is that of
+the repository,
+.B apt-get download hd-archive-keyring
+right before the push, after an
+.B apt-get update
+of the apt source of the estate alone into lists and a cache of its own,
+without root, so old lists of this system never give an old package, checked with
+.B hd-enrol-system check-keyring
+against the one installed here; a failure is an error.
+On a manager without it, the first of an estate before its own enrolment, it
+is the newest
+.I hd-archive-keyring_<version>_all.deb
+in the folder of the setting
+.BR anchors ,
+checked the same way.
+After a revocation, when apt of this system fails as well,
+.B push-keyring
+.I deb
+.B all
+takes the package of the plain stick.
 .SH SETTINGS
 The settings are the key
 .B hd-manager
@@ -407,15 +470,13 @@ and
 the estate root also checks the issuer and the dashboard.
 The default is
 .IR /etc/hyprdebian/ca .
-It may hold the keyrings of the repositories,
-.I hd-archive-keyring.pgp
-and
-.IR hd-dev-archive-keyring.pgp ,
+It may hold the package
+.IR hd-archive-keyring_<version>_all.deb ,
 which
 .B hd-ca vault anchors
-writes; otherwise those in
-.I /usr/share/keyrings
-of this system are pushed.
+writes; the newest one is pushed as long as this system has no
+.BR hd-archive-keyring ,
+and never once it has.
 .TP
 .B key_handles
 The paths of the owner's FIDO2 key handles, each with its
@@ -452,6 +513,7 @@ The manager key.
 .BR hd-dashboard (7),
 .BR hd-ca (8),
 .BR hd-enrol-system (8),
+.BR hd-archive-keyring (7),
 .BR hd-harden (8),
 .BR hd-agent (8),
 .BR hd-revocation-fetch (8),

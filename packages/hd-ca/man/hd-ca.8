@@ -237,16 +237,12 @@ and
 and
 .IR user-ca.pub ,
 each with the online key on the first line and the standby key on the
-second; and when the vault has the keys of the repositories, their public
-keyrings,
-.I hd-archive-keyring.pgp
-and
-.IR hd-dev-archive-keyring.pgp ,
-which the manager pushes at enrolment, and the package
+second; and when the vault has the keys of the repositories, the package
 .BR hd-archive-keyring (7)
 the vault holds,
 .IR hd-archive-keyring_ version _all.deb ,
-byte for byte.
+byte for byte, which the first manager pushes at enrolment until it has the
+package itself.
 Refused when the vault has the keys of the repositories but no package, as
 after a restore from paper until both have a new subkey.
 .TP
@@ -367,14 +363,23 @@ Asks for the name of the repository to be typed, unless
 .BI "vault repo-export" " vault name folder"
 Writes the export for the repository host into the folder, as
 .IR name -signing.age
-(0600): the public keyring of the repository and the secret subkeys that are
-valid, never the primary key, encrypted with
+(0600): a tar.gz of
+.IR keys.pgp ,
+the public keyring of the repository and the secret subkeys that are valid,
+never the primary key, and the package
+.IR hd-archive-keyring_ version _all.deb
+the vault holds, byte for byte, encrypted with
 .B age \-p \-a
 under a passphrase for this one transfer, as
 .BR "vault export" .
 .BR "hd-repo-key import" (8)
 takes it on the repository host.
-An existing file is never overwritten.
+The same package goes unencrypted next to it (0644), as it holds only public
+keys, for
+.B hd-manager push-keyring
+after a revocation; the export of the other repository in the same session
+finds the same file there, and another file of that name is refused.
+An existing export is never overwritten.
 .SH THE VAULT
 .TP
 .IR root.key ", " root.pem ", " root-crl.pem
@@ -447,8 +452,9 @@ last, and with the time of the step as the time of its files.
 The vault keeps only the latest, in place of the one before.
 .B anchors
 and the exports copy that file and never build it again: a build of the same
-version gives other bytes, which reprepro refuses, and both repositories must
-serve the same file.
+version gives other bytes, which
+.B hd-repo-key import
+refuses, and both repositories must serve the same file.
 A session with two such steps makes two versions; the gap does no harm.
 .PP
 Its control file and man page are data of hd-ca, in

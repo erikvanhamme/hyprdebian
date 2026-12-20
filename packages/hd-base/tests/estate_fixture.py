@@ -8,11 +8,13 @@
 # The issuer is the one of packages/hd-ca/lib in this repository, so the tests of hd-base run
 # against the real renewal and the real lists.
 
+import hashlib
 import importlib.machinery
 import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import ssl
 import subprocess
@@ -217,10 +219,85 @@ APT_TEMPLATE = os.path.join(PACKAGES_DIR, 'hd-base', 'templates', 'hyprdebian-es
 
 
 def dpkg_status(packages):
-    """The text of /var/lib/dpkg/status with the packages installed, and one removed."""
-    paragraphs = [f"Package: {name}\nStatus: install ok installed\nVersion: 1\n" for name in packages]
+    """The text of /var/lib/dpkg/status with the packages installed, and one removed. packages are
+    names, or (name, version)."""
+    paragraphs = []
+    for package in packages:
+        name, version = package if isinstance(package, tuple) else (package, "1")
+        paragraphs.append(f"Package: {name}\nStatus: install ok installed\nVersion: {version}\n")
     paragraphs.append("Package: hd-removed\nStatus: deinstall ok config-files\nVersion: 1\n")
     return "\n".join(paragraphs)
+
+
+# The package hd-archive-keyring, with keyrings of OpenPGP packets made up for the tests: the reader
+# of hd-enrol-system reads the packets and fingerprints the primary key, and checks nothing of the
+# key material. The tests of hd-repo and hd-manager take real keyrings of a test vault.
+
+def pgp_packet(tag, body):
+    """An OpenPGP packet in the new format."""
+    length = len(body)
+    if length < 192:
+        header = bytes([length])
+    elif length < 8384:
+        header = bytes([((length - 192) >> 8) + 192, (length - 192) & 0xFF])
+    else:
+        header = b"\xff" + length.to_bytes(4, "big")
+    return bytes([0xC0 | tag]) + header + body
+
+
+def pgp_key(seed, tag=6, version=4):
+    """A public key packet, or of another tag, such as 14 for a public subkey or 5 for a secret key:
+    the version, a time, EdDSA and made-up key material."""
+    return pgp_packet(tag, bytes([version]) + (1767225600).to_bytes(4, "big") + bytes([22])
+                      + hashlib.sha256(seed.encode()).digest())
+
+
+def pgp_fingerprint(seed):
+    """The fingerprint of the primary key of pgp_key(seed), as RFC 9580 has it for version 4."""
+    body = pgp_key(seed)[2:]
+    return hashlib.sha1(b"\x99" + len(body).to_bytes(2, "big") + body).hexdigest().upper()
+
+
+def pgp_keyring(seed, subkeys=("subkey 1",)):
+    """A keyring: a primary key, a user ID and subkeys."""
+    return (pgp_key(seed) + pgp_packet(13, f"{seed} <repo@example.net>".encode())
+            + b"".join(pgp_key(f"{seed} {subkey}", tag=14) for subkey in subkeys))
+
+
+KEYRING = pgp_keyring("repo")
+DEV_KEYRING = pgp_keyring("repo-dev")
+
+
+def keyring_deb(directory, version=1, keyrings=None, package="hd-archive-keyring", files=None, scripts=None,
+                manpage=True):
+    """Builds a package hd-archive-keyring_<version>_all.deb in the folder with dpkg-deb: the
+    keyrings, {file name in /usr/share/keyrings: bytes}, those of repo and repo-dev by default, the
+    man page, other files {path: bytes} and maintainer scripts {name: text}. Returns its path."""
+    if keyrings is None:
+        keyrings = {"hd-archive-keyring.pgp": KEYRING, "hd-dev-archive-keyring.pgp": DEV_KEYRING}
+    stage = tempfile.mkdtemp(prefix="keyring-stage-", dir=directory)
+    content = {f"usr/share/keyrings/{name}": data for name, data in keyrings.items()}
+    if manpage:
+        content["usr/share/man/man7/hd-archive-keyring.7.gz"] = b"man page\n"
+    content.update(files or {})
+    for path, data in content.items():
+        os.makedirs(os.path.dirname(os.path.join(stage, path)), exist_ok=True)
+        with open(os.path.join(stage, path), "wb") as f:
+            f.write(data)
+    os.makedirs(os.path.join(stage, "DEBIAN"))
+    with open(os.path.join(stage, "DEBIAN", "control"), "w") as f:
+        f.write(f"Package: {package}\nVersion: {version}\nArchitecture: all\nMaintainer: Test <test@example.net>\n"
+                "Description: keyrings\n")
+    for name, text in (scripts or {}).items():
+        with open(os.path.join(stage, "DEBIAN", name), "w") as f:
+            f.write(text)
+        os.chmod(os.path.join(stage, "DEBIAN", name), 0o755)
+    for folder, _, _ in os.walk(stage):
+        os.chmod(folder, 0o755)
+    path = os.path.join(directory, f"hd-archive-keyring_{version}_all.deb")
+    subprocess.run(["dpkg-deb", "--root-owner-group", "--build", stage, path], check=True, capture_output=True)
+    shutil.rmtree(stage)
+    return path
 
 
 class FakeRoot:
@@ -271,6 +348,10 @@ class FakeRoot:
         with open(self.path(relative)) as f:
             return f.read()
 
+    def read_bytes(self, relative):
+        with open(self.path(relative), "rb") as f:
+            return f.read()
+
     def exists(self, relative):
         return os.path.exists(self.path(relative))
 
@@ -285,26 +366,43 @@ class FakeRoot:
         with open(self.path("etc/ssh/ssh_host_ed25519_key.pub")) as f:
             return " ".join(f.read().split()[:2])
 
+    def install_deb(self, deb):
+        """What dpkg -i does here: unpacks the package into the root, and adds it to the status
+        and the lists of the files of the packages."""
+        fields = subprocess.run(["dpkg-deb", "-f", deb, "Package", "Version"], check=True, capture_output=True,
+                                text=True).stdout
+        name = re.search(r"^Package: (\S+)$", fields, re.M).group(1)
+        version = re.search(r"^Version: (\S+)$", fields, re.M).group(1)
+        subprocess.run(["dpkg-deb", "-x", deb, self.root], check=True, capture_output=True)
+        listing = subprocess.run(["dpkg-deb", "-c", deb], check=True, capture_output=True, text=True).stdout
+        paths = ["/" + line.split()[-1].lstrip("./").rstrip("/") for line in listing.splitlines()]
+        self.write(f"var/lib/dpkg/info/{name}.list", "".join(path + "\n" for path in paths))
+        status = self.read("var/lib/dpkg/status")
+        paragraphs = [paragraph for paragraph in status.split("\n\n")
+                      if paragraph.strip() and not paragraph.startswith(f"Package: {name}\n")]
+        paragraphs.append(f"Package: {name}\nStatus: install ok installed\nVersion: {version}\n")
+        self.write("var/lib/dpkg/status", "\n\n".join(paragraph.strip("\n") + "\n" for paragraph in paragraphs))
+
     def system(self, module, hostname=None):
-        """The System of the script module on this root."""
+        """The System of the script module on this root. dpkg -i installs a package here."""
         def command(arguments):
             self.commands.append(arguments)
+            if arguments[:2] == ["/usr/bin/dpkg", "-i"]:
+                self.install_deb(arguments[2])
             return ""
         return module.System(root=self.root, hostname=hostname or self.name, user="rsq", home=self.home,
                              command=command, owner=lambda user: (os.getuid(), os.getgid()))
 
 
-def push_folder(test, directory, manager_keys, keyring=b"keyring\n", dev_keyring=b"dev keyring\n"):
-    """Fills the folder the manager pushes, from the anchors and lists of the test estate."""
+def push_folder(test, directory, manager_keys, version=1):
+    """Fills the folder the manager pushes, from the anchors and lists of the test estate, with a
+    package hd-archive-keyring of the version."""
     os.makedirs(directory, exist_ok=True)
     for file_name in ("estate-root.pem", "host-ca.pub", "user-ca.pub", "crl.pem", "host.krl", "user.krl"):
         shutil.copy(test.path("ca-anchors", file_name), os.path.join(directory, file_name))
     with open(os.path.join(directory, "manager_keys"), "w") as f:
         f.write("".join(key + "\n" for key in manager_keys))
-    with open(os.path.join(directory, "hd-archive-keyring.pgp"), "wb") as f:
-        f.write(keyring)
-    with open(os.path.join(directory, "hd-dev-archive-keyring.pgp"), "wb") as f:
-        f.write(dev_keyring)
+    keyring_deb(directory, version)
     shutil.copy(SOURCES_TEMPLATE, os.path.join(directory, "hyprdebian.sources.j2"))
     shutil.copy(APT_TEMPLATE, os.path.join(directory, "hyprdebian-estate.apt.conf.j2"))
     shutil.copy(ENROL_SCRIPT, os.path.join(directory, "hd-enrol-system"))

@@ -71,10 +71,14 @@ there, so the upload account cannot swap it once it is checked.
 A symlink or anything but a plain file that
 .B repo\-sign
 can read, a file that is not a package, a package whose name is not one of
-Debian, or a package that is not for amd64 or all stops the update, and the
+Debian, a package that is not for amd64 or all, or the package
+.BR hd-archive-keyring (7),
+which only comes from the offline vault, stops the update, and the
 repository and the inboxes stay as they were.
 .IP 3. 4
-When there are packages and
+When there are packages, of the inboxes or the held
+.BR hd-archive-keyring ,
+and
 .I /srv/hd-repo
 is a ZFS dataset of its own, a snapshot
 .IR <dataset>@hd-repo-update-<date>-<time>
@@ -86,6 +90,14 @@ Each package goes to the pool of its suite,
 .IR /srv/hd-repo/pool/<suite>/main ,
 and is removed from its inbox.
 Older versions of the same package in that pool are removed.
+The package
+.B hd-archive-keyring
+that
+.BR "hd-repo-key import" (8)
+holds in
+.I /var/lib/hd-repo-sign/keyring
+goes into each pool that lacks that file, in place of an older one, in every
+run.
 .IP 5. 4
 For every suite, the
 .I Packages
@@ -140,7 +152,7 @@ or
 May be given more than once.
 .TP
 .B \-\-sign\-only
-Take no packages, take no snapshot, and only make and sign the indices of all
+Take no packages from the inboxes, and only make and sign the indices of all
 suites again;
 .B hd-repo-update.timer
 does that every day at 23:00.
@@ -148,8 +160,11 @@ Takes no
 .IR suite .
 .TP
 .B \-\-clean
-Remove every package from the pools, then sign the empty indices, for
+Remove every package from the pools, then sign the indices, for
 .BR "update-repo.py \-\-clean" .
+The held
+.B hd-archive-keyring
+stays, so an empty repository still serves it to an enrolment.
 Takes no
 .IR suite .
 .SH EXIT STATUS

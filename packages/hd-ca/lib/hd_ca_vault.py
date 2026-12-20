@@ -36,8 +36,10 @@ used for this one transfer, which age makes when it is left empty. hd-ca init an
 decrypt it on the console of ca, in memory, see Export.
 
 The signing subkeys of the repositories leave the session the same way, as <name>-signing.age
-(repo-signing.age, repo-dev-signing.age): the public keyring and the secret subkeys that have not
-expired, without the primary, which hd-repo-key import takes on the repository host. The OpenPGP
+(repo-signing.age, repo-dev-signing.age): a tar.gz of keys.pgp, the public keyring and the secret
+subkeys that have not expired, without the primary, and the stored package hd-archive-keyring,
+which hd-repo-key import takes on the repository host. The same package goes unencrypted next to
+it, as it holds only public keys: the manager pushes it from there after a revocation. The OpenPGP
 steps run gpg on a home of their own in a temporary folder of the vault, removed at their end.
 
 Every step that changes a keyring (repo-init, repo-subkey, repo-revoke) builds a new version of the
@@ -118,6 +120,8 @@ _SOURCE_KEYRING_DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 if os.path.isfile(os.path.join(_SOURCE_KEYRING_DATA, "control")):
     KEYRING_DATA = os.path.normpath(_SOURCE_KEYRING_DATA)
 SIGNING_EXPORT = "{name}-signing.age"
+# The keyring and the secret subkeys in the export of a repository.
+SIGNING_KEYS = "keys.pgp"
 FINGERPRINT = re.compile(r"^[0-9A-F]{40}$")
 
 
@@ -497,16 +501,11 @@ class Vault:
     def anchors(self, output):
         """Writes the public anchors for the first manager into the folder output:
         estate-root.pem, host-ca.pub and user-ca.pub, each of these with the online key and then
-        the standby key, and when the vault has the keys of the repositories, their public
-        keyrings by the names of KEYRING_NAMES and the stored package hd-archive-keyring, byte for
-        byte. Returns the paths."""
+        the standby key, and when the vault has the keys of the repositories, the stored package
+        hd-archive-keyring, byte for byte, which the manager pushes until it has the package
+        itself. Returns the paths."""
         self.check()
-        package = None
-        if self.repositories():
-            package = self.keyring_package()
-            if package is None:
-                raise VaultError(f"the vault has no package {KEYRING_PACKAGE}: after a restore from paper "
-                                 "it comes with repo-subkey of both repositories")
+        package = self._stored_package() if self.repositories() else None
         os.makedirs(output, exist_ok=True)
         written = [os.path.join(output, "estate-root.pem")]
         hd_ca.write_file(written[0], self.root().pem, 0o644)
@@ -514,14 +513,8 @@ class Vault:
             lines = "".join(self.read(names[kind] + ".pub") for names in (ONLINE_CA, STANDBY_CA))
             written.append(os.path.join(output, f"{kind}-ca.pub"))
             hd_ca.write_file(written[-1], lines, 0o644)
-        for name in self.repositories():
-            written.append(os.path.join(output, KEYRING_NAMES[name]))
-            hd_ca.write_file(written[-1], self.repository_keyring(name), 0o644)
         if package is not None:
-            with open(package[1], "rb") as f:
-                data = f.read()
-            written.append(os.path.join(output, os.path.basename(package[1])))
-            hd_ca.write_file(written[-1], data, 0o644)
+            written.append(write_keyring_package(output, package))
         return written
 
     # The paper copy and the export.
@@ -688,6 +681,33 @@ class Vault:
             with open(self._subkey_file(name, subkey["fingerprint"]), "rb") as f:
                 data += f.read()
         return data, valid
+
+    def signing_export_archive(self, name):
+        """The export of a repository as a tar.gz: SIGNING_KEYS, what signing_archive gives, and the
+        stored package hd-archive-keyring, byte for byte. Returns it, the subkeys and the path of
+        the package."""
+        data, valid = self.signing_archive(name)
+        package = self._stored_package()
+        with open(package, "rb") as f:
+            deb = f.read()
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w", format=tarfile.PAX_FORMAT) as tar:
+            for member, content in ((SIGNING_KEYS, data), (os.path.basename(package), deb)):
+                info = tarfile.TarInfo(member)
+                info.size = len(content)
+                info.mode = 0o600 if member == SIGNING_KEYS else 0o644
+                info.mtime = 0
+                tar.addfile(info, io.BytesIO(content))
+        # The same bytes for the same files: gzip without a time.
+        return gzip.compress(archive.getvalue(), 9, mtime=0), valid, package
+
+    def _stored_package(self):
+        """The path of the stored package hd-archive-keyring. Raises VaultError without one."""
+        package = self.keyring_package()
+        if package is None:
+            raise VaultError(f"the vault has no package {KEYRING_PACKAGE}: after a restore from paper "
+                             "it comes with repo-subkey of both repositories")
+        return package[1]
 
     def _check_repository(self, name):
         if name not in REPOSITORIES:
@@ -1054,6 +1074,23 @@ def write_signing_export(output, name, armour):
     if os.path.lexists(path):
         raise VaultError(f"{path} exists already")
     hd_ca.write_file(path, armour, 0o600)
+    return path
+
+
+def write_keyring_package(output, package):
+    """Copies the stored package hd-archive-keyring into the folder output, 0644: it holds only
+    public keys. The same file there already is kept, as repo and repo-dev of one session export
+    the same package; another file of that name is refused. Returns its path."""
+    with open(package, "rb") as f:
+        data = f.read()
+    os.makedirs(output, exist_ok=True)
+    path = os.path.join(output, os.path.basename(package))
+    if os.path.lexists(path):
+        with open(path, "rb") as f:
+            if os.path.islink(path) or f.read() != data:
+                raise VaultError(f"{path} exists already, and is not the package of the vault")
+        return path
+    hd_ca.write_file(path, data, 0o644)
     return path
 
 

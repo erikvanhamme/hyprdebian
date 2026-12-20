@@ -5,20 +5,27 @@ The package hd-repo installs this as /usr/sbin/hd-repo-key. The subkeys live in 
 the signing user repo-sign, GNUPGHOME, which only that user can read; the upload account repo
 cannot (BLD-1). They come from the offline vault, where the primary key of the repository stays:
 hd-ca vault repo-export writes them, encrypted with age -p under a passphrase of that one
-transfer, as <name>-signing.age on the plain stick.
+transfer, as <name>-signing.age on the plain stick: a tar.gz of keys.pgp, the public keyring with
+the secret subkeys, and the package hd-archive-keyring of the session.
 
-    hd-repo-key show               the subkeys, and the one that signs now
-    hd-repo-key import <file>      take the subkeys of <name>-signing.age, with the passphrase
-                                   that age asks for; as root. When the subkey that signs changes,
-                                   it signs the indices again with hd-repo-update --sign-only
+    hd-repo-key show               the subkeys, the one that signs now, and the version of
+                                   hd-archive-keyring that repo-sign holds
+    hd-repo-key import <file>      take the subkeys and the package of <name>-signing.age, with
+                                   the passphrase that age asks for; as root. Then it runs
+                                   hd-repo-update, which adds the package to the pools and signs
     hd-repo-key current            print the fingerprint of the subkey that signs, for
                                    /usr/lib/hd-repo/update; as root or repo-sign
 
-import refuses an export that holds a secret primary key, or whose primary key is not that of the
-keyring this host trusts for its repository (repo-dev on the host of that name, else repo), the
-one enrolment or hd-archive-keyring put in /usr/share/keyrings. Before enrolment, without
-the estate root, it trusts no keyring there: it shows the fingerprint of the primary key and asks
-to type yes.
+import refuses an export of another form, or without the package. It checks the package with
+hd-enrol-system check-keyring of hd-base against the hd-archive-keyring installed on this host, if
+any: the installed package is the one thing it trusts. It checks that the primary key of the
+subkeys is that of the package's keyring of this repository (repo-dev on the host of that name,
+else repo), and refuses a secret primary key. On a host without hd-archive-keyring, before its
+enrolment, it shows the fingerprint of that primary key and asks to type yes. It refuses a package
+older than the one repo-sign holds; the same version is nothing to add. It imports the subkeys,
+puts a newer package into KEYRING_DIR in place of the one there, and runs hd-repo-update, which
+adds it to the pools of both suites and signs, with a new subkey at once when the subkey that signs
+changed. It never installs the package on this host: the host gets it as every other system does.
 
 The subkey that signs is, of the valid subkeys with their secret here, the oldest that is valid
 for more than ROLLOVER more days; when none is, the one valid the longest. So a new subkey from
@@ -29,11 +36,15 @@ revoked subkey never signs.
 
 import argparse
 import datetime
+import io
+import json
 import os
 import pwd
+import re
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 
@@ -44,10 +55,17 @@ GPGCONF = "/usr/bin/gpgconf"
 AGE = "/usr/bin/age"
 RUNUSER = "/usr/sbin/runuser"
 HD_REPO_UPDATE = "/usr/bin/hd-repo-update"
-# The estate root, there once the host is enrolled; the keyrings are those of the enrolment then.
-ESTATE_ROOT = "/etc/hyprdebian/ca/estate-root.pem"
-KEYRINGS = {"repo": "/usr/share/keyrings/hd-archive-keyring.pgp",
-            "repo-dev": "/usr/share/keyrings/hd-dev-archive-keyring.pgp"}
+PYTHON = "/usr/bin/python3"
+# The checks of the package hd-archive-keyring, in hd-base.
+ENROL_SYSTEM = "/usr/lib/hd-base/hd-enrol-system"
+# The package hd-archive-keyring that repo-sign holds, which the update adds to the pools.
+KEYRING_DIR = "/var/lib/hd-repo-sign/keyring"
+KEYRING_PACKAGE = "hd-archive-keyring"
+KEYRING_DEB = re.compile(r"^hd-archive-keyring_([1-9][0-9]*)_all\.deb$")
+# The keyring of each repository in the package.
+KEYRING_FILES = {"repo": "hd-archive-keyring.pgp", "repo-dev": "hd-dev-archive-keyring.pgp"}
+# The keys in the export, next to the package.
+EXPORT_KEYS = "keys.pgp"
 DAY = 24 * 3600
 ROLLOVER = 30 * DAY
 # Warn when the subkey that signs is valid for less than this, with no other to take over.
@@ -115,22 +133,19 @@ def signer(keys, now):
     return active["fingerprint"] if active is not None else None
 
 
-def sign_again(before, after):
-    """Signs the indices again when the import changed the subkey that signs: the first subkey of
-    a repository, still signed with the key of 1.x, or a new one after a revocation. Until then apt
-    of every enrolled system refuses the repository. Returns the exit status of the update, or 0."""
-    if after is None or after == before:
-        return 0
-    print(f"\nThe subkey that signs is now {after}: signing the indices again with it.")
-    status = subprocess.run([HD_REPO_UPDATE, "--sign-only"]).returncode
+def update():
+    """Runs a normal update: it adds the package to the pools and signs, with the subkey that signs
+    now. Returns its exit status."""
+    print("\nAdding the package to the pools and signing the indices with hd-repo-update.")
+    status = subprocess.run([HD_REPO_UPDATE]).returncode
     if status != 0:
-        print(f"hd-repo-key: signing again failed; run sudo hd-repo-update --sign-only.", file=sys.stderr)
+        print("hd-repo-key: the update failed; run sudo hd-repo-update.", file=sys.stderr)
     return status
 
 
-def signer_command(arguments):
-    """gpg on the home of the signing user, as that user: run by root with runuser."""
-    command = [GPG, "--homedir", GNUPGHOME, "--batch", "--no-tty"] + arguments
+def signer_command(arguments, program=GPG):
+    """gpg, or gpgconf, on the home of the signing user, as that user: run by root with runuser."""
+    command = [program, "--homedir", GNUPGHOME] + (["--batch", "--no-tty"] if program == GPG else []) + arguments
     user = pwd.getpwuid(os.geteuid()).pw_name
     if os.geteuid() == 0:
         return [RUNUSER, "-u", SIGN_USER, "--"] + command
@@ -152,15 +167,78 @@ def repository():
     return "repo-dev" if socket.gethostname().split(".")[0] == "repo-dev" else "repo"
 
 
-def keyring_primaries(path):
-    """The fingerprints of the primary keys in a keyring file."""
-    with tempfile.TemporaryDirectory(prefix="hd-repo-key-") as home:
-        result = subprocess.run([GPG, "--homedir", home, "--batch", "--no-tty", "--with-colons",
-                                 "--fixed-list-mode", "--show-keys", path], capture_output=True, text=True)
-        subprocess.run([GPGCONF, "--homedir", home, "--kill", "all"], capture_output=True)
+def read_export(data):
+    """The parts of a decrypted export: the keys of keys.pgp, and the name and bytes of the package
+    hd-archive-keyring. Refuses anything else."""
+    try:
+        archive = tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")
+    except tarfile.TarError:
+        raise RepoKeyError("the export is not a tar.gz of keys.pgp and hd-archive-keyring, as hd-ca vault "
+                           "repo-export of 2.0 writes it") from None
+    keys, package = None, None
+    with archive:
+        for member in archive.getmembers():
+            if not member.isfile():
+                raise RepoKeyError(f"the export holds {member.name}, which is no plain file")
+            if member.name == EXPORT_KEYS and keys is None:
+                keys = archive.extractfile(member).read()
+            elif KEYRING_DEB.match(member.name) and package is None:
+                package = (member.name, archive.extractfile(member).read())
+            else:
+                raise RepoKeyError(f"the export holds {member.name}, which hd-ca vault repo-export does not write")
+    if keys is None:
+        raise RepoKeyError(f"the export holds no {EXPORT_KEYS}")
+    if package is None:
+        raise RepoKeyError(f"the export holds no package {KEYRING_PACKAGE}")
+    return keys, package
+
+
+def check_keyring(deb):
+    """The checks of hd-enrol-system check-keyring on the package, against the hd-archive-keyring
+    installed on this host: its version, the fingerprints of the primary keys of its keyrings, and
+    the version installed, or None."""
+    result = subprocess.run([PYTHON, ENROL_SYSTEM, "check-keyring", "--json", deb], capture_output=True, text=True)
     if result.returncode != 0:
-        raise RepoKeyError(f"gpg could not read {path}: {result.stderr.strip()}")
-    return [key["fingerprint"] for key in parse_keys(result.stdout)]
+        lines = result.stderr.strip().splitlines()
+        raise RepoKeyError(f"the package of the export does not pass the checks: "
+                           f"{lines[-1].removeprefix('Error: ') if lines else 'exit code ' + str(result.returncode)}")
+    try:
+        return json.loads(result.stdout)
+    except ValueError:
+        raise RepoKeyError(f"{ENROL_SYSTEM} check-keyring answered no JSON") from None
+
+
+def held_package():
+    """The version and the path of the package hd-archive-keyring that repo-sign holds, or None."""
+    try:
+        entries = os.listdir(KEYRING_DIR)
+    except FileNotFoundError:
+        return None
+    found = [(int(match.group(1)), os.path.join(KEYRING_DIR, entry))
+             for entry in entries for match in [KEYRING_DEB.match(entry)] if match]
+    if len(found) > 1:
+        raise RepoKeyError(f"{KEYRING_DIR} holds {len(found)} packages {KEYRING_PACKAGE}, not one")
+    return found[0] if found else None
+
+
+def hold_package(name, data):
+    """Puts the package into KEYRING_DIR, owned by repo-sign, in place of the one there."""
+    entry = pwd.getpwnam(SIGN_USER)
+    os.makedirs(KEYRING_DIR, mode=0o755, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=".new-", dir=KEYRING_DIR)
+    try:
+        with os.fdopen(descriptor, "wb") as f:
+            os.fchmod(f.fileno(), 0o644)
+            os.fchown(f.fileno(), entry.pw_uid, entry.pw_gid)
+            f.write(data)
+        os.replace(temporary, os.path.join(KEYRING_DIR, name))
+    except BaseException:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+        raise
+    for other in os.listdir(KEYRING_DIR):
+        if other != name and (KEYRING_DEB.match(other) or other.startswith(".new-")):
+            os.unlink(os.path.join(KEYRING_DIR, other))
 
 
 def export_keys(data):
@@ -180,8 +258,9 @@ def export_keys(data):
 
 def check_export(keys, trusted, now):
     """Checks the keys of an export: one primary key, without its secret, of a trusted primary
-    when trusted is not None, with at least one valid signing subkey with its secret. Returns the
-    fingerprint of the primary and the subkeys with their secret."""
+    when trusted is not None (that of the package's keyring of this repository), with at least one
+    valid signing subkey with its secret. Returns the fingerprint of the primary and the subkeys
+    with their secret."""
     if not keys:
         raise RepoKeyError("the export holds no valid signing subkey")
     if len(keys) != 1:
@@ -190,8 +269,8 @@ def check_export(keys, trusted, now):
     if key["secret"]:
         raise RepoKeyError("the export holds the secret primary key, which never leaves the offline vault")
     if trusted is not None and key["fingerprint"] not in trusted:
-        raise RepoKeyError(f"the primary key {key['fingerprint']} of the export is not in the keyring of this "
-                        "repository")
+        raise RepoKeyError(f"the primary key {key['fingerprint']} of the subkeys is not that of the keyring of "
+                           "this repository in the package")
     subkeys = [subkey for subkey in key["subkeys"] if subkey["secret"]]
     if not [subkey for subkey in subkeys if valid(subkey, now)]:
         raise RepoKeyError("the export holds no valid signing subkey")
@@ -201,6 +280,11 @@ def check_export(keys, trusted, now):
 def show(arguments):
     keys = signer_keys()
     now = int(time.time())
+    held = held_package()
+    if held is None:
+        print(f"{SIGN_USER} holds no {KEYRING_PACKAGE}: it comes with hd-repo-key import.")
+    else:
+        print(f"{SIGN_USER} holds {KEYRING_PACKAGE} {held[0]}, which every update adds to the pools.")
     if not keys:
         print(f"{SIGN_USER} holds no subkeys: take them from the offline vault with hd-repo-key import.")
         return 1
@@ -244,46 +328,68 @@ def import_(arguments):
     result = subprocess.run([AGE, "-d"], input=armour.encode(), stdout=subprocess.PIPE)
     if result.returncode != 0:
         raise RepoKeyError("age could not decrypt the export: a wrong passphrase")
-    data = result.stdout
-    now = int(time.time())
+    return take_export(result.stdout, ask=input)
+
+
+def take_export(data, ask=input, now=None):
+    """The steps of import after the decryption: the checks, the subkeys, the package and the
+    update. Returns the exit status."""
+    now = int(time.time()) if now is None else now
+    keys, (deb_name, deb_data) = read_export(data)
     name = repository()
-    keyring = KEYRINGS[name]
-    enrolled = os.path.exists(ESTATE_ROOT)
-    if enrolled and not os.path.exists(keyring):
-        raise RepoKeyError(f"this host is enrolled, but has no keyring {keyring}")
-    trusted = keyring_primaries(keyring) if enrolled else None
-    primary, subkeys = check_export(export_keys(data), trusted, now)
-    if trusted is None:
-        print(f"This host is not enrolled yet, so there is no keyring of the estate to check the export "
-              f"against: {keyring} is not from the enrolment.")
-        print(f"The primary key of the export is {primary}.")
-        if input("Is it the primary key of the repository the vault printed? Type yes: ").strip() != "yes":
+    with tempfile.TemporaryDirectory(prefix="hd-repo-key-") as directory:
+        deb = os.path.join(directory, deb_name)
+        with open(deb, "wb") as f:
+            f.write(deb_data)
+        checked = check_keyring(deb)
+    version = checked["version"]
+    expected = checked["keyrings"][KEYRING_FILES[name]]
+    primary, subkeys = check_export(export_keys(keys), [expected], now)
+    if checked["installed"] is None:
+        print(f"This host has no {KEYRING_PACKAGE} yet, so the package of the export is checked against "
+              "nothing here.")
+        print(f"The primary key of {name} in it, and of the subkeys, is {primary}.")
+        if ask("Is it the primary key of the repository the vault printed? Type yes: ").strip() != "yes":
             raise RepoKeyError("nothing changed")
+    held = held_package()
+    if held is not None and version < held[0]:
+        raise RepoKeyError(f"the export holds {KEYRING_PACKAGE} {version}, older than the {held[0]} that "
+                           f"{SIGN_USER} holds: nothing changed")
+    same = held is not None and version == held[0]
+    if same:
+        with open(held[1], "rb") as f:
+            if f.read() != deb_data:
+                raise RepoKeyError(f"the export holds another file of {KEYRING_PACKAGE} {version} than the one "
+                                   f"{SIGN_USER} holds: nothing changed")
     before_keys = signer_keys()
-    before = signer(before_keys, now)
-    held = [key["fingerprint"] for key in before_keys]
-    if held and held != [primary]:
-        raise RepoKeyError(f"{SIGN_USER} holds the subkeys of another primary key, {', '.join(held)}")
-    result = subprocess.run(signer_command(["--import"]), input=data, capture_output=True)
+    held_primaries = [key["fingerprint"] for key in before_keys]
+    if held_primaries and held_primaries != [primary]:
+        raise RepoKeyError(f"{SIGN_USER} holds the subkeys of another primary key, {', '.join(held_primaries)}")
+    result = subprocess.run(signer_command(["--import"]), input=keys, capture_output=True)
     # gpg started an agent for the secret keys, which would otherwise keep running.
-    subprocess.run([RUNUSER, "-u", SIGN_USER, "--", GPGCONF, "--homedir", GNUPGHOME, "--kill", "all"],
-                   capture_output=True)
+    subprocess.run(signer_command(["--kill", "all"], GPGCONF), capture_output=True)
     if result.returncode != 0:
         raise RepoKeyError(f"gpg could not import the subkeys: {result.stderr.decode(errors='replace').strip()}")
     print(f"Took the subkeys {', '.join(subkey['fingerprint'] for subkey in subkeys)} of {name}, "
           f"primary key {primary}.")
+    if same:
+        print(f"{SIGN_USER} holds {KEYRING_PACKAGE} {version} already: nothing to add.")
+    else:
+        hold_package(deb_name, deb_data)
+        print(f"{SIGN_USER} holds {KEYRING_PACKAGE} {version} now"
+              + (f", in place of {held[0]}." if held is not None else "."))
     print()
-    status = show(arguments)
-    return sign_again(before, signer(signer_keys(), int(time.time()))) or status
+    status = show(None)
+    return update() or status
 
 
 def main():
     parser = argparse.ArgumentParser(prog="hd-repo-key",
                                      description="The signing subkeys of the HyprDebian repository on its host.")
     commands = parser.add_subparsers(dest="command", required=True)
-    step = commands.add_parser("show", help="the subkeys, and the one that signs now")
+    step = commands.add_parser("show", help="the subkeys, the one that signs now, and the package held")
     step.set_defaults(run=show)
-    step = commands.add_parser("import", help="take the subkeys of an export of the offline vault")
+    step = commands.add_parser("import", help="take the subkeys and the keyring package of an export of the vault")
     step.add_argument("file", help="<name>-signing.age, from hd-ca vault repo-export")
     step.set_defaults(run=import_)
     step = commands.add_parser("current", help="print the fingerprint of the subkey that signs")

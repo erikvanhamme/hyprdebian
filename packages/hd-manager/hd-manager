@@ -22,19 +22,22 @@ run a job when it is signed by one of their manager_keys.
     hd-manager enrol-key <pubkey-file> <key ID>
                                          enrol a FIDO2 key of the owner at the issuer
     hd-manager push-keys <host>... | all write manager_keys into the settings of the systems
+    hd-manager push-keyring [<deb>] <host>... | all
+                                         install hd-archive-keyring on the systems, see below
     hd-manager cut-off <host>            revoke every certificate of a system that has not expired
     hd-manager revoke-key <key ID>       revoke a FIDO2 key of the owner
 
 Enrolment (ENR-6) is the one way a system gets its anchors and its first certificates. enrol checks
 the Ed25519 host key that ssh-keyscan finds against the fingerprint the owner reads on the console
 of the system, and from then on trusts that key alone, over one ControlMaster. It copies the
-anchors, the lists of the issuer, manager_keys, the repository keyring, the templates of apt and
-the script hd-enrol-system of the hd-base of this system into a temporary folder in the home of the user it
-logs in as, and runs the script with sudo: it checks the host name and makes the new keys on the
-system. The manager shows one summary of the request, and on a yes signs it with the manager key
+anchors, the lists of the issuer, manager_keys, the package hd-archive-keyring, the templates of
+apt and the script hd-enrol-system of the hd-base of this system into a temporary folder in the
+home of the user it logs in as, and runs the script with sudo: it checks the host name and the
+package, and makes the new keys on the system. The manager shows one summary of the request, and on a yes signs it with the manager key
 and sends it to the issuer at https://ca.<domain>/; the system never talks to the issuer during
 its enrolment. The certificates go back to the system, the script installs them with the rest,
-and apt-get update shows that the https source works; a system of 1.x is upgraded with hd-up. On a
+hd-archive-keyring with dpkg -i before the apt source, and apt-get update shows that the https
+source works; a system of 1.x is upgraded with hd-up. On a
 desktop, hd-ssh-cert renew then gets the owner's login and upload certificates of the key handles
 it copied. Last, enrol logs in once more the 2.0 way: the host checked only through the host CA of
 the anchors and the host KRL, the login only with a key handle of key_handles and its certificate
@@ -46,6 +49,20 @@ for the identities of a role added later (ENR-8); when the system holds every ce
 roles, as ca after hd-ca init, it makes no keys, sends nothing to the issuer, and after a summary
 and a yes does the rest again, from the install of the script on.
 The other commands of the issuer are requests signed with the manager key in the same way (CA-9).
+
+The package hd-archive-keyring reaches a system only by a push of a manager (D10 of the feature
+estate-roles-from-installer): enrol and push-keyring copy it with hd-enrol-system, which checks it
+(check-keyring) and installs it with dpkg -i (install-keyring), so a push brings only new subkeys
+and revocations of the primary keys the system trusts already. Without <deb>, the package is the
+one of the repository, apt-get download hd-archive-keyring right before the push, after an
+apt-get update of the apt source of the estate alone into lists of its own, without root, so old
+lists of this system never give an old package, checked against the hd-archive-keyring of this
+system; on a manager without it, before its own enrolment, the
+newest hd-archive-keyring_<version>_all.deb in the folder of the setting anchors, which the vault
+session wrote. After a revocation of a subkey, when apt of this system fails as well, push-keyring
+<deb> all takes the package of the plain stick: it installs it here first, with sudo, and leaves
+this system out of the hosts. Like push-keys, it logs in on each host on its own, takes all from
+the issuance log, names the hosts that failed and exits with 1 then.
 
 A cut-off (REV-8) and the revocation of a key (REV-11) have no undo (ADR 0010): each names what it
 revokes, asks for a yes, and prints the new CRL Number and krl_version of the issuer. A cut-off
@@ -122,15 +139,21 @@ OPENSSH_PRIVATE_KEY = re.compile(
 OPENSSH_MAGIC = b"openssh-key-v1\0"
 # The types of the keys on a security key, which need a touch to sign and no passphrase.
 SECURITY_KEY_TYPE = b"sk-"
-# What enrol pushes from this system: the script of its own hd-base, the template of the apt
-# source, and the keyrings of repo and repo-dev, which the folder of the anchors may hold instead;
-# then it installs the package that keeps the keyrings up to date (BLD-2, BLD-3).
+# What enrol pushes from this system: the script of its own hd-base, the templates of apt, and the
+# package of the keyrings of repo and repo-dev (BLD-2, BLD-3), from the repository, or from the
+# folder of the anchors on a manager that does not have it yet.
 ENROL_SCRIPT = "/usr/lib/hd-base/hd-enrol-system"
 SOURCES_TEMPLATE = "/usr/share/hd-base/templates/hyprdebian.sources.j2"
 APT_TEMPLATE = "/usr/share/hd-base/templates/hyprdebian-estate.apt.conf.j2"
-KEYRINGS = ["/usr/share/keyrings/hd-archive-keyring.pgp",
-            "/usr/share/keyrings/hd-dev-archive-keyring.pgp"]
 KEYRING_PACKAGE = "hd-archive-keyring"
+KEYRING_DEB = re.compile(r"^hd-archive-keyring_([1-9][0-9]*)_all\.deb$")
+PYTHON = "/usr/bin/python3"
+SUDO = "/usr/bin/sudo"
+APT_GET = "/usr/bin/apt-get"
+# The apt source of the estate, which download_keyring reads into lists of its own, so the package
+# is the one the repository serves now, whatever the lists of this system hold.
+HYPRDEBIAN_SOURCES = "/etc/apt/sources.list.d/hyprdebian.sources"
+DPKG_QUERY = "/usr/bin/dpkg-query"
 ANCHOR_FILES = [estate.ROOT, estate.SSH_CA["host"], estate.SSH_CA["user"]]
 SSH_KEYSCAN = "/usr/bin/ssh-keyscan"
 SSH = "/usr/bin/ssh"
@@ -764,8 +787,8 @@ class Remote:
             raise Failure(f"Unable to copy {path} from {self.address}.")
 
     def script(self, folder, arguments):
-        """Runs the pushed hd-enrol-system with sudo; returns its exit code."""
-        return self.run(["sudo", "python3", f"{folder}/hd-enrol-system"] + list(arguments) + [folder], tty=True)
+        """Runs the hd-enrol-system pushed into the folder with sudo; returns its exit code."""
+        return self.run(["sudo", "python3", f"{folder}/hd-enrol-system"] + list(arguments), tty=True)
 
     def sudo(self, arguments):
         return self.run(["sudo"] + list(arguments), tty=True)
@@ -797,7 +820,7 @@ class Remote:
         shutil.rmtree(self.directory, ignore_errors=True)
 
 
-# --- Enrolment ----------------------------------------------------------------------------------
+# --- Files of hd-base ---------------------------------------------------------------------------
 
 def package_file(installed, repository):
     """A file of hd-base: the installed one, or the one of the repository when hd-manager runs from
@@ -820,9 +843,97 @@ def stage_lists(issuer, directory):
     return paths
 
 
+# --- The package hd-archive-keyring ---------------------------------------------------------------
+
+def has_keyring_package():
+    """True when hd-archive-keyring is installed on this system."""
+    result = subprocess.run([DPKG_QUERY, "-W", "-f", "${Status}", KEYRING_PACKAGE], capture_output=True, text=True)
+    return result.returncode == 0 and result.stdout.split()[-1:] == ["installed"]
+
+
+def check_keyring(deb):
+    """hd-enrol-system check-keyring of the hd-base of this system on the package, against the
+    hd-archive-keyring installed here, if any. Returns what it found; raises Failure on a refusal."""
+    result = subprocess.run([PYTHON, package_file(ENROL_SCRIPT, "hd-enrol-system"), "check-keyring", "--json", deb],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        lines = result.stderr.strip().splitlines()
+        raise Failure(f"{os.path.basename(deb)} does not pass the checks of hd-enrol-system: "
+                      f"{lines[-1].removeprefix('Error: ') if lines else 'exit code ' + str(result.returncode)}.")
+    try:
+        return json.loads(result.stdout)
+    except ValueError:
+        raise Failure("hd-enrol-system check-keyring answered no JSON.") from None
+
+
+def download_keyring(directory):
+    """apt-get download hd-archive-keyring into the folder, of the repository as it is now: apt-get
+    update and download run without root, with lists and a cache of their own in a temporary folder
+    and the apt source of the estate alone, so old lists of this system never give an old package.
+    Returns the path of the package."""
+    with tempfile.TemporaryDirectory(prefix="hd-manager-apt-") as state:
+        for folder in ("lists/partial", "cache/archives/partial", "sources"):
+            os.makedirs(os.path.join(state, folder))
+        try:
+            shutil.copyfile(HYPRDEBIAN_SOURCES, os.path.join(state, "sources", os.path.basename(HYPRDEBIAN_SOURCES)))
+        except OSError as e:
+            raise Failure(f"This system has {KEYRING_PACKAGE}, but its apt source of the estate, "
+                          f"{HYPRDEBIAN_SOURCES}, cannot be read: {e.strerror}.")
+        options = ["-o", f"Dir::State::Lists={state}/lists", "-o", f"Dir::Cache={state}/cache",
+                   "-o", "Dir::Etc::SourceList=/dev/null", "-o", f"Dir::Etc::SourceParts={state}/sources",
+                   "-o", "Debug::NoLocking=1"]
+        for step in (["update", "--error-on=any"], ["download", KEYRING_PACKAGE]):
+            result = subprocess.run([APT_GET, *options, *step], cwd=directory, capture_output=True, text=True)
+            if result.returncode != 0:
+                lines = [line for line in result.stderr.strip().splitlines() if line.strip()]
+                raise Failure(f"apt-get {step[0]} for {KEYRING_PACKAGE} failed: "
+                              f"{lines[-1] if lines else 'exit code ' + str(result.returncode)}. "
+                              f"After a revocation, push-keyring takes the package of the plain stick.")
+    found = [entry for entry in os.listdir(directory) if KEYRING_DEB.match(entry)]
+    if len(found) != 1:
+        raise Failure(f"apt-get download {KEYRING_PACKAGE} gave no package {KEYRING_PACKAGE}_<version>_all.deb.")
+    return os.path.join(directory, found[0])
+
+
+def anchors_keyring(settings):
+    """The newest hd-archive-keyring_<version>_all.deb in the folder of the anchors."""
+    try:
+        entries = os.listdir(settings["anchors"])
+    except OSError:
+        entries = []
+    found = sorted((int(match.group(1)), entry) for entry in entries for match in [KEYRING_DEB.match(entry)] if match)
+    if not found:
+        raise Failure(f"This system has no {KEYRING_PACKAGE}, and the folder of the anchors, {settings['anchors']}, "
+                      f"has no {KEYRING_PACKAGE}_<version>_all.deb: hd-ca vault anchors writes it.")
+    return os.path.join(settings["anchors"], found[-1][1])
+
+
+def fetch_keyring(settings, directory):
+    """The package hd-archive-keyring to push, in the folder directory: on a manager that has it,
+    the one of the repository, downloaded now, and never the one of the anchors; on a manager without
+    it, the newest of the anchors. Checked with check-keyring against the one installed here.
+    Returns its path."""
+    folder = os.path.join(directory, "keyring")
+    os.makedirs(folder)
+    if has_keyring_package():
+        path = download_keyring(folder)
+        source = "from the repository"
+    else:
+        source_path = anchors_keyring(settings)
+        path = os.path.join(folder, os.path.basename(source_path))
+        shutil.copyfile(source_path, path)
+        source = f"from {settings['anchors']}, as this system has no {KEYRING_PACKAGE} yet"
+    checked = check_keyring(path)
+    print(f"Pushing {KEYRING_PACKAGE} {checked['version']}, {source}.")
+    return path
+
+
+# --- Enrolment ----------------------------------------------------------------------------------
+
 def stage_pushed(settings, issuer, directory, manager_keys):
     """Puts what enrol pushes into the folder directory: the anchors, the lists of the issuer,
-    manager_keys, the keyring, the template of the apt source and the script. Returns the paths."""
+    manager_keys, the package hd-archive-keyring, the templates of apt and the script. Returns the
+    paths."""
     paths = []
     for name, path in anchor_files(settings).items():
         paths.append(os.path.join(directory, name))
@@ -831,16 +942,7 @@ def stage_pushed(settings, issuer, directory, manager_keys):
     paths.append(os.path.join(directory, "manager_keys"))
     with open(paths[-1], "w") as f:
         f.write("".join(key + "\n" for key in manager_keys))
-    for installed in KEYRINGS:
-        file_name = os.path.basename(installed)
-        keyring = os.path.join(settings["anchors"], file_name)
-        if not os.path.isfile(keyring):
-            keyring = installed
-        if not os.path.isfile(keyring):
-            raise Failure(f"There is no repository keyring {file_name} in {settings['anchors']} or "
-                          f"{os.path.dirname(installed)}.")
-        paths.append(os.path.join(directory, file_name))
-        shutil.copyfile(keyring, paths[-1])
+    paths.append(fetch_keyring(settings, directory))
     for installed, repository in ((SOURCES_TEMPLATE, "templates/hyprdebian.sources.j2"),
                                   (APT_TEMPLATE, "templates/hyprdebian-estate.apt.conf.j2"),
                                   (ENROL_SCRIPT, "hd-enrol-system")):
@@ -922,8 +1024,8 @@ def summary(request, held, replace):
              + (", upgraded with hd-up after the enrolment" if is_1x(request["version"]) else "")]
     if not request["fingerprints"]:
         lines.append("  No new keys, and nothing goes to the issuer: the rest of the enrolment is done again, "
-                     "the anchors, the lists, manager_keys, the apt source and the ssh config of the estate, "
-                     "and the hardening of ssh after a login with a certificate.")
+                     "the anchors, the lists, manager_keys, the package hd-archive-keyring, the apt source and "
+                     "the ssh config of the estate, and the hardening of ssh after a login with a certificate.")
         return lines
     lines.append("  New keys:")
     for type_ in KEY_TYPES:
@@ -1052,7 +1154,7 @@ def enrol(settings, host, address=None, dev=False, replace=False, ask=input, sca
         folder = remote.make_folder()
         remote.put(pushed, folder)
         # 4. The new keys, made on the system.
-        arguments = ["prepare", "--name", host, "--domain", domain] + (["--replace"] if replace else [])
+        arguments = ["prepare", folder, "--name", host, "--domain", domain] + (["--replace"] if replace else [])
         if remote.script(folder, arguments) != 0:
             raise Failure(f"The script on {host} stopped; nothing was sent to the issuer.")
         local_request = os.path.join(staging, "request.json")
@@ -1102,7 +1204,7 @@ def enrol(settings, host, address=None, dev=False, replace=False, ask=input, sca
                 paths.append(keys)
         if paths:
             remote.put(paths, folder)
-        if remote.script(folder, ["install"] + (["--dev"] if dev else [])) != 0:
+        if remote.script(folder, ["install", folder] + (["--dev"] if dev else [])) != 0:
             raise Failure(failed)
 
         # 7. The https source, and on 1.x the upgrade.
@@ -1110,9 +1212,6 @@ def enrol(settings, host, address=None, dev=False, replace=False, ask=input, sca
         # failure, so a source that does not work stops the upgrade.
         if remote.sudo(["apt-get", "update", "--error-on=any"]) != 0:
             raise Failure(f"{host} is enrolled, but apt-get update failed on it.")
-        # The package keeps the keyrings up to date from now on: a new subkey comes with it.
-        if remote.sudo(["apt-get", "install", "--yes", KEYRING_PACKAGE]) != 0:
-            raise Failure(f"{host} is enrolled, but apt-get could not install {KEYRING_PACKAGE} on it.")
         if is_1x(request["version"]):
             print(f"{host} runs HyprDebian {request['version']}: upgrading it with hd-up.")
             if remote.sudo(["hd-up"]) != 0:
@@ -1329,7 +1428,7 @@ def push_keys(settings, targets, remote_class=Remote, issuer=None, domain=None, 
                 remote.open()
                 folder = remote.make_folder()
                 remote.put([keys, script], folder)
-                if remote.script(folder, ["push-keys"]) != 0:
+                if remote.script(folder, ["push-keys", folder]) != 0:
                     raise Failure(f"The script on {host} stopped.")
                 print(f"Pushed {len(settings['manager_keys'])} manager keys to {host}.")
             except Failure as error:
@@ -1343,6 +1442,76 @@ def push_keys(settings, targets, remote_class=Remote, issuer=None, domain=None, 
         shutil.rmtree(staging, ignore_errors=True)
     if failed:
         print(f"Pushing failed on {', '.join(failed)}.", file=sys.stderr)
+        return 1
+    return 0
+
+
+def install_here(deb):
+    """Installs the package on this system with sudo and hd-enrol-system install-keyring of its
+    hd-base. Returns the exit code."""
+    return subprocess.run([SUDO, PYTHON, package_file(ENROL_SCRIPT, "hd-enrol-system"), "install-keyring",
+                           os.path.abspath(deb)]).returncode
+
+
+def push_keyring(settings, targets, deb=None, remote_class=Remote, issuer=None, domain=None, now=None,
+                 install=install_here, hostname=None):
+    """hd-manager push-keyring: installs hd-archive-keyring on each system over ssh, with
+    hd-enrol-system install-keyring. With deb, the package given, installed on this system first,
+    which is left out of the hosts; without it, the package as enrol gets it. With all, every system
+    with a valid machine certificate in the issuance log. Returns the exit code: 1 when a system
+    failed."""
+    if "all" in targets:
+        if targets != ["all"]:
+            raise Failure("all cannot be given together with host names.")
+        domain = domain or estate_domain()
+        issuer = issuer or Issuer(settings, domain)
+        targets = enrolled_hosts(issuer.log(), domain, int(time.time()) if now is None else now)
+        if not targets:
+            raise Failure("The issuance log has no system with a valid machine certificate.")
+    for host in targets:
+        if not LABEL.match(host):
+            raise Failure(f"{host} is not a host name: lower-case letters, digits and -, without the domain.")
+    own = (hostname or socket.gethostname()).split(".")[0]
+    staging = tempfile.mkdtemp(prefix="hd-manager-push-")
+    failed = []
+    try:
+        if deb is not None:
+            if not os.path.isfile(deb) or not KEYRING_DEB.match(os.path.basename(deb)):
+                raise Failure(f"{deb} is no file {KEYRING_PACKAGE}_<version>_all.deb.")
+            package = os.path.join(staging, os.path.basename(deb))
+            shutil.copyfile(deb, package)
+            print(f"Installing {os.path.basename(deb)} on {own} first, with sudo.")
+            if install(package) != 0:
+                raise Failure(f"{os.path.basename(deb)} could not be installed on {own}; nothing was pushed.")
+        else:
+            package = fetch_keyring(settings, staging)
+        hosts = [host for host in dict.fromkeys(targets) if host != own]
+        if not hosts:
+            print(f"No host to push {KEYRING_PACKAGE} to.")
+            return 0
+        script = os.path.join(staging, "hd-enrol-system")
+        shutil.copyfile(package_file(ENROL_SCRIPT, "hd-enrol-system"), script)
+        for host in hosts:
+            remote = remote_class(host, host)
+            folder = None
+            try:
+                remote.open()
+                folder = remote.make_folder()
+                remote.put([package, script], folder)
+                if remote.script(folder, ["install-keyring", f"{folder}/{os.path.basename(package)}"]) != 0:
+                    raise Failure(f"The script on {host} stopped.")
+                print(f"Pushed {os.path.basename(package)} to {host}.")
+            except Failure as error:
+                print(f"Error: {error}", file=sys.stderr)
+                failed.append(host)
+            finally:
+                if folder is not None:
+                    remote.remove(folder)
+                remote.close()
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    if failed:
+        print(f"Pushing {KEYRING_PACKAGE} failed on {', '.join(failed)}.", file=sys.stderr)
         return 1
     return 0
 
@@ -1404,8 +1573,9 @@ def list_jobs(settings, host=None, target=None):
 
 def main():
     parser = argparse.ArgumentParser(description="Make the jobs of the estate, sign them with the manager key "
-                                     "and send them to the hyprdebian dashboard, and enrol the systems of the "
-                                     "estate at the issuer, and cut them off and revoke the owner's keys there.")
+                                     "and send them to the hyprdebian dashboard, enrol the systems of the "
+                                     "estate at the issuer, push keys and the keyring package to them, and cut "
+                                     "them off and revoke the owner's keys there.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("key", help="make the manager key when there is none, and print its public key")
     schedule_parser = commands.add_parser("schedule", help="make, sign and send a job for each host")
@@ -1432,11 +1602,21 @@ def main():
     push_parser = commands.add_parser("push-keys", help="write manager_keys into the settings of systems")
     push_parser.add_argument("targets", metavar="host", nargs="+",
                              help="the hosts, or all for every system enrolled at the issuer")
+    keyring_parser = commands.add_parser("push-keyring", help="install hd-archive-keyring on systems")
+    keyring_parser.add_argument("targets", metavar="[deb] host", nargs="+",
+                                help="hd-archive-keyring_<version>_all.deb to install here first and push, else "
+                                     "the one of the repository; then the hosts, or all for every system enrolled "
+                                     "at the issuer")
     cut_parser = commands.add_parser("cut-off", help="revoke every certificate of a system; there is no undo")
     cut_parser.add_argument("host", help="its host name, without the domain")
     revoke_parser = commands.add_parser("revoke-key", help="revoke a FIDO2 key of the owner; there is no undo")
     revoke_parser.add_argument("key_id", metavar="key-ID", help="its Key ID, <user>@<key name>")
     args = parser.parse_args()
+    deb = None
+    if args.command == "push-keyring" and args.targets[0].endswith(".deb"):
+        deb = args.targets.pop(0)
+        if not args.targets:
+            parser.error("push-keyring needs the hosts, or all, after the package")
 
     try:
         if os.geteuid() == 0:
@@ -1479,6 +1659,8 @@ def main():
             cut_off(settings, args.host, issuer=issuer, domain=domain)
         elif args.command == "revoke-key":
             revoke_key(settings, args.key_id, issuer=issuer, domain=domain)
+        elif args.command == "push-keyring":
+            return push_keyring(settings, args.targets, deb, issuer=issuer, domain=domain)
         else:
             return push_keys(settings, args.targets, issuer=issuer, domain=domain)
     except Failure as error:

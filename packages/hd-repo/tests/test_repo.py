@@ -3,7 +3,8 @@
 # (TLS-8) checked with sqv against the keyring of the repository as apt and a download check them,
 # packages taken from the inboxes and files there that are not packages refused, and a request
 # over the socket; the client hd-repo-update; the checks of hd-repo-key import and its choice of
-# the subkey; the units; the nginx site, on 443 alone with TLS 1.3 alone and without client
+# the subkey; the package hd-archive-keyring that import takes from the export and holds, which
+# every update adds to the pools and an inbox may not bring; the units; the nginx site, on 443 alone with TLS 1.3 alone and without client
 # certificates (TLS-1, TLS-2, REV-9). The uploads are in test_upload.py.
 #
 # The update and hd-repo-key run as the user of the test on copies whose paths lie in a temporary
@@ -11,15 +12,19 @@
 # ../hd-ca/lib, with the modules of ../hd-base/lib.
 
 import configparser
+import contextlib
 import getpass
+import gzip
 import importlib.machinery
 import importlib.util
+import io
 import os
 import re
 import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -32,6 +37,7 @@ PACKAGE = os.path.join(HERE, '..')
 UPDATE = os.path.join(PACKAGE, 'update')
 HD_REPO_UPDATE = os.path.join(PACKAGE, 'hd-repo-update')
 HD_REPO_KEY = os.path.join(PACKAGE, 'hd-repo-key')
+ENROL_SYSTEM = os.path.join(PACKAGE, '..', 'hd-base', 'hd-enrol-system')
 SITE = os.path.join(PACKAGE, 'deb', 'etc', 'nginx', 'sites-available', 'hd-repo')
 sys.path.insert(0, os.path.join(PACKAGE, '..', 'hd-base', 'lib'))
 sys.path.insert(0, os.path.join(PACKAGE, '..', 'hd-ca', 'lib'))
@@ -95,8 +101,10 @@ class Repository:
         for folder in (self.iso, os.path.join(self.inbox, 'trixie'), os.path.join(self.inbox, 'unstable')):
             os.makedirs(folder)
         self.keyring = os.path.join(self.dir, 'hd-archive-keyring.pgp')
+        self.keyring_dir = os.path.join(self.dir, 'keyring')
         self.hd_repo_key = copy_script(HD_REPO_KEY, os.path.join(self.dir, 'hd-repo-key'), {
-            'SIGN_USER': getpass.getuser(), 'GNUPGHOME': self.gnupg}, python=True)
+            'SIGN_USER': getpass.getuser(), 'GNUPGHOME': self.gnupg, 'KEYRING_DIR': self.keyring_dir,
+            'ENROL_SYSTEM': os.path.abspath(ENROL_SYSTEM)}, python=True)
         self.update = copy_script(UPDATE, os.path.join(self.dir, 'update'), {
             'SIGN_USER': getpass.getuser(),
             'REPO_DIR': self.srv,
@@ -104,6 +112,7 @@ class Repository:
             'LOCK_FILE': os.path.join(self.dir, 'update.lock'),
             'GNUPGHOME': self.gnupg,
             'HD_REPO_KEY': self.hd_repo_key,
+            'KEYRING_DIR': self.keyring_dir,
         })
         self.take_subkeys()
 
@@ -234,6 +243,16 @@ class TestUpdate(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(self.repo.srv, 'pool', 'trixie', 'main', name)))
             os.remove(path)
 
+    def test_the_keyring_package_in_an_inbox_is_refused(self):
+        inbox = os.path.join(self.repo.inbox, 'unstable')
+        shutil.copy(make_deb(self.repo.dir, 'hd-archive-keyring', '9'), inbox)
+        result = self.repo.run('unstable')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('is hd-archive-keyring, which only comes from the offline vault', result.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.repo.srv, 'pool', 'unstable', 'main',
+                                                     'hd-archive-keyring_9_all.deb')))
+        os.remove(os.path.join(inbox, 'hd-archive-keyring_9_all.deb'))
+
     def test_request(self):
         """The request of the socket: one line in, the output and the end mark with the status."""
         result = self.repo.run('--request', input='--sign-only\n')
@@ -305,6 +324,200 @@ class TestRollover(unittest.TestCase):
         self.assertIn('holds no valid signing subkey', result.stderr)
 
 
+def export_archive(members):
+    """A tar.gz of the members, {name: bytes}, as hd-ca vault repo-export writes one."""
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode='w') as tar:
+        for name, content in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            tar.addfile(info, io.BytesIO(content))
+    return gzip.compress(data.getvalue())
+
+
+@unittest.skipUnless(all(shutil.which(tool) for tool in TOOLS), f"needs {', '.join(TOOLS)}")
+class TestImport(unittest.TestCase):
+    """hd-repo-key import after the decryption, take_export: the export of the vault with keys.pgp and
+    hd-archive-keyring, checked by hd-enrol-system check-keyring against a fake root of this host,
+    the package held by repo-sign and added to the pools by the update it runs."""
+
+    def setUp(self):
+        self.now = time.time()
+        self.repo = Repository(clock=lambda: self.now)
+        self.addCleanup(self.repo.close)
+        # A fresh repository host: no subkeys yet.
+        shutil.rmtree(self.repo.gnupg)
+        os.makedirs(self.repo.gnupg, mode=0o700)
+        self.key = load('hd_repo_key_import', self.repo.hd_repo_key)
+        self.enrol = load('hd_enrol_system', ENROL_SYSTEM)
+        self.root = os.path.join(self.repo.dir, 'root')
+        os.makedirs(self.root)
+        self.key.repository = lambda: self.hostname
+        self.hostname = 'repo'
+        self.key.check_keyring = self.check_keyring
+        self.key.HD_REPO_UPDATE = os.path.join(self.repo.dir, 'hd-repo-update')
+        with open(self.key.HD_REPO_UPDATE, 'w') as f:
+            f.write(f'#!/bin/sh\nexec {self.repo.update} "$@"\n')
+        os.chmod(self.key.HD_REPO_UPDATE, 0o755)
+
+    def check_keyring(self, deb):
+        """check_keyring of hd-repo-key, with hd-enrol-system on the fake root of this host."""
+        try:
+            return self.enrol.check_keyring(self.enrol.System(root=self.root), deb)
+        except self.enrol.EnrolError as error:
+            raise self.key.RepoKeyError(f"the package of the export does not pass the checks: {error}")
+
+    def export(self, name='repo'):
+        return self.repo.vault.signing_export_archive(name)[0]
+
+    def take(self, data, *answers):
+        """take_export with the answers; returns the status or the RepoKeyError, the output and the
+        questions."""
+        questions = []
+        answers = list(answers)
+
+        def ask(question):
+            questions.append(question)
+            return answers.pop(0)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                result = self.key.take_export(data, ask=ask)
+            except self.key.RepoKeyError as error:
+                result = error
+        return result, out.getvalue(), questions
+
+    def install_on_root(self, deb):
+        """The package installed on this host, as hd-enrol-system reads it."""
+        subprocess.run(['dpkg-deb', '-x', deb, self.root], check=True)
+        version = subprocess.run(['dpkg-deb', '-f', deb, 'Version'], check=True, capture_output=True,
+                                 text=True).stdout.strip()
+        os.makedirs(os.path.join(self.root, 'var', 'lib', 'dpkg'), exist_ok=True)
+        with open(os.path.join(self.root, 'var', 'lib', 'dpkg', 'status'), 'w') as f:
+            f.write(f'Package: hd-archive-keyring\nStatus: install ok installed\nVersion: {version}\n')
+
+    def pool(self, suite):
+        path = os.path.join(self.repo.srv, 'pool', suite, 'main')
+        return sorted(os.listdir(path)) if os.path.isdir(path) else []
+
+    def test_the_old_form_and_an_export_without_a_package_are_refused(self):
+        result, _, _ = self.take(self.repo.vault.signing_archive('repo')[0])
+        self.assertIsInstance(result, self.key.RepoKeyError)
+        self.assertIn('is not a tar.gz of keys.pgp and hd-archive-keyring', str(result))
+        result, _, _ = self.take(export_archive({'keys.pgp': self.repo.vault.signing_archive('repo')[0]}))
+        self.assertIn('holds no package hd-archive-keyring', str(result))
+        result, _, _ = self.take(export_archive({'keys.pgp': b'', 'other': b''}))
+        self.assertIn('holds other', str(result))
+        self.assertEqual(self.key.signer_keys(), [])
+
+    def test_a_first_import_asks_and_adds_the_package_to_both_pools(self):
+        result, output, questions = self.take(self.export(), 'yes')
+        self.assertEqual(result, 0, output)
+        self.assertIn(f"The primary key of repo in it, and of the subkeys, is {self.repo.primaries['repo']}.", output)
+        self.assertEqual(len(questions), 1)
+        self.assertEqual(os.listdir(self.repo.keyring_dir), ['hd-archive-keyring_1_all.deb'])
+        with open(os.path.join(self.repo.keyring_dir, 'hd-archive-keyring_1_all.deb'), 'rb') as f, \
+                open(self.repo.vault.keyring_package()[1], 'rb') as stored:
+            self.assertEqual(f.read(), stored.read())
+        self.assertIn('repo-sign holds hd-archive-keyring 1, which every update adds to the pools.'.replace(
+            'repo-sign', getpass.getuser()), output)
+        for suite in ('trixie', 'unstable'):
+            self.assertEqual(self.pool(suite), ['hd-archive-keyring_1_all.deb'])
+        with open(os.path.join(self.repo.srv, 'dists', 'sid', 'main', 'binary-amd64', 'Packages')) as f:
+            packages = f.read()
+        self.assertIn('Package: hd-archive-keyring\n', packages)
+        self.assertIn('Filename: pool/unstable/main/hd-archive-keyring_1_all.deb\n', packages)
+        # Signed with the subkey of the export, which the keyring in the package verifies.
+        self.assertEqual(self.repo.current(), self.repo.vault.repository_keys('repo')[1][0]['fingerprint'])
+        dist = os.path.join(self.repo.srv, 'dists', 'sid')
+        self.assertEqual(self.repo.sqv(os.path.join(dist, 'Release.gpg'), os.path.join(dist, 'Release')).returncode, 0)
+
+    def test_not_confirmed_changes_nothing(self):
+        result, _, _ = self.take(self.export(), 'no')
+        self.assertIsInstance(result, self.key.RepoKeyError)
+        self.assertEqual(self.key.signer_keys(), [])
+        self.assertFalse(os.path.exists(self.repo.keyring_dir))
+
+    def test_the_primary_of_the_subkeys_must_be_that_of_the_package(self):
+        # The export of repo-dev on repo: its subkeys are not of the keyring of repo in the package.
+        result, _, questions = self.take(self.export('repo-dev'), 'yes')
+        self.assertIsInstance(result, self.key.RepoKeyError)
+        self.assertIn(f"the primary key {self.repo.primaries['repo-dev']} of the subkeys is not that of the keyring "
+                      "of this repository", str(result))
+        self.assertEqual(questions, [])
+        # On repo-dev it is the right one.
+        self.hostname = 'repo-dev'
+        result, output, _ = self.take(self.export('repo-dev'), 'yes')
+        self.assertEqual(result, 0, output)
+
+    def test_an_installed_package_is_the_anchor(self):
+        self.install_on_root(self.repo.vault.keyring_package()[1])
+        result, output, questions = self.take(self.export())
+        self.assertEqual(result, 0, output)
+        self.assertEqual(questions, [])
+        # A package of another vault does not pass the checks against it.
+        other = Repository()
+        self.addCleanup(other.close)
+        result, _, _ = self.take(other.vault.signing_export_archive('repo')[0])
+        self.assertIsInstance(result, self.key.RepoKeyError)
+        self.assertIn('does not pass the checks: the primary key', str(result))
+
+    def test_an_older_package_is_refused_and_the_same_adds_nothing(self):
+        first = self.export()
+        self.now += DAY
+        self.repo.vault.repository_subkey('repo')
+        second = self.export()
+        self.assertEqual(self.take(second, 'yes')[0], 0)
+        result, _, _ = self.take(first, 'yes')
+        self.assertIsInstance(result, self.key.RepoKeyError)
+        self.assertIn('holds hd-archive-keyring 1, older than the 2', str(result))
+        result, output, _ = self.take(second, 'yes')
+        self.assertEqual(result, 0, output)
+        self.assertIn('hd-archive-keyring 2 already: nothing to add.', output)
+        self.assertEqual(os.listdir(self.repo.keyring_dir), ['hd-archive-keyring_2_all.deb'])
+        for suite in ('trixie', 'unstable'):
+            self.assertEqual(self.pool(suite), ['hd-archive-keyring_2_all.deb'])
+
+    def test_a_revocation_signs_with_the_new_subkey_at_once(self):
+        old = self.repo.vault.repository_keys('repo')[1][0]['fingerprint']
+        self.assertEqual(self.take(self.export(), 'yes')[0], 0)
+        self.assertEqual(self.repo.current(), old)
+        new, _, _ = self.repo.vault.repository_subkey('repo')
+        self.repo.vault.repository_revoke('repo', old)
+        result, output, _ = self.take(self.export(), 'yes')
+        self.assertEqual(result, 0, output)
+        self.assertEqual(self.repo.current(), new['fingerprint'])
+        packets = subprocess.run(['gpg', '--list-packets', os.path.join(self.repo.srv, 'dists', 'sid', 'Release.gpg')],
+                                 capture_output=True, text=True).stdout
+        self.assertIn(f'keyid {new["fingerprint"][-16:]}', packets)
+        self.assertEqual(self.pool('trixie'), ['hd-archive-keyring_3_all.deb'])
+
+    def test_clean_keeps_the_package_and_update_puts_it_back(self):
+        self.assertEqual(self.take(self.export(), 'yes')[0], 0)
+        shutil.copy(make_deb(self.repo.dir, 'hd-test', '1.0'), os.path.join(self.repo.inbox, 'trixie'))
+        result = self.repo.run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pool('trixie'), ['hd-archive-keyring_1_all.deb', 'hd-test_1.0_all.deb'])
+        result = self.repo.run('--clean')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for suite in ('trixie', 'unstable'):
+            self.assertEqual(self.pool(suite), ['hd-archive-keyring_1_all.deb'])
+        os.remove(os.path.join(self.repo.srv, 'pool', 'unstable', 'main', 'hd-archive-keyring_1_all.deb'))
+        result = self.repo.run('--sign-only')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('==> Adding hd-archive-keyring_1_all.deb to', result.stdout)
+        self.assertEqual(self.pool('unstable'), ['hd-archive-keyring_1_all.deb'])
+        # A run with the package in place adds nothing.
+        result = self.repo.run('--sign-only')
+        self.assertNotIn('==> Adding', result.stdout)
+
+    def test_show_prints_the_package_held(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.key.show(None)
+        self.assertIn('holds no hd-archive-keyring: it comes with hd-repo-key import.', out.getvalue())
+
+
 class TestChoose(unittest.TestCase):
 
     def setUp(self):
@@ -348,12 +561,11 @@ class TestImportChecks(unittest.TestCase):
         primary, found = self.check(data, [self.repo.primaries['repo']])
         self.assertEqual(primary, self.repo.primaries['repo'])
         self.assertEqual([subkey['fingerprint'] for subkey in found], [subkey['fingerprint'] for subkey in subkeys])
-        self.assertEqual(self.key.keyring_primaries(self.repo.keyring), [self.repo.primaries['repo']])
         self.assertEqual(self.check(data, None)[0], primary)
 
     def test_refused(self):
         data, _ = self.repo.vault.signing_archive('repo-dev')
-        with self.assertRaisesRegex(self.key.RepoKeyError, 'not in the keyring of this repository'):
+        with self.assertRaisesRegex(self.key.RepoKeyError, 'is not that of the keyring of this repository'):
             self.check(data, [self.repo.primaries['repo']])
         with open(self.repo.vault.path('repository', 'repo', 'primary.pgp'), 'rb') as f:
             primary = f.read()
@@ -366,37 +578,11 @@ class TestImportChecks(unittest.TestCase):
             self.check(both, None)
 
 
-class TestSignAgain(unittest.TestCase):
-    """hd-repo-key import signs the indices again when the subkey that signs changed: the first
-    subkey after 1.x, or a new one after a revocation, and not after a subkey that waits."""
+class TestSigner(unittest.TestCase):
+    """The subkey that signs, of all the keys of the signing user."""
 
     def setUp(self):
         self.key = load('hd_repo_key', HD_REPO_KEY)
-        self.dir = tempfile.mkdtemp(prefix='hd-repo-test-')
-        self.addCleanup(shutil.rmtree, self.dir, True)
-        self.log = os.path.join(self.dir, 'log')
-        self.key.HD_REPO_UPDATE = os.path.join(self.dir, 'hd-repo-update')
-        with open(self.key.HD_REPO_UPDATE, 'w') as f:
-            f.write(f'#!/bin/sh\necho "$*" >> {self.log}\nexit ${{FAKE_STATUS:-0}}\n')
-        os.chmod(self.key.HD_REPO_UPDATE, 0o755)
-
-    def calls(self):
-        if not os.path.exists(self.log):
-            return []
-        with open(self.log) as f:
-            return f.read().splitlines()
-
-    def test_signs_again_only_on_a_change(self):
-        saved = sys.stdout
-        with open(os.devnull, 'w') as sys.stdout:
-            try:
-                self.assertEqual(self.key.sign_again(None, 'A' * 40), 0)
-                self.assertEqual(self.key.sign_again('A' * 40, 'A' * 40), 0)
-                self.assertEqual(self.key.sign_again('A' * 40, None), 0)
-                self.assertEqual(self.key.sign_again('A' * 40, 'B' * 40), 0)
-            finally:
-                sys.stdout = saved
-        self.assertEqual(self.calls(), ['--sign-only', '--sign-only'])
 
     def test_signer(self):
         now = int(time.time())

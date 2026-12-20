@@ -279,11 +279,11 @@ A system in an estate is linked to
 .BI https://repo. domain /
 or
 .BI https://repo-dev. domain /
-by its enrolment from a manager, which pushes the keyrings of both
-repositories, writes the apt source and installs
-.BR hd-archive-keyring (7),
-which keeps the keyrings up to date; apt trusts only the estate root for those
-names and checks the CRL file of the Estate CA.
+by its enrolment from a manager, which pushes
+.BR hd-archive-keyring (7)
+with the keyrings of both repositories, installs it and writes the apt source;
+apt trusts only the estate root for those names and checks the CRL file of the
+Estate CA.
 .BR hd-link-repo (8)
 then switches between the two, and the suite, without copying anything;
 .B Signed\-By
@@ -362,7 +362,12 @@ started by
 or the timer.
 .PP
 .BR "hd-repo-key import" (8)
-takes them from the export of a session of the offline vault,
+takes them from the export of a session of the offline vault, with the
+package
+.BR hd-archive-keyring ,
+which it holds in
+.I /var/lib/hd-repo-sign/keyring
+and every update adds to the pools;
 .BR "hd-repo-key show"
 shows them.
 Of the valid subkeys, the oldest that is valid for more than 30 more days
