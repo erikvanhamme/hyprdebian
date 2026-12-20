@@ -149,7 +149,7 @@ How a job ended on its managed system: ok, failed, expired or cancelled.
 _Avoid_: Status, outcome, not ok
 
 **Upgrade**:
-The command that upgrades a managed system as `hd-up --unattended` does: a snapshot, then a full upgrade without removals, never a reboot.
+The command that upgrades a managed system as `hd-up --unattended` does: a snapshot, then a full upgrade without removals, never a reboot. An upgrade of the system that ends after the job, whoever ran it, counts as that upgrade.
 _Avoid_: Update (which in apt only refreshes the package lists)
 
 **Reboot**:
