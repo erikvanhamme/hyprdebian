@@ -198,8 +198,24 @@ When it fails, nothing is hardened, the old login stays, and
 says so and ends with an error; with an empty
 .B key_handles
 it says the system is not hardened.
+When
+.B hd-harden \-\-json
+on the system shows ssh
+.B on
+already, this last step is left out.
 Run again on an enrolled system, it asks only for the identities of a role
 added later.
+When the system holds every certificate of its roles already, as
+.B ca
+after
+.B hd-ca init
+or a system enrolled before
+.B key_handles
+was set, it makes no keys and sends nothing to the issuer: the summary says so,
+and a
+.B yes
+goes on with the rest, from the install of the script on, the login with a
+certificate and the hardening included.
 .TP
 .BI "enrol-key " "pubkey-file key-ID"
 Enrol a FIDO2 key of the owner: show its Key ID, of the form

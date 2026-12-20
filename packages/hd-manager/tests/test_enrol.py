@@ -2,7 +2,7 @@
 # packages/hd-ca/lib on a free port of localhost, as the tests of hd-base run it (estate_fixture),
 # with a FakeRemote in place of ssh, which runs the copy of hd-enrol-system that enrol pushed on a
 # fake root. The host key check, the summary, the refusal of a name with valid certificates and
-# --replace, a re-run, the signing of the requests, hd-ssh-cert renew on a desktop, the login with a
+# --replace, a re-run for a role added later and one with every certificate held (ENR-8), the signing of the requests, hd-ssh-cert renew on a desktop, the login with a
 # certificate before hd-harden --ssh (step 9), and push-keys. The command of that login, with the real
 # ssh against an sshd of the user.
 
@@ -90,6 +90,9 @@ class FakeRemote:
     def remove(self, folder):
         shutil.rmtree(folder)
 
+    def ssh_state(self):
+        return self.test.ssh_state
+
     def close(self):
         pass
 
@@ -120,6 +123,7 @@ class Manager(Estate):
         self.run_result = 0
         self.logins = []
         self.login_result = 0
+        self.ssh_state = "off"
         with open(self.path("ca-anchors", "hyprdebian-archive-keyring.pgp"), "wb") as f:
             f.write(b"keyring\n")
         with open(self.path("ca-anchors", "hyprdebian-dev-archive-keyring.pgp"), "wb") as f:
@@ -319,12 +323,80 @@ class TestEnrol(Manager):
         self.assertEqual(result, 0, output)
         self.assertIn("All of them are expired or revoked: the enrolment goes ahead.", output)
 
+    def requests(self):
+        return [entry for entry in self.issuer.chain().entries if entry["event"] == "request"]
+
+    def test_a_rerun_with_every_certificate_does_the_rest(self):
+        # ENR-8: no new keys and no request to the issuer, but steps 6 to 9 again.
+        root = self.new_root(version="2.3")
+        self.assertEqual(self.run_enrol("client", "yes", "yes")[0], 0)
+        machine = root.read("etc/hyprdebian/ca/machine/certificate.pem")
+        host = root.read("etc/ssh/ssh_host_ed25519_key.pub")
+        requests = len(self.requests())
+        os.remove(root.path("etc/apt/sources.list.d/hyprdebian.sources"))
+        result, output, questions = self.run_enrol("client", "yes", "yes")
+        self.assertEqual(result, 0, output)
+        self.assertIn(f"Enrolment of client.{DOMAIN}, every certificate of its roles held already (ENR-8)", output)
+        self.assertIn("nothing goes to the issuer", output)
+        self.assertEqual(questions[1], "Go on with the rest of the enrolment? Type yes: ")
+        self.assertEqual(len(self.requests()), requests)
+        self.assertEqual(root.read("etc/hyprdebian/ca/machine/certificate.pem"), machine)
+        self.assertEqual(root.read("etc/ssh/ssh_host_ed25519_key.pub"), host)
+        self.assertTrue(root.exists("etc/apt/sources.list.d/hyprdebian.sources"))
+        self.assertFalse(root.exists("etc/hyprdebian/ca/pending"))
+        self.assertEqual(self.remotes[-1].sudo_commands, [["apt-get", "update", "--error-on=any"], INSTALL_KEYRING])
+        self.assertIn(f"Enrolled client.{DOMAIN}.", output)
+
+    def test_a_rerun_not_confirmed_changes_nothing(self):
+        root = self.new_root(version="2.3")
+        self.assertEqual(self.run_enrol("client", "yes", "yes")[0], 0)
+        os.remove(root.path("etc/apt/sources.list.d/hyprdebian.sources"))
+        result, _, _ = self.run_enrol("client", "yes", "no")
+        self.assertIsInstance(result, manager.Failure)
+        self.assertIn("nothing changed", str(result))
+        self.assertFalse(root.exists("etc/apt/sources.list.d/hyprdebian.sources"))
+        self.assertEqual(self.remotes[-1].sudo_commands, [])
+
+    def test_a_rerun_hardens_a_system_enrolled_before_the_key_handles(self):
+        # Ticket 50: repo, dash and the first manager are enrolled before enrol-key.
+        self.new_root(name="repo", packages=["hd-base", "hd-agent", "hd-repo"], version="2.3")
+        result, output, _ = self.run_enrol("repo", "yes", "yes")
+        self.assertEqual(result, 0, output)
+        self.assertIn("repo is not hardened: key_handles is empty", output)
+        self.key_handles()
+        result, output, _ = self.run_enrol("repo", "yes", "yes")
+        self.assertEqual(result, 0, output)
+        self.assertEqual(len(self.logins), 1)
+        self.assertEqual(self.remotes[-1].sudo_commands[-1], ["hd-harden", "--ssh"])
+        # Once ssh is on, step 9 is left out.
+        self.ssh_state = "on"
+        result, output, _ = self.run_enrol("repo", "yes", "yes")
+        self.assertEqual(result, 0, output)
+        self.assertIn("takes ssh logins only with a certificate of the user CA already", output)
+        self.assertEqual(len(self.logins), 1)
+        self.assertNotIn(["hd-harden", "--ssh"], self.remotes[-1].sudo_commands)
+
+    def test_ca_joins_the_estate(self):
+        # Ticket 49: ca holds its certificates from hd-ca init, but no apt source of the estate.
+        # The issuer of the fixture holds the name ca itself; the role comes from the package.
+        root = self.new_root(name="issuer", packages=["hd-base", "hd-ca"], version="2.3")
+        self.assertEqual(self.run_enrol("issuer", "yes", "yes")[0], 0)
+        self.assertTrue(root.exists("var/lib/hd-ca/server/certificate.pem"))
+        os.remove(root.path("etc/apt/sources.list.d/hyprdebian.sources"))
+        os.remove(root.path("usr/share/keyrings/hyprdebian-archive-keyring.pgp"))
+        self.key_handles()
+        requests = len(self.requests())
+        result, output, _ = self.run_enrol("issuer", "yes", "yes")
+        self.assertEqual(result, 0, output)
+        self.assertEqual(len(self.requests()), requests)
+        self.assertIn(f"https://repo.{DOMAIN}/", root.read("etc/apt/sources.list.d/hyprdebian.sources"))
+        self.assertTrue(root.exists("usr/share/keyrings/hyprdebian-archive-keyring.pgp"))
+        self.assertEqual(self.remotes[-1].sudo_commands,
+                         [["apt-get", "update", "--error-on=any"], INSTALL_KEYRING, ["hd-harden", "--ssh"]])
+
     def test_a_rerun_asks_for_a_role_added_later(self):
         root = self.new_root(name="repo")
         self.assertEqual(self.run_enrol("repo", "yes", "yes")[0], 0)
-        result, output, _ = self.run_enrol("repo", "yes")
-        self.assertIsInstance(result, manager.Failure)
-        self.assertIn("nothing to enrol", str(result))
         root.set_packages(["hd-base", "hd-agent", "hd-repo"])
         result, output, _ = self.run_enrol("repo", "yes", "yes")
         self.assertEqual(result, 0, output)
@@ -364,6 +436,34 @@ class TestEnrol(Manager):
         result, _, _ = self.run_enrol("client", "yes", "yes")
         self.assertIsInstance(result, manager.Failure)
         self.assertIn("manager_keys", str(result))
+
+
+class TestSshState(unittest.TestCase):
+    """Remote.ssh_state: hd-harden --json by its full path, as /usr/sbin is not on the PATH of a
+    user over ssh, and None when it cannot tell."""
+
+    def state(self, returncode, stdout):
+        remote = manager.Remote("client.example", "client")
+        calls = []
+
+        def run(command, **arguments):
+            calls.append(command)
+            return subprocess.CompletedProcess(command, returncode, stdout=stdout)
+        try:
+            with unittest.mock.patch.object(manager.subprocess, "run", run):
+                return remote.ssh_state(), calls
+        finally:
+            remote.close()
+
+    def test_on(self):
+        state, calls = self.state(0, '{"ssh": "on", "ufw": "unknown"}\n')
+        self.assertEqual(state, "on")
+        self.assertEqual(calls[0][-1], "/usr/sbin/hd-harden --json")
+
+    def test_off_and_unknown(self):
+        self.assertEqual(self.state(0, '{"ssh": "off"}')[0], "off")
+        self.assertIsNone(self.state(2, "")[0])
+        self.assertIsNone(self.state(0, "not json")[0])
 
 
 SSHD = "/usr/sbin/sshd"

@@ -79,10 +79,12 @@ and with the role
 a new upload key of the user
 .BR hd-buildserver .
 On an enrolled system it makes only the keys of the identities of a role
-added later.
+added later, and none when the system holds every certificate of its roles.
 The keys wait in
 .IR /etc/hyprdebian/ca/pending ,
-root 0700, until
+root 0700, with what
+.B install
+needs, also without new keys, until
 .B install
 takes them, and a new
 .B prepare
@@ -96,7 +98,9 @@ hd-desktop is installed.
 .B install
 Checks the answer of the issuer in
 .I folder/certificates.json
-before it changes anything: each certificate for its pending key and the full
+before it changes anything (when
+.B prepare
+made no keys there is no answer, and it installs the rest alone): each certificate for its pending key and the full
 name, an X.509 certificate verified by the pushed estate root, an ssh
 certificate of the right kind signed by a CA key of the pushed
 .I host-ca.pub
@@ -204,7 +208,7 @@ does.
 .SH FILES
 .TP
 .I /etc/hyprdebian/ca/pending
-The new keys between
+The new keys, and what install needs, between
 .B prepare
 and
 .BR install .

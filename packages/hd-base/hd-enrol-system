@@ -18,7 +18,9 @@ are installed (ROLE_PACKAGES) and makes the keys of the identities the system do
 PENDING_DIR, root 0700: on a system without a valid machine certificate, or with --replace, every
 one of them, a machine key, a new Ed25519 host key, a server key with a role of SERVER_ROLES and an
 upload key of the user hd-buildserver with the role buildserver; on an enrolled system (ENR-8) only
-those of a role added later. It writes the request into <folder>/request.json, for the manager.
+those of a role added later, and none when it holds every certificate of its roles. It writes the
+request into <folder>/request.json, for the manager, and what install needs into PENDING_DIR, also
+without new keys.
 
 install takes the answer of the issuer, <folder>/certificates.json, checks every certificate
 against the pending key it is for and the anchors, and installs: the anchors and the lists the
@@ -36,7 +38,9 @@ owner's FIDO2 key handles in <folder>/keys into the ~/.ssh of the user who ran s
 of the estate, with hd-estate-ssh of the system where hd-base has it (2.9 and later; 1.x gets it with
 the upgrade): sshd with the host certificate, and the client config and the host CA of ssh
 (SSH-1 to SSH-3); and it enables hd-cert-renew.timer and hd-revocation-fetch.timer where hd-base
-has them (2.3 and later).
+has them (2.3 and later). When prepare made no new keys, there is no answer: install installs the
+same without a key or a certificate, so enrol run again on a system that holds every certificate of
+its roles finishes the rest of an enrolment.
 
 push-keys writes <folder>/manager_keys into the same settings, for hd-manager push-keys (ENR-12).
 
@@ -467,25 +471,26 @@ def prepare(system, folder, name, domain, replace=False):
     request = {"name": full_name, "roles": roles, "full": full, "machine": None, "server": None,
                "host": None, "upload": None, "version": system.version(),
                "desktop": "hd-desktop" in packages}
-    if types:
-        make_dir(system.path(ANCHORS_DIR), 0o755)
-        make_dir(pending, 0o700)
-        if "machine" in types:
-            request["machine"] = new_x509_key(os.path.join(pending, "machine.pem"), full_name)
-        if "server" in types:
-            request["server"] = new_x509_key(os.path.join(pending, "server.pem"), full_name)
-        if "host" in types:
-            request["host"] = new_ssh_key(os.path.join(pending, HOST_KEY), f"root@{name}")
-        if "upload" in types:
-            request["upload"] = new_ssh_key(os.path.join(pending, "upload"), f"{UPLOAD_USER}@{name}")
-        write_file(os.path.join(pending, PENDING_STATE),
-                   json.dumps({"name": full_name, "domain": domain, "roles": roles, "types": types}) + "\n", 0o600)
+    # The state goes into PENDING_DIR also without new keys: install then installs the rest of the
+    # enrolment without a certificate (ENR-8).
+    make_dir(system.path(ANCHORS_DIR), 0o755)
+    make_dir(pending, 0o700)
+    if "machine" in types:
+        request["machine"] = new_x509_key(os.path.join(pending, "machine.pem"), full_name)
+    if "server" in types:
+        request["server"] = new_x509_key(os.path.join(pending, "server.pem"), full_name)
+    if "host" in types:
+        request["host"] = new_ssh_key(os.path.join(pending, HOST_KEY), f"root@{name}")
+    if "upload" in types:
+        request["upload"] = new_ssh_key(os.path.join(pending, "upload"), f"{UPLOAD_USER}@{name}")
+    write_file(os.path.join(pending, PENDING_STATE),
+               json.dumps({"name": full_name, "domain": domain, "roles": roles, "types": types}) + "\n", 0o600)
     write_file(os.path.join(folder, REQUEST), json.dumps(request, indent=4) + "\n", 0o644)
     if types:
         system.say(f"Made the new keys of {full_name} ({', '.join(types)}); they wait in /{PENDING_DIR} "
                    "for their certificates.")
     else:
-        system.say(f"{full_name} holds every certificate of its roles already.")
+        system.say(f"{full_name} holds every certificate of its roles already: no new keys.")
     return request
 
 
@@ -670,15 +675,18 @@ def install(system, folder, dev=False):
         if not os.path.isfile(os.path.join(folder, template)):
             raise EnrolError(f"the folder holds no {template}")
     suite_name = suite(system)
-    text = read_text(os.path.join(folder, CERTIFICATES))
-    if text is None:
-        raise EnrolError(f"the folder holds no {CERTIFICATES}")
-    try:
-        answer = json.loads(text)
-    except ValueError:
-        raise EnrolError(f"{CERTIFICATES} is not JSON") from None
-    if not isinstance(answer, dict) or answer.get("name") != full_name:
-        raise EnrolError(f"{CERTIFICATES} is not the answer for {full_name}")
+    # Without new keys there was no request to the issuer, and there is no answer.
+    answer = {}
+    if types:
+        text = read_text(os.path.join(folder, CERTIFICATES))
+        if text is None:
+            raise EnrolError(f"the folder holds no {CERTIFICATES}")
+        try:
+            answer = json.loads(text)
+        except ValueError:
+            raise EnrolError(f"{CERTIFICATES} is not JSON") from None
+        if not isinstance(answer, dict) or answer.get("name") != full_name:
+            raise EnrolError(f"{CERTIFICATES} is not the answer for {full_name}")
 
     # Every certificate is checked before anything is installed.
     root_pem = pushed[ROOT].decode("ascii")

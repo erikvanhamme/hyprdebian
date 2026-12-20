@@ -333,6 +333,36 @@ class TestRerun(Enrolment):
         self.assertTrue(all(request[type_] is None for type_ in ("machine", "server", "host", "upload")))
         self.assertEqual(root.read("etc/hyprdebian/ca/machine/key.pem"), machine)
 
+    def test_without_new_keys_install_finishes_the_rest(self):
+        # ENR-8: a system that holds every certificate of its roles, but not the rest of an
+        # enrolment, as ca after hd-ca init: install puts it in place without an answer.
+        root, folder = self.new_root()
+        self.enrol_root(root, folder)
+        machine = root.read("etc/hyprdebian/ca/machine/key.pem")
+        host = root.read("etc/ssh/ssh_host_ed25519_key.pub")
+        os.remove(root.path("etc/apt/sources.list.d/hyprdebian.sources"))
+        os.remove(root.path("usr/share/keyrings/hyprdebian-archive-keyring.pgp"))
+        os.remove(root.path("etc/hyprdebian/config.json"))
+        root.commands.clear()
+        _, folder = self.new_root()
+        request = self.prepare(root, folder)
+        self.assertTrue(all(request[type_] is None for type_ in ("machine", "server", "host", "upload")))
+        self.assertTrue(root.exists("etc/hyprdebian/ca/pending/state.json"))
+        self.assertFalse(os.path.exists(os.path.join(folder, "certificates.json")))
+        code, output = self.run_script(root, ["install", folder])
+        self.assertEqual(code, 0, output)
+        self.assertIn(f"client.{DOMAIN} is enrolled.", output)
+        self.assertEqual(root.read("etc/hyprdebian/ca/machine/key.pem"), machine)
+        self.assertEqual(root.read("etc/ssh/ssh_host_ed25519_key.pub"), host)
+        self.assertIn(f"https://repo.{DOMAIN}/", root.read("etc/apt/sources.list.d/hyprdebian.sources"))
+        self.assertTrue(root.exists("usr/share/keyrings/hyprdebian-archive-keyring.pgp"))
+        config = json.loads(root.read("etc/hyprdebian/config.json"))
+        self.assertEqual(config["hd-agent"]["manager_keys"], [self.manager_public])
+        self.assertEqual(config["hd-network"]["domain"], DOMAIN)
+        self.assertFalse(root.exists("etc/hyprdebian/ca/pending"))
+        # No new host key, so sshd is not reloaded.
+        self.assertNotIn(["/usr/bin/systemctl", "try-reload-or-restart", "ssh.service"], root.commands)
+
     def test_a_role_added_later(self):
         root, folder = self.new_root(name="repo")
         self.enrol_root(root, folder)

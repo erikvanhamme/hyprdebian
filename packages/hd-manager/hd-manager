@@ -40,7 +40,11 @@ it copied. Last, enrol logs in once more the 2.0 way: the host checked only thro
 the anchors and the host KRL, the login only with a key handle of key_handles and its certificate
 <key>-cert.pub, no password and no key without a certificate. Only when that works does it run
 sudo hd-harden --ssh, which turns the authorized_keys and password logins off; when it does not,
-nothing is hardened, the old login stays and enrol says so.
+nothing is hardened, the old login stays and enrol says so; when hd-harden --json on the system
+shows ssh on already, that last step is left out. Run again on an enrolled system, enrol asks only
+for the identities of a role added later (ENR-8); when the system holds every certificate of its
+roles, as ca after hd-ca init, it makes no keys, sends nothing to the issuer, and after a summary
+and a yes does the rest again, from the install of the script on.
 The other commands of the issuer are requests signed with the manager key in the same way (CA-9).
 
 A cut-off (REV-8) and the revocation of a key (REV-11) have no undo (ADR 0010): each names what it
@@ -131,6 +135,8 @@ ANCHOR_FILES = [estate.ROOT, estate.SSH_CA["host"], estate.SSH_CA["user"]]
 SSH_KEYSCAN = "/usr/bin/ssh-keyscan"
 SSH = "/usr/bin/ssh"
 SCP = "/usr/bin/scp"
+# hd-harden of the system, by its path: /usr/sbin is not on the PATH of a user over ssh.
+HD_HARDEN = "/usr/sbin/hd-harden"
 HOST_KEY_TYPE = "ssh-ed25519"
 # The certificates of the login the 2.0 way (ENR-6, step 9): a host certificate of the Ed25519 host
 # key, and a user certificate of a key handle, never the key alone.
@@ -767,6 +773,19 @@ class Remote:
     def remove(self, folder):
         self.run(["rm", "-rf", folder])
 
+    def ssh_state(self):
+        """The state of ssh that hd-harden --json shows on the system, or None when it shows none,
+        as an hd-harden without --json."""
+        result = subprocess.run([SSH, "-T", "-o", "ControlMaster=no"] + self.options
+                                + ["--", self.address, f"{HD_HARDEN} --json"], stdout=subprocess.PIPE, text=True)
+        if result.returncode != 0:
+            return None
+        try:
+            state = json.loads(result.stdout)
+        except ValueError:
+            return None
+        return state.get("ssh") if isinstance(state, dict) else None
+
     def certificate_login(self, alias, host_ca_keys, host_krl, key_handles):
         """A new login the 2.0 way, apart from the ControlMaster; returns its exit code."""
         return subprocess.run(certificate_login_command(self.address, alias, self.directory, host_ca_keys,
@@ -891,11 +910,22 @@ def read_request(path, full_name):
 def summary(request, held, replace):
     """The summary of an enrolment that the owner confirms (ENR-6, step 5), as lines."""
     fields = request["fields"]
-    lines = [f"Enrolment of {fields['name']}" + ("" if request["full"] else ", identities added later (ENR-8)"),
+    if request["full"]:
+        kind = ""
+    elif request["fingerprints"]:
+        kind = ", identities added later (ENR-8)"
+    else:
+        kind = ", every certificate of its roles held already (ENR-8)"
+    lines = [f"Enrolment of {fields['name']}" + kind,
              f"  Roles:      {', '.join(fields['roles']) or 'none'}",
              f"  System:     HyprDebian {request['version'] or 'of an unknown version'}"
-             + (", upgraded with hd-up after the enrolment" if is_1x(request["version"]) else ""),
-             "  New keys:"]
+             + (", upgraded with hd-up after the enrolment" if is_1x(request["version"]) else "")]
+    if not request["fingerprints"]:
+        lines.append("  No new keys, and nothing goes to the issuer: the rest of the enrolment is done again, "
+                     "the anchors, the lists, manager_keys, the apt source and the ssh config of the estate, "
+                     "and the hardening of ssh after a login with a certificate.")
+        return lines
+    lines.append("  New keys:")
     for type_ in KEY_TYPES:
         if type_ in request["fingerprints"]:
             lines.append(f"    {type_:<10}{request['fingerprints'][type_]}")
@@ -926,8 +956,12 @@ def host_ca_keys(settings):
 
 
 def harden_ssh(settings, remote, host, full_name, host_krl):
-    """ENR-6, step 9: a login the 2.0 way, and only when it works, sudo hd-harden --ssh. Raises
-    Failure when the login or the hardening fails; the old login stays then."""
+    """ENR-6, step 9: a login the 2.0 way, and only when it works, sudo hd-harden --ssh; nothing
+    when hd-harden --json on the system shows ssh on already. Raises Failure when the login or the
+    hardening fails; the old login stays then."""
+    if remote.ssh_state() == "on":
+        print(f"{host} takes ssh logins only with a certificate of the user CA already.")
+        return
     if not settings["key_handles"]:
         print(f"{host} is not hardened: key_handles is empty, so no login with a certificate of the owner "
               "can be tried. Its old login stays; sudo hd-harden --ssh on it takes certificates alone.")
@@ -1024,44 +1058,52 @@ def enrol(settings, host, address=None, dev=False, replace=False, ask=input, sca
         local_request = os.path.join(staging, "request.json")
         remote.get(f"{folder}/request.json", local_request)
         request = read_request(local_request, full_name)
-        if not request["fingerprints"]:
-            raise Failure(f"{full_name} holds every certificate of its roles already: nothing to enrol. "
-                          "--replace enrols it again with new keys.")
 
-        # 5. The summary, and one yes.
+        # 5. The summary, and one yes. A system that holds every certificate of its roles already
+        # gets no new keys and sends nothing to the issuer: the rest of the enrolment, from step 6
+        # on, is done again (ENR-8).
         now = int(time.time()) if now is None else now
         held = holdings(chain, full_name, now)
-        if request["full"] and any(entry["state"] == "valid" for entry in held) and not replace:
-            raise Failure(f"The issuer holds valid certificates for {full_name}; --replace cuts them off "
-                          "and enrols it with the new keys (ENR-9).")
-        print("\n".join(summary(request, held, replace)))
-        if not confirm(ask, "Sign this enrolment and send it to the issuer?"):
-            raise Failure("The enrolment was not confirmed; nothing was sent to the issuer.")
-        fields = dict(request["fields"], replace=replace)
-        answer = issuer.request(settings, "enrol", fields)
-        cut_off = answer.get("cut_off")
-        if isinstance(cut_off, dict):
-            print(f"Cut off {len(cut_off.get('revoked', []))} certificates of {full_name}: CRL Number "
-                  f"{cut_off.get('crl_number')}, krl_version {cut_off.get('krl_version')}.")
-        issued = [type_ for type_ in KEY_TYPES if answer.get(type_)]
-        print(f"The issuer issued the {', '.join(issued)} certificates of {full_name}.")
+        paths = []
+        if request["fingerprints"]:
+            if request["full"] and any(entry["state"] == "valid" for entry in held) and not replace:
+                raise Failure(f"The issuer holds valid certificates for {full_name}; --replace cuts them off "
+                              "and enrols it with the new keys (ENR-9).")
+            print("\n".join(summary(request, held, replace)))
+            if not confirm(ask, "Sign this enrolment and send it to the issuer?"):
+                raise Failure("The enrolment was not confirmed; nothing was sent to the issuer.")
+            fields = dict(request["fields"], replace=replace)
+            answer = issuer.request(settings, "enrol", fields)
+            cut_off = answer.get("cut_off")
+            if isinstance(cut_off, dict):
+                print(f"Cut off {len(cut_off.get('revoked', []))} certificates of {full_name}: CRL Number "
+                      f"{cut_off.get('crl_number')}, krl_version {cut_off.get('krl_version')}.")
+            issued = [type_ for type_ in KEY_TYPES if answer.get(type_)]
+            print(f"The issuer issued the {', '.join(issued)} certificates of {full_name}.")
+            certificates = os.path.join(staging, "certificates.json")
+            with open(certificates, "w") as f:
+                json.dump(answer, f, indent=4)
+            paths.append(certificates)
+            # With a new CRL or KRL, the lists go again.
+            if replace:
+                paths += stage_lists(issuer, staging)
+            failed = (f"The script on {host} could not install the certificates. They are issued: "
+                      f"enrol {host} --replace makes new keys and cuts these off.")
+        else:
+            print("\n".join(summary(request, held, replace)))
+            if not confirm(ask, "Go on with the rest of the enrolment?"):
+                raise Failure("The enrolment was not confirmed; nothing changed.")
+            failed = f"The script on {host} stopped; enrol {host} runs it again."
 
-        # 6. The certificates back; the script installs everything. With a new CRL or KRL, the
-        # lists go again.
-        certificates = os.path.join(staging, "certificates.json")
-        with open(certificates, "w") as f:
-            json.dump(answer, f, indent=4)
-        paths = [certificates]
-        if replace:
-            paths += stage_lists(issuer, staging)
+        # 6. The certificates back; the script installs everything.
         if request["desktop"]:
             keys = stage_key_handles(settings, staging)
             if keys is not None:
                 paths.append(keys)
-        remote.put(paths, folder)
+        if paths:
+            remote.put(paths, folder)
         if remote.script(folder, ["install"] + (["--dev"] if dev else [])) != 0:
-            raise Failure(f"The script on {host} could not install the certificates. They are issued: "
-                          f"enrol {host} --replace makes new keys and cuts these off.")
+            raise Failure(failed)
 
         # 7. The https source, and on 1.x the upgrade.
         # apt-get update exits 0 when a source cannot be reached; --error-on=any makes that a

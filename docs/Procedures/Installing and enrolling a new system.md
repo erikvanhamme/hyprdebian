@@ -133,7 +133,7 @@ ssh -t <host> sudo apt install <hd-repo | hd-dashboard | hd-buildserver>
 hd-manager enrol <host>
 ```
 
-See [hd-repo](../packages/hd-repo.md), [hd-dashboard](../packages/hd-dashboard.md) and [hd-buildserver](../packages/hd-buildserver.md). A manager is set up as in [Setting up a manager](../packages/hd-manager.md#setting-up-a-manager); its public key goes into `manager_keys` of every manager, followed by `hd-manager push-keys all`. `ca` is never enrolled this way: it is set up with `hd-ca init`.
+See [hd-repo](../packages/hd-repo.md), [hd-dashboard](../packages/hd-dashboard.md) and [hd-buildserver](../packages/hd-buildserver.md). A manager is set up as in [Setting up a manager](../packages/hd-manager.md#setting-up-a-manager); its public key goes into `manager_keys` of every manager, followed by `hd-manager push-keys all`. `ca` gets its certificates from `hd-ca init`, not from `enrol`; `hd-manager enrol ca` afterwards only does the rest of the enrolment, see [New Estate](New%20Estate.md#9-harden-and-add-the-agents).
 
 ### Hardening
 `enrol` hardened ssh. Harden the rest, and check the state of each part:
@@ -153,18 +153,15 @@ See [hd-harden](../packages/hd-base.md#hd-harden).
 ### enrol stopped
 - **Before the summary was signed**, as with a refused host key, a failed login, a wrong host name or estate domain on the system, or a failed cross-check of the issuance log: nothing was sent to the issuer and the system is as it was. Fix the cause and run `hd-manager enrol <host>` again.
 - **After the issuer issued the certificates**, when the system could not install them: run `hd-manager enrol <host> --replace`, which makes every key new and cuts off the ones just issued.
-- **After the installation**, at `apt-get update`, the keyring package, `hd-ssh-cert` or the login with the certificate: the system is enrolled. Fix the cause; `enrol` says what failed.
+- **After the installation**, at `apt-get update`, the keyring package, `hd-ssh-cert` or the login with the certificate: the system is enrolled. Fix the cause, which `enrol` names, and run `hd-manager enrol <host>` again: it holds every certificate, so `enrol` sends nothing to the issuer and does the rest again.
 
 ### Not hardened
-`enrol` hardens ssh only after a login with the owner's certificate worked. With an empty `key_handles`, or without a certificate `<key>-cert.pub` of a key handle on the manager, it says the system is not hardened and the password login stays. Get the certificate on the manager with `hd-ssh-cert renew <key>`, check that the login works:
+`enrol` hardens ssh only after a login with the owner's certificate worked. With an empty `key_handles`, or without a certificate `<key>-cert.pub` of a key handle on the manager, it says the system is not hardened and the password login stays. Get the certificate on the manager with `hd-ssh-cert renew <key>`, and run `enrol` again:
 ```
-ssh <host> true
+hd-manager enrol <host>
 ```
 
-and then harden ssh:
-```
-ssh -t <host> sudo hd-harden --ssh
-```
+The system holds every certificate already, so `enrol` makes no keys and sends nothing to the issuer; it goes on with the rest of the enrolment, and runs `hd-harden --ssh` once the login with the certificate works.
 
 ### The host key is in the host KRL
 The name was cut off before, and the old host key counts as compromised. Install the system again, or make a new host key on its console as `enrol` shows, and enrol it with `--replace`. See [cut-off](../packages/hd-manager.md#cut-off).

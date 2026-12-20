@@ -5,7 +5,7 @@ It looks like a chicken and egg problem: the VM host runs `ca`, and every system
 
 - **The installation needs nothing of the estate.** `hd-installer` takes the hd-* packages and the kernel from the local repository of the live ISO and Debian from the Debian mirrors, and gives the new system no key and no anchor of the estate (RULE-7), see [hd-installer](../packages/hd-installer.md). `vmhost`, `ca` and the others install from the ISO and run without the estate.
 - **Enrolment comes later, and is a step of its own.** A system that is not enrolled works: it has the Debian repositories, a password login and ufw. `vmhost` is enrolled last, like any other system, once `ca`, `repo` and `dash` run on it.
-- **`ca` certifies itself.** `hd-ca init` takes the export of the offline vault and issues the certificates of `ca` on its own console; it is the one system that is never enrolled by a manager, see [hd-ca](../packages/hd-ca.md#setting-up-ca-hd-ca-init).
+- **`ca` certifies itself.** `hd-ca init` takes the export of the offline vault and issues the certificates of `ca` on its own console; it is the one system whose certificates do not come from a manager, which later only does the rest of its enrolment, see [hd-ca](../packages/hd-ca.md#setting-up-ca-hd-ca-init).
 - **Before `repo` is enrolled, no system has a HyprDebian source.** The packages the first systems need, `hd-qemu-kvm`, `hd-ca`, `hd-repo`, `hd-dashboard` and `hd-manager`, come as debs from the build on the plain stick, and the first upload to `repo` uses a plain ssh key in its `authorized_keys`, which it takes until its enrolment.
 
 The real order is:
@@ -232,27 +232,17 @@ From then on `repo` takes uploads with an upload certificate alone; its `authori
    ```
 
 ## 9. Harden and add the agents
-`repo`, `dash` and the manager were enrolled before `key_handles`, and `ca` was never enrolled by a manager, so none of them is hardened, and running `enrol` again says there is nothing to enrol. Until tickets 49 and 50 are done, finish them by hand. Each `hd-harden --ssh` comes only after a login with the owner's certificate worked, as `enrol` would check:
+`repo`, `dash` and the manager were enrolled before `key_handles` was set, so none of them is hardened. `ca` holds its certificates from `hd-ca init`, but has no source of the repository and its ssh is not hardened either. Run `enrol` again for each. Every one of them holds every certificate of its roles, so `enrol` makes no keys and sends nothing to the issuer; after the host key and a summary it goes on with the rest of the enrolment (ENR-8): on `ca` the anchors, the apt source on `https://repo.<domain>/` and `hyprdebian-archive-keyring`, and on all four `hd-harden --ssh` once a login with the owner's certificate worked. Compare the host key of each with the banner on its console, as at its first enrolment:
 ```
-ssh repo true
-ssh -t repo sudo hd-harden --ssh
-ssh dash true
-ssh -t dash sudo hd-harden --ssh
-sudo hd-harden --ssh
-```
-
-`ca` has no HyprDebian source and no keyring package. Copy the keyrings from the manager, link it to `repo` and install the keyring package and the agent, with the suite it was installed with:
-```
-scp /usr/share/keyrings/hyprdebian-archive-keyring.pgp /usr/share/keyrings/hyprdebian-dev-archive-keyring.pgp ca:
-ssh -t ca sudo install -m 0644 hyprdebian-archive-keyring.pgp hyprdebian-dev-archive-keyring.pgp /usr/share/keyrings/
-ssh -t ca sudo hd-link-repo --no-dev --suite <suite>
-ssh -t ca sudo apt-get install hyprdebian-archive-keyring hd-agent
-ssh ca true
-ssh -t ca sudo hd-harden --ssh
+hd-manager enrol repo
+hd-manager enrol dash
+hd-manager enrol <manager>
+hd-manager enrol ca
 ```
 
-Install the agent on `repo`, `dash` and the manager, and write `manager_keys` into every agent:
+Install the agent on all four, and write `manager_keys` into every agent:
 ```
+ssh -t ca sudo apt install hd-agent
 ssh -t repo sudo apt install hd-agent
 ssh -t dash sudo apt install hd-agent
 sudo apt install hd-agent
