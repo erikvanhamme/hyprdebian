@@ -11,6 +11,7 @@ Issues and specs for this repo live as markdown files in `.scratch/`.
 - Comments and conversation history append to the bottom of the file under a `## Comments` heading
 - An implementation ticket is closed with `Status: resolved` once everything under its `## Done when` is met: append a dated comment under `## Comments` with how each point was met (the commit, the tests, the results of a test on the vm), then set the status. A ticket with a point that is not met yet stays open
 - A ticket is unblocked when every ticket on its `Blocked by:` line is `resolved`
+- When a feature is completed, its directory is removed. A spec that stays valid (requirements with IDs the code or the docs refer to) moves first to `docs/Requirements/`, with its links fixed and its references to tickets, which go with the directory, made to stand on their own
 
 ## When a skill says "publish to the issue tracker"
 

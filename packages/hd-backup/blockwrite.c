@@ -53,10 +53,10 @@ int main(int argc, char *argv[]) {
 
     const char *device_path = argv[1];
 
-    // Open target device node directly with O_DIRECT and O_WRONLY
-    int out_fd = open(device_path, O_WRONLY | O_DIRECT);
+    // Open target device node directly with O_WRONLY
+    int out_fd = open(device_path, O_WRONLY);
     if (out_fd < 0) {
-        perror("Failed to open device node with O_DIRECT");
+        perror("Failed to open device node with O_WRONLY");
         return EXIT_FAILURE;
     }
 

@@ -1,18 +1,18 @@
 # Estate management: requirements
 
-The requirements of the estate management of HyprDebian, derived from the implementation of `hd-agent`, `hd-dashboard` and `hd-manager` (with the module `hyprdebian.job` of `hd-base` they share), from ADR 0001 and the glossary, and from the security tickets 20, 21, 22 and 23 in `.scratch/hd-2.0-security/issues/` (03 and 04 of the former `.scratch/security`).
+The requirements of the estate management of HyprDebian, derived from the implementation of `hd-agent`, `hd-dashboard` and `hd-manager` (with the module `hyprdebian.job` of `hd-base` they share), from ADR 0001 and the glossary, and from the security tickets 20, 21, 22 and 23 of the security effort of 2.0 (03 and 04 of the earlier security effort), whose decisions are in [Security](Security.md).
 
 Each requirement is marked **[current]**: what the code does today. The tickets named here have all been implemented, so every requirement is current.
 
 Ticket 03, now implemented and marked [current], made a sequence number the time its job was signed, bounded by the clocks of the estate, instead of a counter the dashboard hands out. Ticket 04, now implemented and marked [current], made the pages of the dashboard survive any report. Ticket 22, implemented and marked [current], gave each connection of the dashboard a read timeout and a deadline, and capped the connections served at the same time. Ticket 23, implemented and marked [current], limited the size of the reply the agent reads, the jobs of one reply it looks at, and the time of its exchange with the dashboard.
 
-Ticket 42 of `.scratch/hd-2.0-security`, implemented and marked [current], replaced the token by the machine certificate and plain HTTP by TLS 1.3 with mutual authentication for the reports (EST-1 to EST-11 of its spec): the dashboard takes the host from the client certificate of the report, and registers a host by its first valid report.
+Ticket 42 of the security effort of 2.0, implemented and marked [current], replaced the token by the machine certificate and plain HTTP by TLS 1.3 with mutual authentication for the reports (EST-1 to EST-11 of [Security](Security.md)): the dashboard takes the host from the client certificate of the report, and registers a host by its first valid report.
 
 Ticket 43, implemented and marked [current], raised the report format once to 3 (EST-4, under COMP-1) and gave the dashboard the states of the estate: the firmware key pin (BOOT-4 to BOOT-7), cut-off systems and lists that lag (REV-12), certificates that fail to renew or end (CRT-7), and the checks of the issuance log (AUD-2). Ticket 44 added the cross-check of the issuance log to `hd-manager` (AUD-3).
 
 ## HyprDebian 2.0
 
-From 2.0 on, §11 of the security spec of 2.0, `.scratch/hd-2.0-security/spec.md`, holds the requirements that replaced those of 1.x on the token and on plain HTTP, and this page follows it:
+From 2.0 on, §11 of [Security](Security.md#11-estate-management) holds the requirements that replaced those of 1.x on the token and on plain HTTP, and this page follows it:
 
 | 1.x | 2.0 | Replaced by |
 | --- | --- | --- |
@@ -21,7 +21,7 @@ From 2.0 on, §11 of the security spec of 2.0, `.scratch/hd-2.0-security/spec.md
 | REC-4: a reinstalled system gets a new token and needs `hd-dashboard forget <host>` first | a reinstalled system is enrolled again with `hd-manager enrol --replace` | ENR-9, EST-6 |
 | The accepted risk that tokens and reports can be read on the LAN, over plain HTTP | gone: every exchange is over TLS 1.3; the pages and the API stay open to read on the LAN | EST-7, ACC-5 |
 
-The requirements of the token (its file, its registration by the first report, its column in the database) are gone; the agent deletes the file of an older version (AG-7). The managers' commands of 2.0, `enrol`, `enrol-key`, `push-keys`, `cut-off` and `revoke-key`, are requirements of the spec (EST-12 to EST-14, ENR-6 to ENR-12, REV-8 to REV-14, AUD-3); [hd-manager](docs/packages/hd-manager.md) describes them, and [Estate security](docs/HyprDebian/Estate%20security.md) gives the overview of 2.0.
+The requirements of the token (its file, its registration by the first report, its column in the database) are gone; the agent deletes the file of an older version (AG-7). The managers' commands of 2.0, `enrol`, `enrol-key`, `push-keys`, `cut-off` and `revoke-key`, are requirements of [Security](Security.md) (EST-12 to EST-14, ENR-6 to ENR-12, REV-8 to REV-14, AUD-3); [hd-manager](../packages/hd-manager.md) describes them, and [Estate security](../HyprDebian/Estate%20security.md) gives the overview of 2.0.
 
 The terms are those of `GLOSSARY.md`: estate, managed system, dashboard, manager, manager key, agent, machine certificate, report, command, job, sequence number, scheduled, cancelled, result.
 

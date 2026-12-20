@@ -122,9 +122,12 @@ The `docs` folder has more documentation:
 - [Build requirements](docs/HyprDebian/Build%20requirements.md): what a computer needs to build the packages, run the tests and build the live ISO.
 - [Installer](docs/packages/hd-installer.md): how the installer works, its questions and how it is built.
 - [Live cd](docs/Livecd/Overview.md): building and using the hyprdebian live ISO.
+- [Installing and enrolling a new system](docs/Procedures/Installing%20and%20enrolling%20a%20new%20system.md): the procedure from an empty disk to a system enrolled in a 2.x estate.
+- [New Estate](docs/Procedures/New%20Estate.md): the procedure that starts a new estate on a new server, with the VM host, `ca`, `repo`, `dash` and the first manager.
 - [VM provisioning](docs/VM/Provisioning.md): provisioning a vm on the local computer to install with the live cd.
 - [Backup tool](docs/HyprDebian/Backup%20tool.md): the HyprDebian backup tool.
 - [Estate security](docs/HyprDebian/Estate%20security.md): the Estate CA of HyprDebian 2.0 for the owner, what runs where, its timers, what to do when `ca` is down, and the sessions of the [offline vault](docs/HyprDebian/Offline%20vault.md).
+- [Requirements](docs/Requirements/Security.md): the requirements of HyprDebian with the IDs the code and the docs refer to: [Security](docs/Requirements/Security.md), from the threat model to the Estate CA, and [Estate management](docs/Requirements/Estate%20management.md), the agents, the dashboard and the managers; with the [Key inventory of 1.x](docs/Requirements/Key%20inventory%20of%201.x.md) the security work of 2.0 started from.
 - [Desktop](docs/packages/hd-desktop.md): the Hyprland desktop and the login with greetd.
 - [Boot splash](docs/packages/hd-plymouth.md): the boot splash, which looks like the lock screen and asks for the ZFS password.
 - [Dashboard](docs/packages/hd-dashboard.md): the dashboard that shows the systems, [hd-agent](docs/packages/hd-agent.md), which sends their status reports and runs their jobs, and [hd-manager](docs/packages/hd-manager.md), which schedules their jobs.

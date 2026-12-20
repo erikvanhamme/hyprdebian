@@ -13,12 +13,12 @@
             "state": {
               "type": "markdown",
               "state": {
-                "file": "HyprDebian/Build requirements.md",
+                "file": "packages/hd-mdview.md",
                 "mode": "preview",
                 "source": false
               },
               "icon": "lucide-file",
-              "title": "Build requirements"
+              "title": "hd-mdview"
             }
           }
         ]
@@ -190,13 +190,23 @@
   },
   "active": "25831a4c7d65f104",
   "lastOpenFiles": [
+    "packages/hd-manager.md",
+    "Procedures/New Estate.md",
+    "Procedures/Installing and enrolling a new system.md",
+    "Procedures/New Estate.md.tmp.17315.f64abee0da51",
+    "packages/hd-ca.md",
+    "packages/hd-desktop.md",
+    "HyprDebian/Build requirements.md",
+    "Procedures/seddEsKb4",
+    "Procedures/sedRVuTB7",
+    "Procedures/Installing and enrolling a new system.md.tmp.5503.a05f44040032",
+    "Procedures",
     "HyprDebian/Backup tool.md",
     "HyprDebian/About.md",
     "agents/triage-labels.md",
     "agents/issue-tracker.md",
     "agents/domain.md",
     "packages/hyprdebian-archive-keyring.md",
-    "HyprDebian/Build requirements.md",
     "VM/Provisioning.md",
     "HyprDebian/Offline vault.md",
     "HyprDebian/Estate security.md",
@@ -215,16 +225,6 @@
     "Local repository/Overview.md",
     "Installer/Upgrade.md.tmp.36501.5328fc8df1ed",
     "Installer/Upgrade.md.tmp.36501.ad8914291e5f",
-    "Installer/Upgrade.md.tmp.36501.924d75a3eb78",
-    "Installer/Upgrade.md.tmp.36501.c1add3205056",
-    "Installer/Upgrade.md.tmp.36501.8006b7169179",
-    "Installer/Structure.md.tmp.36501.2425ebaab8ae",
-    "Installer/Upgrade.md.tmp.36501.09f3e7dff899",
-    "Installer/Upgrade.md.tmp.36501.69f249bcf303",
-    "Installer/Upgrade.md",
-    "HyprDebian/Key Bindings.md",
-    "Installer/Defaults.md",
-    "Installer/Extending.md",
-    "Installer/Files and templates.md"
+    "Installer/Upgrade.md.tmp.36501.924d75a3eb78"
   ]
 }

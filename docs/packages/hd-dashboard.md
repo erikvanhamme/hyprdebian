@@ -173,7 +173,7 @@ Each system is judged on its last report. The card gets the color of its worst i
 | Note | Upgradable packages. Notes do not change the color of the card: on unstable there almost always are some. |
 
 ## The estate
-The reports of format 3 carry what the dashboard watches the estate with (EST-4). The requirement IDs below are those of the spec of 2.0 in `.scratch/hd-2.0-security/spec.md`.
+The reports of format 3 carry what the dashboard watches the estate with (EST-4). The requirement IDs below are those of [Security](../Requirements/Security.md).
 
 ### Firmware key pin
 The first `firmware_keys` that a report of a system with Secure Boot `on` brings is pinned: the dashboard keeps it with the system, with the time, and never changes it (BOOT-5). From then on, a report with another hash, or with none, as from an agent that is older again, makes the system red: "Firmware keys changed" or "Firmware keys not reported". A system with Secure Boot off, in setup mode or without UEFI pins nothing and shows "Secure Boot is off" as before; the first report with Secure Boot on pins. VMs are pinned the same way. The card shows when the keys were pinned.
