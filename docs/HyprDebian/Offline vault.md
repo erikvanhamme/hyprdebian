@@ -11,7 +11,7 @@ The offline vault is opened only on a machine booted from the HyprDebian live IS
 | Repository keys | Once, at the bootstrap of an estate, or the first session after the upgrade from 1.x | [The primary keys](#the-primary-keys), [The export for a repository host](#the-export-for-a-repository-host), [The paper copy](#the-paper-copy), [Copying stick 1](#copying-stick-1-to-a-new-stick) |
 | Intermediate renewal | Every year | [Intermediate renewal](#intermediate-renewal), [A new signing subkey](#a-new-signing-subkey), [The export for ca](#the-export-for-ca), [The export for a repository host](#the-export-for-a-repository-host), [Copying stick 1](#copying-stick-1-to-a-new-stick) |
 | Break-glass | When a login certificate ran out while the issuer is down | [Break-glass certificate](#break-glass-certificate) |
-| Issuer compromised | `ca` or `metabunker` is compromised | [Issuer compromise](#issuer-compromise), [The export for ca](#the-export-for-ca), [The paper copy](#the-paper-copy), [Copying stick 1](#copying-stick-1-to-a-new-stick) |
+| Issuer compromised | `ca` or `vmhost` is compromised | [Issuer compromise](#issuer-compromise), [The export for ca](#the-export-for-ca), [The paper copy](#the-paper-copy), [Copying stick 1](#copying-stick-1-to-a-new-stick) |
 | Stolen subkey | A signing subkey or a repository host is stolen | [A stolen signing subkey](#a-stolen-signing-subkey), [The export for a repository host](#the-export-for-a-repository-host), [Copying stick 1](#copying-stick-1-to-a-new-stick) |
 | Paper check | Once, after the first paper copy | [Checking the paper copy](#checking-the-paper-copy) |
 
@@ -125,7 +125,7 @@ It writes `/mnt/transfer/id_ed25519_sk-cert.pub`: the login name as the only pri
 The certificate is not in the issuance log, as the issuer did not sign it; the `history` of the offline vault records its serial and key. sshd logs its Key ID at every login. It is revoked with the key, by `hd-manager revoke-key`, like any login certificate.
 
 ## Issuer compromise
-When `ca` or `metabunker` is compromised (CA-12). The standby ssh CA keys take over: sign [break-glass certificates](#break-glass-certificate) first when logins are needed while `ca` is rebuilt. Then:
+When `ca` or `vmhost` is compromised (CA-12). The standby ssh CA keys take over: sign [break-glass certificates](#break-glass-certificate) first when logins are needed while `ca` is rebuilt. Then:
 ```
 sudo hd-ca vault compromise /mnt/vault
 ```

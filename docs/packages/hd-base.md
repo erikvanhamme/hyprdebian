@@ -476,7 +476,7 @@ Services are enabled on their installation as on Debian: a package that comes wi
 `hd-base` installs the Python package `hyprdebian` in `/usr/lib/python3/dist-packages/hyprdebian`, with the code that other hd-* packages share. Its module `hyprdebian.job` holds the format of the jobs of the estate and their signatures, see [ADR 0001](../adr/0001-jobs-signed-by-manager.md); `hd-agent`, `hd-dashboard` and `hd-manager` import it and depend on `hd-base` 1.139 or later, which brings the limit on sequence numbers ahead of the clock. A job is one command for one host, to run once, not before `not_before` and not after `expires`, with a sequence number that is the time the manager signed it, in microseconds since the Unix epoch:
 ```json
 {
-    "job": {"sequence": 1795000000000000, "host": "beast", "command": "upgrade", "not_before": 1795000000, "expires": 1795086400},
+    "job": {"sequence": 1795000000000000, "host": "desk", "command": "upgrade", "not_before": 1795000000, "expires": 1795086400},
     "signature": "-----BEGIN SSH SIGNATURE-----\n...\n-----END SSH SIGNATURE-----\n"
 }
 ```

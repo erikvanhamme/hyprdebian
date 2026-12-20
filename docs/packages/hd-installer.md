@@ -53,7 +53,7 @@ packages/hd-installer/scripts/cleanup.sh
 packages/hd-installer/render.py
 packages/hd-installer/templates/
 packages/hd-installer/deploy/
-packages/hd-installer/examples/beast.json
+packages/hd-installer/examples/desktop.json
 packages/hd-installer/deb/control
 packages/hd-installer/man/hd-installer.8
 ```
@@ -94,7 +94,7 @@ It exits with 0 when the installation is done, 1 when a task failed and 2 on wro
 | `render.py` | Renders a jinja2 template with the variables of its environment. |
 | `templates/` | The templates of the files written in the new system, at their path there with `.j2`. |
 | `deploy/` | The files copied into the new system, at their path there. |
-| `examples/beast.json` | An answers file of a real system, without the password; not in the package. |
+| `examples/desktop.json` | An answers file of a desktop, without the password; not in the package. |
 
 A task is a shell function. Tasks run without `set -e`, as they run inside an `if`, so every command that may fail ends in `|| return 1`.
 

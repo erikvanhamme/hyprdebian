@@ -63,7 +63,7 @@ The private keys that let their holder run code as root on other systems: the re
 | --- | --- | --- | --- |
 | a | A compromised device on the LAN | TLS 1.3 with the Estate CA on every estate service, nothing on port 80 (§8); ssh host certificates instead of trust on first use (§9); signed jobs (ADR 0001) and signed repository indices | The live ISO's ssh login (`user`/`live`) during an install (ENR-13); the dashboard pages and API stay readable by anyone on the LAN (EST-7) |
 | b | A stolen or lost laptop | Encrypted rpool, as now; a cut-off (§12) ends its certificates within an hour; its FIDO2 key handles are useless without the token, and a lost token is one `revoke-key` | Whatever the laptop held in plaintext while unlocked |
-| c | One compromised estate machine, whose damage must not spread | Keys made on their machine and never shared (ADR 0006); no estate-wide Secure Boot keys (§15); the upload key reaches only a forced command, out of reach of the signing user (§10); a cut-off removes the machine from every other system's trust | A VM host holds its VMs: root on `metabunker` holds `ca`, `repo`, `repo-dev`, `build` and `dash` (accepted, see ACC-3) |
+| c | One compromised estate machine, whose damage must not spread | Keys made on their machine and never shared (ADR 0006); no estate-wide Secure Boot keys (§15); the upload key reaches only a forced command, out of reach of the signing user (§10); a cut-off removes the machine from every other system's trust | A VM host holds its VMs: root on `vmhost` holds `ca`, `repo`, `repo-dev`, `build` and `dash` (accepted, see ACC-3) |
 | d | A helper (an AI agent running as the owner) that is wrong or misled | One touch of the owner's FIDO2 key per new ssh connection (SSH-6); the owner-only tier of the skill; the prompts of Claude Code | A reflex touch, and the 2-minute `ControlMaster` window (SSH-11) |
 | e | Physical tampering with a host | BIOS passwords, Secure Boot with per-machine keys, encrypted rpools (as now); the firmware key pin on the dashboard (§15) | The pin sees tampering only after the fact, and cannot warn before the rpool passphrase is typed (BOOT-7) |
 
@@ -73,8 +73,8 @@ State-level attackers are out of scope.
 
 - **ACC-1** Root on a running machine can sign boot images with its db key, for good (ticket 03). Secure Boot guards against offline tampering only.
 - **ACC-2** The live ISO keeps its ssh login `user`/`live` and host keys made at each boot (ticket 13).
-- **ACC-3** A VM host is the trust boundary of its VMs. Once every VM runs on `metabunker`, root on `metabunker` holds the issuer, the repository keys' subkeys, the upload key and the dashboard. Compromise of `metabunker` follows the issuer-compromise path (CA-12).
-- **ACC-4** The issuer's online keys have no passphrase; they are protected at rest only by the encrypted rpool of `metabunker` (ticket 05).
+- **ACC-3** A VM host is the trust boundary of its VMs. Once every VM runs on `vmhost`, root on `vmhost` holds the issuer, the repository keys' subkeys, the upload key and the dashboard. Compromise of `vmhost` follows the issuer-compromise path (CA-12).
+- **ACC-4** The issuer's online keys have no passphrase; they are protected at rest only by the encrypted rpool of `vmhost` (ticket 05).
 - **ACC-5** A compromised dashboard can blind the owner, hold back jobs and reports, and read every report (ticket 24, AUD-7).
 - **ACC-6** Firefox would accept a public certificate for an estate name; the dashboard pages only read (ticket 10).
 - **ACC-7** Packages can be downloaded by any machine on the LAN, a cut-off one included: the repository has no client certificates (REV-9).
@@ -97,7 +97,7 @@ These hold across every area; the ADRs of §20 record the ones that need a reaso
 ## 4. The estate domain and names
 
 - **DOM-1** [2.0] The estate domain is the key `domain` of `hd-network` in `/etc/hyprdebian/config.json`, next to `interfaces` and `bridges`, never in package files. `hd_network.py` checks it (a valid domain name, lower case) and keeps it when it rewrites the key.
-- **DOM-2** [2.0] The installer sets it through the hd-network tools; its default answer stays `rsq-online.ddns.net` in `scripts/defaults.sh`. On upgrade the postinst of hd-base fills it once from `hostname -d` when it is missing; after that the config is the source.
+- **DOM-2** [2.0] The installer sets it through the hd-network tools; its default answer stays the one in `scripts/defaults.sh`. On upgrade the postinst of hd-base fills it once from `hostname -d` when it is missing; after that the config is the source.
 - **DOM-3** [2.0] The anchors switch on estate mode, not the domain: until enrolment has installed `/etc/hyprdebian/ca/estate-root.pem`, no estate ssh config, apt `CAInfo`/`CRLFile`, https `hyprdebian.sources` or estate URL is written, and the system behaves as 1.x, even with a domain (ticket 15). Accepted: once a manager is enrolled, a plain ssh from it to a host not yet enrolled is refused; `enrol` still reaches it with its temporary `known_hosts`.
 - **DOM-4** [2.0] Every estate HTTPS service is reached only by the full name of its machine: `https://repo.<domain>/` (with the ISO under `/iso/`), `https://repo-dev.<domain>/`, `https://dash.<domain>/`, `https://ca.<domain>/`. No aliases, no short names, no IP addresses.
 - **DOM-5** [2.0] `hd-agent` and `hd-manager` build their default URL from the domain; the domain leaves their `defaults.json`.
@@ -115,15 +115,15 @@ These hold across every area; the ADRs of §20 record the ones that need a reaso
 
 ### The issuer
 
-- **CA-6** [2.0] The issuer runs always on, in a dedicated VM `ca` on `metabunker`: nothing else runs there, one HTTPS port (443), ssh only for the owner with a user CA certificate. `ca` is a managed system like the others.
+- **CA-6** [2.0] The issuer runs always on, in a dedicated VM `ca` on `vmhost`: nothing else runs there, one HTTPS port (443), ssh only for the owner with a user CA certificate. `ca` is a managed system like the others.
 - **CA-7** [2.0] It holds the intermediate and the online ssh CA keys without passphrase, as root 0600 files.
 - **CA-8** [2.0] Without anyone present it renews certificates of identities that already exist (same name, same role, same ssh key), for a system proven over mTLS by its current, unrevoked machine certificate.
 - **CA-9** [2.0] It makes a certificate for a new identity (enrolment, a new role, a new FIDO2 key) only on a request signed with a key in its own `manager_keys`, as jobs are (ADR 0001). It performs a cut-off and a `revoke-key` on the same kind of request.
 - **CA-10** [2.0] It never certifies a public key it has certified before for another identity, and never renews a key that a KRL revokes or a certificate whose serial a CRL holds.
 - **CA-11** [2.0] It serves to anyone, over TLS without a client certificate: the combined CRL file, the host KRL, the user KRL and the issuance log (AUD-1).
-- **CA-12** [2.0] **Issuer compromised** (`ca` or `metabunker`): the root revokes the intermediate from the vault and signs a new one; the standby ssh CA keys take over; new online and standby ssh CA keys are made. There is no separate offline cut-off.
-- **CA-13** [2.0] **`metabunker` down**: an outage of up to 4 weeks breaks nothing on the desktops and laptops (lifetimes in §7). The planned path is restoring `ca` from its backup on another VM host with `hd-restore-vm`, keeping its name and keys; the fallback is signing the needed certificates by hand from the vault with the standby keys.
-- **CA-14** [2.0] The backup of `ca` is kept off `metabunker`, on an encrypted backup drive or an encrypted tape (§16). The restore of `ca` on another VM host is tested once during the implementation.
+- **CA-12** [2.0] **Issuer compromised** (`ca` or `vmhost`): the root revokes the intermediate from the vault and signs a new one; the standby ssh CA keys take over; new online and standby ssh CA keys are made. There is no separate offline cut-off.
+- **CA-13** [2.0] **`vmhost` down**: an outage of up to 4 weeks breaks nothing on the desktops and laptops (lifetimes in §7). The planned path is restoring `ca` from its backup on another VM host with `hd-restore-vm`, keeping its name and keys; the fallback is signing the needed certificates by hand from the vault with the standby keys.
+- **CA-14** [2.0] The backup of `ca` is kept off `vmhost`, on an encrypted backup drive or an encrypted tape (§16). The restore of `ca` on another VM host is tested once during the implementation.
 
 ### `hd-ca init`
 
@@ -286,7 +286,7 @@ The requirements of [Estate management](Estate%20management.md) stay, except whe
 - **REV-11** [2.0] `hd-manager revoke-key <key ID>` revokes one FIDO2 key: a manager-signed request, the issuer puts the public key in the user KRL and refuses to renew it; spread, enforced and permanent like a cut-off. A replacement key is enrolled as a new identity.
 - **REV-12** [2.0] The dashboard shows a system yellow when its lists are more than an hour behind the newest it has seen, and a cut-off host red, "cut off", as soon as its own CRL lists the serial of the host's machine certificate; the card stays until `hd-dashboard forget`. The firmware key pin is not touched.
 - **REV-13** [2.0] No undo (ADR 0010): a cut-off system comes back only by enrolling again with new keys, approved by the owner on a manager; its old keys count as compromised. Retiring a machine is the same action, followed by `hd-dashboard forget` if wanted.
-- **REV-14** [2.0] A cut-off needs the issuer. With `ca` down it is restored first (CA-13); cutting off `ca` or `metabunker` is the issuer-compromise path (CA-12).
+- **REV-14** [2.0] A cut-off needs the issuer. With `ca` down it is restored first (CA-13); cutting off `ca` or `vmhost` is the issuer-compromise path (CA-12).
 
 ## 13. Enrolment, bootstrap and the upgrade from 1.x
 

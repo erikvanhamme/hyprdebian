@@ -173,7 +173,7 @@ lsblk shows `HOTPLUG=1` only when the firmware says that the USB port is removab
 
 - An entry with `noauto,x-systemd.automount` is mounted by systemd when its path is first used, and unmounted after `x-systemd.idle-timeout`. The menus do not show it. CIFS reads its credentials from a file of root with mode 0600, given with `credentials=`. For example:
   ```
-  technogea:/dpool /stor nfs noatime,noauto,nosuid,nodev,x-systemd.automount,x-systemd.idle-timeout=10min,x-systemd.mount-timeout=30s 0 0
+  nas:/dpool /stor nfs noatime,noauto,nosuid,nodev,x-systemd.automount,x-systemd.idle-timeout=10min,x-systemd.mount-timeout=30s 0 0
   ```
 - An entry with `user` or `users` is mounted by the setuid `mount(8)` for the user, with `nosuid,nodev,noexec` implied. `hd-mount` lists those that are not mounted and mounts them with `mount <target>`, and `hd-unmount` lists those that are mounted and unmounts them with `umount <target>`, both without sudo. With `user` only the user who mounted it can unmount it, with `users` anyone. For example:
   ```

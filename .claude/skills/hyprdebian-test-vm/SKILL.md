@@ -98,11 +98,11 @@ RAM. Every VM and its qemu threads stay off core 0 (host CPUs 0 and 8). The cons
 
 - **Network** `v2dot0-test-net`, NAT, `10.29.0.0/24`; its dnsmasq gives each VM a fixed address
   and its name, answers the domain of the live estate with NXDOMAIN, forwards no plain names and
-  ignores the `/etc/hosts` of beast. The nwfilter `v2dot0-test-no-lan` drops what the VMs send to
-  the LAN of beast: they reach the internet, not the live `repo` or `dash`.
-- **beast does not resolve `hdtest.internal`.** The tools reach the VMs through
+  ignores the `/etc/hosts` of the host. The nwfilter `v2dot0-test-no-lan` drops what the VMs send to
+  the LAN of the host: they reach the internet, not the live `repo` or `dash`.
+- **The host does not resolve `hdtest.internal`.** The tools reach the VMs through
   `local-testvm/estate/ssh_config`, which they write: `ssh -F local-testvm/estate/ssh_config repo`
-  works too. A page of a VM is reached from a VM, such as `curl` on `dash`, not from beast.
+  works too. A page of a VM is reached from a VM, such as `curl` on `dash`, not from the host.
 - **Answers** in `local-testvm/estate.json` (in `.gitignore`; `estate.json.example` shows it):
   `answers` for all VMs, and per VM in `vms` what differs. The user has sudo with the password.
 - **Installation:** each VM boots a clone of the installer disk of debian13, the snapshot
@@ -126,8 +126,8 @@ RAM. Every VM and its qemu threads stay off core 0 (host CPUs 0 and 8). The cons
   real vault or a real stick.
 - **Logins after `hd-harden --ssh`:** a hardened VM takes certificates alone, so `estate.py ssh`
   and `estate.py start`, which waits for ssh with the key of the tools, no longer get in (`start`
-  waits forever). Sign a login certificate for a key of beast with the user CA of the test vault,
-  `ssh-keygen -s local-testvm/vault/user-ca -I rsq@beast-tool -n rsq -V -5m:+30d key.pub`, and
+  waits forever). Sign a login certificate for a key of the host with the user CA of the test vault,
+  `ssh-keygen -s local-testvm/vault/user-ca -I rsq@host-tool -n rsq -V -5m:+30d key.pub`, and
   use `ssh -F local-testvm/estate/ssh_config -o CertificateFile=key-cert.pub -i key <vm>`; boot
   with `virsh -c qemu:///system start v2dot0-test-<vm>` and wait for that ssh. ufw `limit` on
   22 resets quick reconnects ("kex_exchange_identification: Connection reset"): wait and retry.
@@ -137,7 +137,7 @@ RAM. Every VM and its qemu threads stay off core 0 (host CPUs 0 and 8). The cons
   with `hd-repo-update --sign-only`.
 - **Uploads after the enrolment of `repo`:** `repo` takes only upload certificates and runs only
   `hd-repo-upload`, so `estate.py ssh --user repo` no longer works. For a test, sign one for a key
-  of beast with the user CA of the test vault, as the issuer does:
+  of the host with the user CA of the test vault, as the issuer does:
   `ssh-keygen -s local-testvm/vault/user-ca -I rsq@test -n hd-repo-upload -V -5m:+1h -O clear key.pub`,
   then `ssh -F local-testvm/estate/ssh_config -o CertificateFile=key-cert.pub -i key repo@repo
   hd-repo-upload list unstable`. A key with `-n <login>` makes a login certificate, which `repo`

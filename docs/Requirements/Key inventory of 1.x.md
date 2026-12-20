@@ -57,7 +57,7 @@ Where the code leaves something to the owner (a passphrase that may be empty, a 
 
 ### K04: option ROM hashes
 
-SHA-256 hashes of option ROM drivers (beast: the GOP of the RX 9070), read from the TPM event log and added to db with `hd-secboot --append-rom-hash`, in an update signed by KEK. Not secret; listed because it is part of what the firmware trusts.
+SHA-256 hashes of option ROM drivers (desk: the GOP of the RX 9070), read from the TPM event log and added to db with `hd-secboot --append-rom-hash`, in an update signed by KEK. Not secret; listed because it is part of what the firmware trusts.
 
 ### K05: kernel module signing key
 
@@ -212,7 +212,7 @@ Wifi uses iwd (`hd-installer/scripts/base.sh:365`); the owner joins networks wit
 
 | Id | Channel | Where in the code | What crosses it | Protection today |
 | --- | --- | --- | --- | --- |
-| H1 | agent → dashboard reports and replies | `hd-agent/defaults.json` (`http://dash.rsq-online.ddns.net/`), `hd-dashboard` listens on `0.0.0.0:80` | K25 tokens, full reports, signed jobs | jobs are signed; tokens and reports are not protected. Laptops send it on any network (ticket 09) |
+| H1 | agent → dashboard reports and replies | `hd-agent/defaults.json` (`http://dash.example.net/`), `hd-dashboard` listens on `0.0.0.0:80` | K25 tokens, full reports, signed jobs | jobs are signed; tokens and reports are not protected. Laptops send it on any network (ticket 09) |
 | H2 | manager → dashboard `POST /jobs` | `hd-manager/defaults.json` | signed jobs | signature |
 | H3 | dashboard pages and API | `hd-dashboard` | every report, source addresses | none; unauthenticated, read-only |
 | H4 | apt → HyprDebian repository | `hd-repo` nginx `listen 80`; `hd-link-repo` takes `http://repo/` | packages, indices | K18 signature, `Valid-Until` 7 days |
@@ -226,7 +226,7 @@ Loopback only, allowed: CUPS on `http://localhost:631` (`hd-cups`).
 
 Not HTTP, but also unauthenticated, and relevant to the CA work:
 - **NTP:** `systemd-timesyncd` (`base.sh:343`). Job windows (`not_before`, `expires`), `Valid-Until` and any certificate lifetime depend on the clock.
-- **DNS:** `systemd-resolved` without DNSSEC settings in the code. The agent and manager reach the dashboard by a public dynamic DNS name, `dash.rsq-online.ddns.net`; the repository by `repo`.
+- **DNS:** `systemd-resolved` without DNSSEC settings in the code. The agent and manager reach the dashboard by a public dynamic DNS name, `dash.example.net`; the repository by `repo`.
 - **NFS:** `hd-restore-vm` reads backup folders over NFS (`docs/packages/hd-backup.md:165`), with whatever security the export has; no Kerberos in the code.
 - **ssh first contact:** K14 trust on first use; `accept-new` on the build server.
 
@@ -256,12 +256,12 @@ From the owner, 2026-12-12. The owner spreads the roles over VMs, one role per V
 | `repo-dev` | VM | `hd-repo`, the dev repository | K19 |
 | `build` | VM | `hd-buildserver` | K17, K22; root through the group `docker` |
 | `dash` | VM | `hd-dashboard` | token hashes of K25, a copy of K24 |
-| `beast` | desktop | `hd-manager` (the only manager) | K15 = K21, K23, K24 |
-| `hyprdebian`, `hyprlap` | desktop, laptop | — | K15 = K21 (where the owner has it) |
-| `migrate`, `technogea`, `metabunker` | physical servers | VM hosts; every VM moves to `metabunker`, `migrate` and `technogea` are to be decommissioned | K26, K27 of their VMs |
+| `desk` | desktop | `hd-manager` (the only manager) | K15 = K21, K23, K24 |
+| `desk2`, `laptop` | desktop, laptop | — | K15 = K21 (where the owner has it) |
+| `server1`, `server2`, `vmhost` | physical servers | VM hosts; every VM moves to `vmhost`, `server1` and `server2` are to be decommissioned | K26, K27 of their VMs |
 
 Every physical machine has an encrypted rpool (K09); **no VM has one**: a VM disk is a zvol in the rpool of its VM host and is encrypted only by that.
 
 So no machine holds two of the role keys K17, K18 and K23 directly, but two things undo part of that spread:
-- **A VM host holds its VMs.** Root on the physical server that runs `repo` has the zvol and so K18, without touching `repo` itself; the same for `build` and K17, and `dash`. A VM host is as strong as the strongest VM on it. Once every VM is on `metabunker`, root on `metabunker` holds K17, K18, K19 and the dashboard, and its rpool passphrase is all that protects them on a stolen disk.
+- **A VM host holds its VMs.** Root on the physical server that runs `repo` has the zvol and so K18, without touching `repo` itself; the same for `build` and K17, and `dash`. A VM host is as strong as the strongest VM on it. Once every VM is on `vmhost`, root on `vmhost` holds K17, K18, K19 and the dashboard, and its rpool passphrase is all that protects them on a stolen disk.
 - **The backups of the VMs hold them too.** `hd-backup-vm` writes the VMs as plaintext streams (K28), and those are planned to go to tape (K29). A backup folder or a tape with `repo` on it holds K18. A plain `zfs send` of a zvol is decrypted, so the host's encryption does not follow the VM into its backup. Ticket 16 settled it: tapes are encrypted and the VM streams stay as they are (BAK-1, BAK-2 of [Security](Security.md#16-backups-homes-and-the-dashboard-done-in-1x)).

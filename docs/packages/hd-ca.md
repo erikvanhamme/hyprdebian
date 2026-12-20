@@ -160,13 +160,13 @@ issuer = hd_ca.Issuer()                       # on /var/lib/hd-ca
 issuer.setup(root_pem, root_crl_pem)          # makes the state folder
 issuer.add_intermediate(certificate_pem, key_pem)
 issuer.set_ssh_ca("host", private_key)        # and "user"
-issued = issuer.issue_x509("machine", "beast.example.net", csr_pem, "console")
-issued = issuer.issue_host("beast.example.net", public_key, "machine:" + serial)
+issued = issuer.issue_x509("machine", "desk.example.net", csr_pem, "console")
+issued = issuer.issue_host("desk.example.net", public_key, "machine:" + serial)
 issued = issuer.issue_login("erik", "fido-a", public_key, "manager:SHA256:...")
 issued = issuer.issue_upload("erik@fido-a", public_key, "manager:SHA256:...")
 issuer.revoke_certificate(serial, "manager:SHA256:...")
 issuer.revoke_key(public_key, "manager:SHA256:...")
-issuer.certificates("beast.example.net")
+issuer.certificates("desk.example.net")
 issued = issuer.renew(machine_serial, "machine", csr_pem)   # a renewal, see Renewals
 answer = issuer.request(request, "SHA256:...")             # a verified manager request
 ```

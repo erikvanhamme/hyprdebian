@@ -58,7 +58,7 @@ journalctl -u hd-dashboard.service
 ## Settings
 The settings are the key `hd-dashboard` of `/etc/hyprdebian/config.json`. The installation stores the defaults there, from `/usr/share/hd-dashboard/defaults.json`, when the key is missing; a setting that is missing from the key has its default value. Change them with `hd-config-update`, which replaces the key as a whole, and restart the service:
 ```
-sudo hd-config-update hd-dashboard '{"listen": "0.0.0.0", "port": 443, "stale_minutes": 45, "offline_days": 14, "history_days": 30, "read_seconds": 10, "connection_seconds": 30, "max_connections": 64, "hardening_exceptions": {"beast": ["sysctl"]}, "manager_keys": ["ssh-ed25519 AAAA..."]}'
+sudo hd-config-update hd-dashboard '{"listen": "0.0.0.0", "port": 443, "stale_minutes": 45, "offline_days": 14, "history_days": 30, "read_seconds": 10, "connection_seconds": 30, "max_connections": 64, "hardening_exceptions": {"desk": ["sysctl"]}, "manager_keys": ["ssh-ed25519 AAAA..."]}'
 sudo systemctl restart hd-dashboard.service
 ```
 
@@ -72,7 +72,7 @@ sudo systemctl restart hd-dashboard.service
 | `read_seconds` | `10` | Every read and write on a connection times out after this many seconds: a connection that sends nothing for this long is closed. `0` disables it. |
 | `connection_seconds` | `30` | A connection lives at most this many seconds, from its accept to the last byte of the reply, so a client that sends a byte every few seconds cannot hold it. `0` disables it. When both are above 0, it is not below `read_seconds`. |
 | `max_connections` | `64` | The most connections served at the same time, each in a thread of its own. A connection beyond that is closed at once, without a reply. At least 1. |
-| `hardening_exceptions` | `{}` | The parts of `hd-harden` that are not judged, per host name, from `ssh`, `sysctl`, `modules`, `zfs`, `ufw` and `recpwd`. `{"beast": ["sysctl"]}` gives no warning when the sysctls of beast, such as `ptrace_scope`, are not hardened. |
+| `hardening_exceptions` | `{}` | The parts of `hd-harden` that are not judged, per host name, from `ssh`, `sysctl`, `modules`, `zfs`, `ufw` and `recpwd`. `{"desk": ["sysctl"]}` gives no warning when the sysctls of desk, such as `ptrace_scope`, are not hardened. |
 | `manager_keys` | `[]` | The public keys of the managers, as `hd-manager key` prints them: Ed25519 keys, one per string. A job must be signed by one of them. Without keys every job is refused. |
 
 The service does not start when a setting has the wrong type; the journal says which one.
@@ -109,7 +109,7 @@ The dashboard serves TLS 1.3 alone, on port 443, with its server certificate for
 
 A refused handshake gets a line in the journal, such as `TLS handshake failed: ... certificate revoked`. The handshake happens in the thread of the connection, within `read_seconds` and `connection_seconds`, so a client that never finishes it holds no other connection up.
 
-A report is accepted only with a certificate. The host of the report is the full name of the certificate, from its `subjectAltName` and `commonName`, without the estate domain: `beast.example.net` reports as `beast`. A certificate with more than one name, or with one outside the estate domain, is refused with 403, and so is a report whose `host` is another system than that of the certificate. A host the dashboard does not know is registered by its first report; there is nothing to register beforehand, and nothing pins a key: a system that is enrolled again with a new machine certificate keeps its place. The dashboard stores the serial of the certificate behind each report, in the host and in its history.
+A report is accepted only with a certificate. The host of the report is the full name of the certificate, from its `subjectAltName` and `commonName`, without the estate domain: `desk.example.net` reports as `desk`. A certificate with more than one name, or with one outside the estate domain, is refused with 403, and so is a report whose `host` is another system than that of the certificate. A host the dashboard does not know is registered by its first report; there is nothing to register beforehand, and nothing pins a key: a system that is enrolled again with a new machine certificate keeps its place. The dashboard stores the serial of the certificate behind each report, in the host and in its history.
 
 `hd-revocation-fetch` of hd-base reloads the service after it fetched a new CRL: the dashboard reads the CRL anew and builds a new TLS context, which the next connections get, so a system cut off with `hd-manager cut-off` sends no report after the next fetch. When the new context cannot be built, the dashboard keeps the old one and says so in the journal. Without a CRL file, as before the first fetch, it checks no revocations.
 
@@ -226,7 +226,7 @@ The sequence is one for the estate, shared by all managers: a sequence number is
 
 The reply to a report is JSON:
 ```json
-{"jobs": [{"job": {"sequence": 1795000000000000, "host": "beast", ...}, "signature": "..."}], "open": [1795000000000000]}
+{"jobs": [{"job": {"sequence": 1795000000000000, "host": "desk", ...}, "signature": "..."}], "open": [1795000000000000]}
 ```
 
 `jobs` has the waiting jobs of the system, in order of sequence, as they were signed; the dashboard hands a job out with every reply until a report shows it as scheduled or ended. `open` has the sequence numbers of the jobs of the system that have not ended, those waiting and those scheduled; the agent reports the end of each of them, so no end is lost.

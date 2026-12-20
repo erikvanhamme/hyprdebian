@@ -14,7 +14,7 @@ The decisions behind it are in the ADRs: keys are made on their machine and cert
 | `repo`, `repo-dev` | nginx on port 443 with the server certificate of the role; the signing subkey of the repository, held by the user `repo-sign`; uploads by certificate alone, under the forced command `hd-repo-upload`. | [hd-repo](../packages/hd-repo.md) |
 | `dash` | The dashboard on port 443 with the server certificate of the role: the reports, the jobs, the firmware key pins, and the checks of the issuance log. | [hd-dashboard](../packages/hd-dashboard.md) |
 | The build server | The upload key of `hd-buildserver` with its upload certificate. | [hd-buildserver](../packages/hd-buildserver.md) |
-| `metabunker` | The VM host of `ca`, `repo`, `repo-dev`, `build` and `dash`, and so their trust boundary: root there holds all of them. | |
+| `vmhost` | The VM host of `ca`, `repo`, `repo-dev`, `build` and `dash`, and so their trust boundary: root there holds all of them. | |
 | The offline vault | Two LUKS2 sticks, home and work, and a paper copy: the X.509 root, the standby ssh CA keys and the primary keys of the repositories. Opened only on the live ISO with the network unplugged. | [Offline vault](Offline%20vault.md) |
 
 The lifetimes, renewed at two thirds:
@@ -66,9 +66,9 @@ A system keeps its last lists and every certificate it holds, so nothing fails a
 
 Certificates are renewed at 8 weeks of 12, so an outage of up to 4 weeks breaks nothing. After that, the certificates of the systems end one by one: the owner's logins, the server certificates of `repo` and `dash`, and the machine certificates, after which a system can renew nothing and is enrolled again.
 
-1. **Restore `ca`** from its backup, kept off `metabunker`, on another VM host with `sudo hd-restore-vm <backup folder>`, see [hd-backup](../packages/hd-backup.md). It keeps its name and its keys, so the systems trust it as before.
+1. **Restore `ca`** from its backup, kept off `vmhost`, on another VM host with `sudo hd-restore-vm <backup folder>`, see [hd-backup](../packages/hd-backup.md). It keeps its name and its keys, so the systems trust it as before.
 2. **When the owner's login certificates ran out** first, a [break-glass certificate](Offline%20vault.md#break-glass-certificate) of 1 week from the standby user CA key gets the owner in, enough to restore `ca`: a session of the offline vault. Every system trusts the standby user CA next to the online one.
-3. **When `ca` is compromised**, or `metabunker`, a restore is not enough: follow [Issuer compromise](Offline%20vault.md#issuer-compromise), which revokes every intermediate from the vault, makes new ssh CA keys, and installs `ca` fresh. `hd-manager cut-off ca` is refused.
+3. **When `ca` is compromised**, or `vmhost`, a restore is not enough: follow [Issuer compromise](Offline%20vault.md#issuer-compromise), which revokes every intermediate from the vault, makes new ssh CA keys, and installs `ca` fresh. `hd-manager cut-off ca` is refused.
 
 A restore brings back the issuer as it was at its backup, and what it did after that is lost:
 
@@ -87,6 +87,6 @@ The offline vault is opened about once a year, see [Offline vault](Offline%20vau
 | Paper check | once, after the first paper copy | A scratch vault restored from paper alone. | |
 | Break-glass | only when a login certificate ran out with `ca` down | A login certificate of 1 week. | Restore `ca`. |
 | Stolen subkey | only when a signing subkey or a repository host is stolen | The subkey revoked and a new one made. | A new keyring package at once, then the import. |
-| Issuer compromise | only when `ca` or `metabunker` is compromised | Every intermediate revoked, a new one, new ssh CA keys, a new paper copy. | `ca` installed fresh; the new anchors pushed to every system. |
+| Issuer compromise | only when `ca` or `vmhost` is compromised | Every intermediate revoked, a new one, new ssh CA keys, a new paper copy. | `ca` installed fresh; the new anchors pushed to every system. |
 
 A plain stick carries the exports between the session and the console of `ca` or a repository host, each encrypted under a passphrase of that one transfer, which `age` makes and which is thrown away after the import.

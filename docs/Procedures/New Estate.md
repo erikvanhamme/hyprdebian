@@ -1,24 +1,24 @@
 ## Introduction
-This procedure starts a new estate on a new server: from empty disks to a VM host, `metabunker`, with the VMs `ca`, `repo` and `dash` on it, and a first manager, each enrolled and hardened. Every other system joins afterwards with [Installing and enrolling a new system](Installing%20and%20enrolling%20a%20new%20system.md).
+This procedure starts a new estate on a new server: from empty disks to a VM host, `vmhost`, with the VMs `ca`, `repo` and `dash` on it, and a first manager, each enrolled and hardened. Every other system joins afterwards with [Installing and enrolling a new system](Installing%20and%20enrolling%20a%20new%20system.md).
 
 It looks like a chicken and egg problem: the VM host runs `ca`, and every system of the estate needs `ca`. There is no loop, because nothing needs `ca` to be installed, only to be enrolled:
 
-- **The installation needs nothing of the estate.** `hd-installer` takes the hd-* packages and the kernel from the local repository of the live ISO and Debian from the Debian mirrors, and gives the new system no key and no anchor of the estate (RULE-7), see [hd-installer](../packages/hd-installer.md). `metabunker`, `ca` and the others install from the ISO and run without the estate.
-- **Enrolment comes later, and is a step of its own.** A system that is not enrolled works: it has the Debian repositories, a password login and ufw. `metabunker` is enrolled last, like any other system, once `ca`, `repo` and `dash` run on it.
+- **The installation needs nothing of the estate.** `hd-installer` takes the hd-* packages and the kernel from the local repository of the live ISO and Debian from the Debian mirrors, and gives the new system no key and no anchor of the estate (RULE-7), see [hd-installer](../packages/hd-installer.md). `vmhost`, `ca` and the others install from the ISO and run without the estate.
+- **Enrolment comes later, and is a step of its own.** A system that is not enrolled works: it has the Debian repositories, a password login and ufw. `vmhost` is enrolled last, like any other system, once `ca`, `repo` and `dash` run on it.
 - **`ca` certifies itself.** `hd-ca init` takes the export of the offline vault and issues the certificates of `ca` on its own console; it is the one system that is never enrolled by a manager, see [hd-ca](../packages/hd-ca.md#setting-up-ca-hd-ca-init).
 - **Before `repo` is enrolled, no system has a HyprDebian source.** The packages the first systems need, `hd-qemu-kvm`, `hd-ca`, `hd-repo`, `hd-dashboard` and `hd-manager`, come as debs from the build on the plain stick, and the first upload to `repo` uses a plain ssh key in its `authorized_keys`, which it takes until its enrolment.
 
 The real order is:
 1. [Build](#1-build) the packages and the live ISO.
 2. [A vault session](#2-the-vault-session): the root, the ssh CA keys and the repository keys, the exports and the anchors.
-3. [The VM host](#3-the-vm-host): `metabunker` installed, with `hd-qemu-kvm`, not enrolled.
+3. [The VM host](#3-the-vm-host): `vmhost` installed, with `hd-qemu-kvm`, not enrolled.
 4. [The first manager](#4-the-first-manager) installed, with the manager key.
 5. [`ca`](#5-ca): a VM, `hd-ca init`.
 6. [`repo`](#6-repo): a VM, the signing subkey, the first upload, then its enrolment.
 7. [`dash`](#7-dash): a VM, enrolled.
 8. [The manager enrols itself](#8-the-manager-enrols-itself), gets the desktop and the owner's FIDO2 keys.
 9. [Harden and add the agents](#9-harden-and-add-the-agents) on `repo`, `dash`, `ca` and the manager.
-10. [`metabunker` and the rest](#10-metabunker-and-the-rest) enrolled.
+10. [`vmhost` and the rest](#10-vmhost-and-the-rest) enrolled.
 
 `repo` comes before `dash`: the last step of every enrolment is `apt-get update` against `https://repo.<domain>/`, and `hd-manager` checks the issuance log against the dashboard only once `dash` holds its server certificate. `dash` comes before the manager's own enrolment and before any other system, so the cross-check of the issuance log runs from then on.
 
@@ -26,7 +26,7 @@ The commands of each step are in the pages linked, and the options in the man pa
 
 ## Before you start
 - **The estate domain**, such as `example.net`. It goes into the root of the vault as a name constraint and cannot change: another domain is a new estate.
-- **DNS** that resolves `metabunker`, `ca`, `repo`, `dash` and the manager under the estate domain, with fixed addresses, such as fixed leases of the DHCP server. It must not run on `metabunker` or depend on the estate. The names `ca`, `repo` and `dash` are fixed: the issuer and the roles go by them.
+- **DNS** that resolves `vmhost`, `ca`, `repo`, `dash` and the manager under the estate domain, with fixed addresses, such as fixed leases of the DHCP server. It must not run on `vmhost` or depend on the estate. The names `ca`, `repo` and `dash` are fixed: the issuer and the roles go by them.
 - **A build computer**: Debian trixie or unstable, with what [Build requirements](../HyprDebian/Build%20requirements.md) lists, and this repository. It need not be in the estate. It has an Ed25519 ssh key, `~/.ssh/id_ed25519`, for the first upload to `repo`.
 - **A computer for the first manager**: the owner's desktop, with the owner's FIDO2 keys. It gets `hd-desktop`, as the owner's login certificates are written by `hd-ssh-cert` of hd-desktop. It may be the build computer, when that is a HyprDebian desktop of the estate domain.
 - **Two FIDO2 keys** of the owner.
@@ -52,7 +52,7 @@ Copy onto the plain stick, in its root, from `build/both/`:
 - `hd-manager_<version>_all.deb`
 
 and further:
-- `vm/provision-vm.py`, `vm/vmcommon.py` and `vm/domain.xml.j2`, in a folder `vm`, and the ISO in `livecd/out/`, so the VMs can be provisioned on `metabunker`;
+- `vm/provision-vm.py`, `vm/vmcommon.py` and `vm/domain.xml.j2`, in a folder `vm`, and the ISO in `livecd/out/`, so the VMs can be provisioned on `vmhost`;
 - `~/.ssh/id_ed25519.pub` of the build computer, as `upload_key.pub`.
 
 Keep the build: the packages uploaded to `repo` in step 6 must be the ones on the ISO and the stick.
@@ -82,9 +82,9 @@ make -C packages/hyprdebian-archive-keyring deb
 The keyrings are public. Commit them, so a later build, such as that of the build server, makes the same package.
 
 ## 3. The VM host
-`metabunker` is installed and set up for VMs, without the estate.
+`vmhost` is installed and set up for VMs, without the estate.
 
-1. Install it from the ISO stick with [part 1 of Installing and enrolling a new system](Installing%20and%20enrolling%20a%20new%20system.md#1-install): kernel `server`, `trixie` or `unstable`, the owner's login name, host name `metabunker`, FQDN `metabunker.<domain>`. Mirror the system on two disks when it has them.
+1. Install it from the ISO stick with [part 1 of Installing and enrolling a new system](Installing%20and%20enrolling%20a%20new%20system.md#1-install): kernel `server`, `trixie` or `unstable`, the owner's login name, host name `vmhost`, FQDN `vmhost.<domain>`. Mirror the system on two disks when it has them.
 2. Turn [Secure Boot](Installing%20and%20enrolling%20a%20new%20system.md#2-prepare-the-new-system) on, and note the host key of the banner for its enrolment in step 10.
 3. Install `hd-qemu-kvm` from the plain stick: the new system has no HyprDebian source. Then let the owner manage the VMs:
    ```
@@ -109,17 +109,17 @@ The keyrings are public. Commit them, so a later build, such as that of the buil
    sudo zfs create -V 20G rpool/vmdk/dash
    ```
 
-A VM is provisioned with the tool of [VM provisioning](../VM/Provisioning.md), on `metabunker` itself:
+A VM is provisioned with the tool of [VM provisioning](../VM/Provisioning.md), on `vmhost` itself:
 ```
 python3 /var/lib/libvirt/images/hyprdebian/vm/provision-vm.py
 ```
 
 Pick its zvol, 2 cpus, 4 GiB, the bridge `br0` and the graphics without a GPU. It boots the ISO. Its console is shown by `virt-manager` on another computer, such as the build computer:
 ```
-virt-manager --connect qemu+ssh://<user>@metabunker.<domain>/system --show-domain-console <name>
+virt-manager --connect qemu+ssh://<user>@vmhost.<domain>/system --show-domain-console <name>
 ```
 
-The plain stick goes into a VM with *Add Hardware*, *USB Host Device* in `virt-manager`, while it is not mounted on `metabunker`; remove it there again when the step is done. Make the VMs start with `metabunker`:
+The plain stick goes into a VM with *Add Hardware*, *USB Host Device* in `virt-manager`, while it is not mounted on `vmhost`; remove it there again when the step is done. Make the VMs start with `vmhost`:
 ```
 virsh autostart <name>
 ```
@@ -147,7 +147,7 @@ The manager has to exist before `ca`: `hd-ca init` takes the public keys of the 
    ```
 
 ## 5. ca
-1. Provision the VM `ca` on `metabunker`, and install it from the ISO: kernel `vm`, the owner's login name, host name `ca`, FQDN `ca.<domain>`. Turn Secure Boot on.
+1. Provision the VM `ca` on `vmhost`, and install it from the ISO: kernel `vm`, the owner's login name, host name `ca`, FQDN `ca.<domain>`. Turn Secure Boot on.
 2. On its console, with the plain stick passed through and mounted at `/mnt/transfer`, as in [Setting up ca](../packages/hd-ca.md#setting-up-ca-hd-ca-init):
    ```
    sudo apt-get install /mnt/transfer/hd-ca_<version>_all.deb
@@ -268,8 +268,8 @@ ssh -t <host> sudo hd-harden --sysctl --modules --zfs --ufw
 
 `ca`, `repo`, `dash` and the manager show on `https://dash.<domain>/`, and `hd-manager push-keys all` gives no warning of a difference between the issuance log and the dashboard.
 
-## 10. metabunker and the rest
-`metabunker` is now enrolled like any other system, from [part 3 of Installing and enrolling a new system](Installing%20and%20enrolling%20a%20new%20system.md#3-enrol) on, with the host key noted in step 3: `hd-manager enrol metabunker`, then the agent and the hardening. It is the trust boundary of the VMs on it: root there holds `ca`, `repo` and `dash`, see [Estate security](../HyprDebian/Estate%20security.md#what-runs-where).
+## 10. vmhost and the rest
+`vmhost` is now enrolled like any other system, from [part 3 of Installing and enrolling a new system](Installing%20and%20enrolling%20a%20new%20system.md#3-enrol) on, with the host key noted in step 3: `hd-manager enrol vmhost`, then the agent and the hardening. It is the trust boundary of the VMs on it: root there holds `ca`, `repo` and `dash`, see [Estate security](../HyprDebian/Estate%20security.md#what-runs-where).
 
 Every other system follows [Installing and enrolling a new system](Installing%20and%20enrolling%20a%20new%20system.md). The roles that are left:
 - **The build server**: a VM `build` with [hd-buildserver](../packages/hd-buildserver.md), enrolled with the package installed, so it gets its upload certificate.
@@ -279,5 +279,5 @@ Every other system follows [Installing and enrolling a new system](Installing%20
 ## Afterwards
 - Stick 2 goes to work on the next working day; the paper copy and the sealed vault passphrase to their places.
 - Check the paper copy once, see [Checking the paper copy](../HyprDebian/Offline%20vault.md#checking-the-paper-copy).
-- Back up `ca` off `metabunker` with `hd-backup-vm` of [hd-backup](../packages/hd-backup.md#backing-up-vms), so `ca` can be restored on another VM host when `metabunker` fails, see [When ca is down](../HyprDebian/Estate%20security.md#when-ca-is-down).
-- Remove the VM tool and the ISO from `/var/lib/libvirt/images/hyprdebian` on `metabunker` when no more VMs are to be made, and the files of the build from the plain stick.
+- Back up `ca` off `vmhost` with `hd-backup-vm` of [hd-backup](../packages/hd-backup.md#backing-up-vms), so `ca` can be restored on another VM host when `vmhost` fails, see [When ca is down](../HyprDebian/Estate%20security.md#when-ca-is-down).
+- Remove the VM tool and the ISO from `/var/lib/libvirt/images/hyprdebian` on `vmhost` when no more VMs are to be made, and the files of the build from the plain stick.

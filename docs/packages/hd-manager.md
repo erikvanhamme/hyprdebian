@@ -44,8 +44,8 @@ The first manager gets the public anchors of the estate by hand, from the vault 
 
 Without the anchors, on a system of 1.x, `manager_keys` is set by hand. On each managed system and on the dashboard, with all the keys of the managers:
 ```
-sudo hd-config-update hd-agent '{"manager_keys": ["ssh-ed25519 AAAA... hd-manager@beast"]}'
-sudo hd-config-update hd-dashboard '{..., "manager_keys": ["ssh-ed25519 AAAA... hd-manager@beast"]}'
+sudo hd-config-update hd-agent '{"manager_keys": ["ssh-ed25519 AAAA... hd-manager@desk"]}'
+sudo hd-config-update hd-dashboard '{..., "manager_keys": ["ssh-ed25519 AAAA... hd-manager@desk"]}'
 ```
 
 `hd-config-update` replaces the whole key, so give the other settings of it too.
@@ -90,8 +90,8 @@ It exits with 0 on success, 1 on an error and 2 on wrong arguments. It refuses t
 - The jobs are signed in one run of `ssh-keygen -Y sign`, so the passphrase is asked for once for all of them; with the key in `ssh-agent`, not at all. When the key opens without a passphrase, `schedule` gives the warning of [key](#key) before it signs.
 
 ```
-hd-manager schedule upgrade beast box --at 03:00
-hd-manager schedule reboot beast box --at 04:00
+hd-manager schedule upgrade desk box --at 03:00
+hd-manager schedule reboot desk box --at 04:00
 hd-manager schedule upgrade all --at "2026-11-21 02:00" --expires "2026-11-21 06:00"
 ```
 

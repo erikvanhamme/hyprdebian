@@ -7,7 +7,7 @@
     "esp_disks": ["/dev/disk/by-id/nvme-eui.0025384441a17e73"],
     "user": "rsq",
     "fullname": "Erik Van Hamme",
-    "domain": "rsq-online.ddns.net",
+    "domain": "example.net",
     "iface": "enp16s0",
     "wifi": false,
     "debconf": [

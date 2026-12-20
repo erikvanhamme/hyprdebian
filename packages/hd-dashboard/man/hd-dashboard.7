@@ -121,7 +121,7 @@ Restart the service after a change:
 sudo hd-config-update hd-dashboard \e
     '{"listen": "0.0.0.0", "port": 443, "stale_minutes": 45, "offline_days": 14,
       "history_days": 30, "read_seconds": 10, "connection_seconds": 30,
-      "max_connections": 64, "hardening_exceptions": {"beast": ["sysctl"]},
+      "max_connections": 64, "hardening_exceptions": {"desk": ["sysctl"]},
       "manager_keys": ["ssh\-ed25519 AAAA..."]}'
 sudo systemctl restart hd-dashboard.service
 .fi
@@ -177,8 +177,8 @@ that are not judged, per host name, from
 and
 .BR recpwd ,
 default {}.
-.B {"beast": ["sysctl"]}
-gives no warning when the sysctls of beast are not hardened.
+.B {"desk": ["sysctl"]}
+gives no warning when the sysctls of desk are not hardened.
 .TP
 .B manager_keys
 The public keys of the managers, as
@@ -248,9 +248,9 @@ and
 A report is accepted only with a certificate.
 The host of the report is the full name of the certificate without the estate
 domain:
-.B beast.example.net
+.B desk.example.net
 reports as
-.BR beast .
+.BR desk .
 A certificate with more than one name, or with one outside the estate domain,
 is refused with 403, and so is a report whose
 .B host

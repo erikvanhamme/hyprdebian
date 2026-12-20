@@ -76,7 +76,7 @@ The settings are the key `hd-agent` of `/etc/hyprdebian/config.json`. The instal
 | `connection_seconds` | `60` | The exchange with the dashboard, from the connect to the last byte of the reply, lasts at most this many seconds; then the agent closes the socket and stops with an error, whatever it is doing. `0` disables it. |
 
 ```
-sudo hd-config-update hd-agent '{"manager_keys": ["ssh-ed25519 AAAA... hd-manager@beast"]}'
+sudo hd-config-update hd-agent '{"manager_keys": ["ssh-ed25519 AAAA... hd-manager@desk"]}'
 sudo hd-config-update hd-agent '{"read_seconds": 30, "connection_seconds": 60}'
 ```
 
