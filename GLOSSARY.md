@@ -34,6 +34,10 @@ _Avoid_: Archive key, repo key
 A subkey of 1 year of a repository key, made in the offline vault and kept on the repository host by the signing user `repo-sign`, which signs the indices with it. A new one is made at least 2 months before the old one expires and reaches the systems in a new version of hyprdebian-archive-keyring.
 _Avoid_: Signing key
 
+**Keyring package**:
+The package `hd-archive-keyring`: the public keyrings of the repository and the dev repository, each a repository key with its signing subkeys and revocations. Only a session of the offline vault makes it, with a new version for every new keyring; it reaches a system only by a push from a manager, or by an upgrade from the repository.
+_Avoid_: Key package, archive key
+
 **Build image**:
 The image of one suite that every package of that suite is built in.
 _Avoid_: Buildenv, build environment
@@ -71,7 +75,7 @@ The one certificate that proves a system of the estate is that system, by its fu
 _Avoid_: Client certificate, host certificate (that is the ssh one), agent token
 
 **Enrolment**:
-The one-time step, approved by the owner on a manager after comparing the system's host key with its console, by which a newly installed system, or one coming from 1.x, gets the trust anchors of the estate and new keys with their first certificates. A system enrolled again always gets new keys.
+The one-time step, approved by the owner on a manager after comparing the system's host key with its console, by which a newly installed system, or one coming from 1.x, gets the trust anchors of the estate and new keys with their first certificates. A system enrolled again gets new keys only for the identities it lacks, or for all of them with `--replace`.
 _Avoid_: Registration, onboarding, provisioning, linking
 
 **Role**:
