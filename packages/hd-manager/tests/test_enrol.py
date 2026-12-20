@@ -24,7 +24,7 @@ import unittest.mock
 
 PACKAGES_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 # What step 7 of enrol installs after apt-get update: the package that keeps the keyrings up to date.
-INSTALL_KEYRING = ["apt-get", "install", "--yes", "hyprdebian-archive-keyring"]
+INSTALL_KEYRING = ["apt-get", "install", "--yes", "hd-archive-keyring"]
 sys.path.insert(0, os.path.join(PACKAGES_DIR, 'hd-base', 'tests'))
 from estate_fixture import DOMAIN, Estate, FakeRoot  # noqa: E402
 
@@ -124,9 +124,9 @@ class Manager(Estate):
         self.logins = []
         self.login_result = 0
         self.ssh_state = "off"
-        with open(self.path("ca-anchors", "hyprdebian-archive-keyring.pgp"), "wb") as f:
+        with open(self.path("ca-anchors", "hd-archive-keyring.pgp"), "wb") as f:
             f.write(b"keyring\n")
-        with open(self.path("ca-anchors", "hyprdebian-dev-archive-keyring.pgp"), "wb") as f:
+        with open(self.path("ca-anchors", "hd-dev-archive-keyring.pgp"), "wb") as f:
             f.write(b"dev keyring\n")
         self.settings = {"url": "http://dash/", "key": self.manager_key, "manager_keys": [self.manager_public],
                          "anchors": self.path("ca-anchors"), "key_handles": []}
@@ -383,14 +383,14 @@ class TestEnrol(Manager):
         self.assertEqual(self.run_enrol("issuer", "yes", "yes")[0], 0)
         self.assertTrue(root.exists("var/lib/hd-ca/server/certificate.pem"))
         os.remove(root.path("etc/apt/sources.list.d/hyprdebian.sources"))
-        os.remove(root.path("usr/share/keyrings/hyprdebian-archive-keyring.pgp"))
+        os.remove(root.path("usr/share/keyrings/hd-archive-keyring.pgp"))
         self.key_handles()
         requests = len(self.requests())
         result, output, _ = self.run_enrol("issuer", "yes", "yes")
         self.assertEqual(result, 0, output)
         self.assertEqual(len(self.requests()), requests)
         self.assertIn(f"https://repo.{DOMAIN}/", root.read("etc/apt/sources.list.d/hyprdebian.sources"))
-        self.assertTrue(root.exists("usr/share/keyrings/hyprdebian-archive-keyring.pgp"))
+        self.assertTrue(root.exists("usr/share/keyrings/hd-archive-keyring.pgp"))
         self.assertEqual(self.remotes[-1].sudo_commands,
                          [["apt-get", "update", "--error-on=any"], INSTALL_KEYRING, ["hd-harden", "--ssh"]])
 

@@ -82,7 +82,7 @@ The offline vault is opened about once a year, see [Offline vault](Offline%20vau
 
 | Session | How often | In the session | After it |
 | --- | --- | --- | --- |
-| Yearly renewal | once a year, at least 2 months before the signing subkeys expire | A new intermediate; a new signing subkey of `repo` and of `repo-dev`; the export for `ca` and for each repository host; the new keyrings; stick 1 copied. | `sudo hd-ca update` on the console of `ca`; a new version of hyprdebian-archive-keyring uploaded, which the systems take with their weekly `hd-up`; `sudo hd-repo-key import` on `repo` and `repo-dev`. |
+| Yearly renewal | once a year, at least 2 months before the signing subkeys expire | A new intermediate; a new signing subkey of `repo` and of `repo-dev`; the export for `ca` and for each repository host; the new keyrings; stick 1 copied. | `sudo hd-ca update` on the console of `ca`; a new version of hd-archive-keyring uploaded, which the systems take with their weekly `hd-up`; `sudo hd-repo-key import` on `repo` and `repo-dev`. |
 | Init | once per estate | The root, the first intermediate, the ssh CA keys, the primary keys of the repositories, the anchors for the first manager, the paper copy. | `hd-ca init` on a fresh `ca`, then the enrolment of `repo`, `dash`, the first manager and every other system. |
 | Paper check | once, after the first paper copy | A scratch vault restored from paper alone. | |
 | Break-glass | only when a login certificate ran out with `ca` down | A login certificate of 1 week. | Restore `ca`. |

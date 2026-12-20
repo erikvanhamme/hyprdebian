@@ -128,9 +128,9 @@ SECURITY_KEY_TYPE = b"sk-"
 ENROL_SCRIPT = "/usr/lib/hd-base/hd-enrol-system"
 SOURCES_TEMPLATE = "/usr/share/hd-base/templates/hyprdebian.sources.j2"
 APT_TEMPLATE = "/usr/share/hd-base/templates/hyprdebian-estate.apt.conf.j2"
-KEYRINGS = ["/usr/share/keyrings/hyprdebian-archive-keyring.pgp",
-            "/usr/share/keyrings/hyprdebian-dev-archive-keyring.pgp"]
-KEYRING_PACKAGE = "hyprdebian-archive-keyring"
+KEYRINGS = ["/usr/share/keyrings/hd-archive-keyring.pgp",
+            "/usr/share/keyrings/hd-dev-archive-keyring.pgp"]
+KEYRING_PACKAGE = "hd-archive-keyring"
 ANCHOR_FILES = [estate.ROOT, estate.SSH_CA["host"], estate.SSH_CA["user"]]
 SSH_KEYSCAN = "/usr/bin/ssh-keyscan"
 SSH = "/usr/bin/ssh"

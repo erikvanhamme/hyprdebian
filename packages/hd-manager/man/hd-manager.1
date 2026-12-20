@@ -170,7 +170,7 @@ The certificates go back to the system, which installs them with the rest and
 enables the renewal and revocation timers; then
 .B sudo apt-get update \-\-error\-on=any
 runs there, which fails when a source cannot be reached,
-.B sudo apt-get install \-\-yes hyprdebian-archive-keyring
+.B sudo apt-get install \-\-yes hd-archive-keyring
 installs the package that keeps the keyrings up to date, and on a system of 1.x
 .B sudo hd-up
 follows. The reboot is left to you.
@@ -408,9 +408,9 @@ the estate root also checks the issuer and the dashboard.
 The default is
 .IR /etc/hyprdebian/ca .
 It may hold the keyrings of the repositories,
-.I hyprdebian-archive-keyring.pgp
+.I hd-archive-keyring.pgp
 and
-.IR hyprdebian-dev-archive-keyring.pgp ,
+.IR hd-dev-archive-keyring.pgp ,
 which
 .B hd-ca vault anchors
 writes; otherwise those in

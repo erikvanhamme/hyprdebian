@@ -55,15 +55,15 @@ The export is decrypted in memory and checked first: it must hold the subkeys
 of one primary key, without the secret of that primary, with at least one
 valid signing subkey, and the primary key must be in the keyring this host
 trusts for its repository,
-.I /usr/share/keyrings/hyprdebian\-dev\-archive\-keyring.pgp
+.I /usr/share/keyrings/hd\-dev\-archive\-keyring.pgp
 on the host
 .BR repo\-dev ,
 else
-.IR /usr/share/keyrings/hyprdebian\-archive\-keyring.pgp .
+.IR /usr/share/keyrings/hd\-archive\-keyring.pgp .
 Before the enrolment of the host, without the estate root in
 .IR /etc/hyprdebian/ca ,
-a keyring there is that of 1.x, if any: it prints the fingerprint of the
-primary key and asks to type
+it trusts no keyring there: it prints the fingerprint of the primary key and
+asks to type
 .B yes
 after comparing it with the one the vault printed.
 So the subkey is taken before the enrolment, whose last step runs
@@ -92,7 +92,7 @@ for more than 30 more days signs; when none is, the one valid the longest.
 A new subkey from the yearly session of the vault, made at least 2 months
 before the old one expires, so takes over by itself 30 days before that, once
 the new version of
-.BR hyprdebian-archive-keyring (7)
+.BR hd-archive-keyring (7)
 had time to reach the systems.
 A revoked subkey never signs.
 .SH ROLLOVER
@@ -101,11 +101,11 @@ In the vault session:
 .B hd\-ca vault repo\-subkey
 and
 .BR "hd\-ca vault repo\-export" ;
-.B hd\-ca vault anchors
-writes the new keyrings.
+the subkey step makes a new version of
+.BR hd\-archive\-keyring .
 .IP 2. 4
-A new version of
-.B hyprdebian\-archive\-keyring
+That new version of
+.B hd\-archive\-keyring
 with the new keyrings is uploaded; the repository still signs it with the old
 subkey.
 .IP 3. 4
@@ -131,14 +131,14 @@ The gpg home of
 .BR repo\-sign ,
 with the subkeys.
 .TP
-.I /usr/share/keyrings/hyprdebian\-archive\-keyring.pgp
+.I /usr/share/keyrings/hd\-archive\-keyring.pgp
 .TQ
-.I /usr/share/keyrings/hyprdebian\-dev\-archive\-keyring.pgp
+.I /usr/share/keyrings/hd\-dev\-archive\-keyring.pgp
 The keyrings that an import is checked against.
 .SH SEE ALSO
 .BR hd-repo (7),
 .BR hd-repo-update (1),
-.BR hyprdebian-archive-keyring (7),
+.BR hd-archive-keyring (7),
 .BR hd-ca (8),
 .BR age (1),
 .BR gpg (1)

@@ -281,7 +281,7 @@ or
 .BI https://repo-dev. domain /
 by its enrolment from a manager, which pushes the keyrings of both
 repositories, writes the apt source and installs
-.BR hyprdebian-archive-keyring (7),
+.BR hd-archive-keyring (7),
 which keeps the keyrings up to date; apt trusts only the estate root for those
 names and checks the CRL file of the Estate CA.
 .BR hd-link-repo (8)
@@ -368,7 +368,7 @@ shows them.
 Of the valid subkeys, the oldest that is valid for more than 30 more days
 signs, so a new subkey takes over by itself 30 days before the old one
 expires, once the new version of
-.BR hyprdebian-archive-keyring (7)
+.BR hd-archive-keyring (7)
 with it has reached the systems.
 A revoked subkey never signs.
 .PP
@@ -433,7 +433,7 @@ which apt checks its sources with:
 .PP
 .RS
 .nf
-sqv \-\-keyring /usr/share/keyrings/hyprdebian\-archive\-keyring.pgp \e
+sqv \-\-keyring /usr/share/keyrings/hd\-archive\-keyring.pgp \e
     \-\-signature\-file SHA256SUMS.gpg SHA256SUMS
 sha256sum \-c SHA256SUMS
 .fi
@@ -530,7 +530,7 @@ Sign the repository again every day at 23:00, as
 .BR hd-repo-update (1),
 .BR hd-repo-key (8),
 .BR hd-repo-upload (8),
-.BR hyprdebian-archive-keyring (7),
+.BR hd-archive-keyring (7),
 .BR apt-ftparchive (1),
 .BR hd-link-repo (8),
 .BR hd-cert-renew (8),

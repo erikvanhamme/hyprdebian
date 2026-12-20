@@ -161,8 +161,12 @@ and
 in
 .IR /usr/share/keyrings ,
 unless
-.BR hyprdebian-archive-keyring (7)
-is installed, whose keyrings it leaves alone; writes
+.BR hd-archive-keyring (7)
+is installed, whose keyrings it leaves alone; removes the keyrings of 1.x,
+.I /usr/share/keyrings/hyprdebian\-archive\-keyring.pgp
+and
+.IR hyprdebian\-dev\-archive\-keyring.pgp ,
+when no package owns them; writes
 .IR /etc/apt/apt.conf.d/60hyprdebian\-estate ,
 with which apt trusts only the estate root for
 .BI repo. domain

@@ -190,7 +190,7 @@ sudo systemctl start hd-repo-update.service
 ```
 
 ## Using the repository
-A system in an estate is linked to `https://repo.<domain>/`, or `https://repo-dev.<domain>/`, by its enrolment from a manager, see [hd-manager](hd-manager.md#enrolment): the manager pushes the keyrings of both repositories, `hd-enrol-system` writes the apt source and `/etc/apt/apt.conf.d/60hyprdebian-estate`, with which apt trusts only the estate root for both names and checks the CRL file of the Estate CA, and the manager installs [hyprdebian-archive-keyring](hyprdebian-archive-keyring.md), which keeps the keyrings up to date. `hd-link-repo --dev`, `--no-dev` and `--suite` switch between them afterwards without copying anything, and `Signed-By` names the keyring of the repository the source points at, see [hd-base](hd-base.md#hd-link-repo).
+A system in an estate is linked to `https://repo.<domain>/`, or `https://repo-dev.<domain>/`, by its enrolment from a manager, see [hd-manager](hd-manager.md#enrolment): the manager pushes the keyrings of both repositories, `hd-enrol-system` writes the apt source and `/etc/apt/apt.conf.d/60hyprdebian-estate`, with which apt trusts only the estate root for both names and checks the CRL file of the Estate CA, and the manager installs [hd-archive-keyring](hd-archive-keyring.md), which keeps the keyrings up to date. `hd-link-repo --dev`, `--no-dev` and `--suite` switch between them afterwards without copying anything, and `Signed-By` names the keyring of the repository the source points at, see [hd-base](hd-base.md#hd-link-repo).
 
 The repository of 2.0 no longer exports a public key for the `hd-link-repo` of 1.x: a system of 1.x gets the keyrings with its enrolment.
 
@@ -235,11 +235,11 @@ sudo hd-repo-key show
 
 `import` takes the export that `hd-ca vault repo-export` wrote on the plain stick, `repo-signing.age` (or `repo-dev-signing.age` on `repo-dev`); `age` asks for the passphrase of that transfer. The export is decrypted in memory and checked: the subkeys of one primary key, without the secret of the primary, with a valid signing subkey, of the primary key that the keyring of this repository in `/usr/share/keyrings` holds. Before the enrolment of the host there is no keyring of the estate yet: it prints the fingerprint of the primary key and asks to type `yes`, after comparing it with the one the vault printed. When the import changes the subkey that signs, it signs the indices again with `hd-repo-update --sign-only`: the first import on a repository of 1.x, whose indices are still signed with the key of 1.x, which apt of an enrolled system refuses, and the import of a new subkey after a revocation. A subkey that only waits to take over signs nothing yet. See [Offline vault](../HyprDebian/Offline%20vault.md#the-keys-of-the-repositories).
 
-Of the valid subkeys, the oldest that is valid for more than 30 more days signs; when none is, the one valid the longest. A new subkey from the yearly session, made at least 2 months before the old one expires, so takes over by itself 30 days before that, by when the new version of [hyprdebian-archive-keyring](hyprdebian-archive-keyring.md) with it has reached the systems. A revoked subkey never signs. `show` warns when the subkey that signs expires within 60 days and none takes over.
+Of the valid subkeys, the oldest that is valid for more than 30 more days signs; when none is, the one valid the longest. A new subkey from the yearly session, made at least 2 months before the old one expires, so takes over by itself 30 days before that, by when the new version of [hd-archive-keyring](hd-archive-keyring.md) with it has reached the systems. A revoked subkey never signs. `show` warns when the subkey that signs expires within 60 days and none takes over.
 
 A rollover:
 1. In the vault session, `hd-ca vault repo-subkey`, `hd-ca vault repo-export` and `hd-ca vault anchors`, which writes the new keyrings.
-2. A new version of hyprdebian-archive-keyring with them goes to the repository, which still signs it with the old subkey; the systems take it with their weekly `hd-up`.
+2. A new version of hd-archive-keyring with them goes to the repository, which still signs it with the old subkey; the systems take it with their weekly `hd-up`.
 3. `sudo hd-repo-key import` of the new export on the repository host.
 
 A stolen subkey: `hd-ca vault repo-revoke` and a new subkey in the same session, then the new keyring package, as above; the import on the repository host waits until that package has reached the systems, as from then on only the new subkey signs.
@@ -254,7 +254,7 @@ nginx serves the repository on port 443 alone, with TLS 1.3 alone, with the serv
 ## The live ISO
 The build server uploads the live ISO with `update-repo.py --iso` to `/srv/hd-repo/iso`, with its `SHA256SUMS`, and every update signs `SHA256SUMS` into `SHA256SUMS.gpg` with the signing subkey. Download both and check them against the keyring of the repository, see [Live cd](../Livecd/Overview.md#downloading):
 ```
-sqv --keyring /usr/share/keyrings/hyprdebian-archive-keyring.pgp --signature-file SHA256SUMS.gpg SHA256SUMS
+sqv --keyring /usr/share/keyrings/hd-archive-keyring.pgp --signature-file SHA256SUMS.gpg SHA256SUMS
 sha256sum -c SHA256SUMS
 ```
 

@@ -301,9 +301,9 @@ def push_folder(test, directory, manager_keys, keyring=b"keyring\n", dev_keyring
         shutil.copy(test.path("ca-anchors", file_name), os.path.join(directory, file_name))
     with open(os.path.join(directory, "manager_keys"), "w") as f:
         f.write("".join(key + "\n" for key in manager_keys))
-    with open(os.path.join(directory, "hyprdebian-archive-keyring.pgp"), "wb") as f:
+    with open(os.path.join(directory, "hd-archive-keyring.pgp"), "wb") as f:
         f.write(keyring)
-    with open(os.path.join(directory, "hyprdebian-dev-archive-keyring.pgp"), "wb") as f:
+    with open(os.path.join(directory, "hd-dev-archive-keyring.pgp"), "wb") as f:
         f.write(dev_keyring)
     shutil.copy(SOURCES_TEMPLATE, os.path.join(directory, "hyprdebian.sources.j2"))
     shutil.copy(APT_TEMPLATE, os.path.join(directory, "hyprdebian-estate.apt.conf.j2"))

@@ -15,8 +15,14 @@ file, so hd-ca init takes them over as they are:
     repository/<name>/primary.pgp          the OpenPGP primary key of a repository, secret,
                                             alone, for repo and repo-dev (BLD-1, BLD-3)
     repository/<name>/keyring.pgp          its public keyring: the primary with every subkey
-                                            and revocation, what hyprdebian-archive-keyring ships
+                                            and revocation, what hd-archive-keyring ships
     repository/<name>/subkeys/<fpr>.pgp    the secret signing subkeys that have not expired
+    repository/hd-archive-keyring_<version>_all.deb
+                                            the package of the keyrings of both repositories,
+                                            the latest only; its name is the record of the
+                                            version
+    repository/keyring-version              after a restore from paper, until the next package:
+                                            the version of hd-archive-keyring on the systems
     history                                 one line per change of the vault
     SHA256SUMS                              the manifest of every other file
 
@@ -33,10 +39,18 @@ The signing subkeys of the repositories leave the session the same way, as <name
 (repo-signing.age, repo-dev-signing.age): the public keyring and the secret subkeys that have not
 expired, without the primary, which hd-repo-key import takes on the repository host. The OpenPGP
 steps run gpg on a home of their own in a temporary folder of the vault, removed at their end.
+
+Every step that changes a keyring (repo-init, repo-subkey, repo-revoke) builds a new version of the
+package hd-archive-keyring with dpkg-deb, from the public keyrings of both repositories, and keeps
+it in the vault in place of the one before. Nothing else builds it: the anchors and the exports copy
+the stored file, as a rebuild of the same version gives other bytes, which reprepro refuses, and
+both repositories serve the same file. Its control file and man page are data of hd-ca, in
+KEYRING_DATA.
 """
 
 import base64
 import datetime
+import gzip
 import hashlib
 import html
 import io
@@ -57,6 +71,7 @@ QRENCODE = "/usr/bin/qrencode"
 ZBARIMG = "/usr/bin/zbarimg"
 GPG = "/usr/bin/gpg"
 GPGCONF = "/usr/bin/gpgconf"
+DPKG_DEB = "/usr/bin/dpkg-deb"
 
 DAY = 24 * 3600
 # The lifetimes of the root, an intermediate and a break-glass certificate (CA-2, CA-3, §18.4).
@@ -89,7 +104,19 @@ REPOSITORY_KEYRING = "keyring.pgp"
 REPOSITORY_SUBKEYS = "subkeys"
 SUBKEY_LIFETIME = 365 * DAY
 # The public keyrings, by the names they have in /usr/share/keyrings and in the anchors.
-KEYRING_NAMES = {"repo": "hyprdebian-archive-keyring.pgp", "repo-dev": "hyprdebian-dev-archive-keyring.pgp"}
+KEYRING_NAMES = {"repo": "hd-archive-keyring.pgp", "repo-dev": "hd-dev-archive-keyring.pgp"}
+# The package of the keyrings (BLD-2, BLD-3): its versions are the plain integers 1, 2, 3 and so on.
+# The vault keeps the latest one in REPOSITORY_DIR. Its control file and man page come with hd-ca,
+# from KEYRING_DATA, or from keyring/ of the package folder when hd-ca runs from the repository.
+KEYRING_PACKAGE = "hd-archive-keyring"
+KEYRING_DEB = re.compile(r"^hd-archive-keyring_([1-9][0-9]*)_all\.deb$")
+KEYRING_VERSION = "keyring-version"
+KEYRING_DIR = "/usr/share/keyrings"
+KEYRING_MANPAGE = "hd-archive-keyring.7"
+KEYRING_DATA = "/usr/share/hd-ca/keyring"
+_SOURCE_KEYRING_DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "keyring")
+if os.path.isfile(os.path.join(_SOURCE_KEYRING_DATA, "control")):
+    KEYRING_DATA = os.path.normpath(_SOURCE_KEYRING_DATA)
 SIGNING_EXPORT = "{name}-signing.age"
 FINGERPRINT = re.compile(r"^[0-9A-F]{40}$")
 
@@ -101,6 +128,19 @@ def repository_paper_files(names):
 
 def is_paper_file(name):
     return name in PAPER_FILES or name in repository_paper_files(REPOSITORIES)
+
+
+def keyring_deb_name(version):
+    return f"{KEYRING_PACKAGE}_{version}_all.deb"
+
+
+def check_keyring_version(version):
+    """A version of hd-archive-keyring: a plain positive integer."""
+    if isinstance(version, str) and re.fullmatch(r"[1-9][0-9]*", version.strip()):
+        version = int(version.strip())
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise VaultError(f"{version} is not a version of {KEYRING_PACKAGE}: give a positive whole number")
+    return version
 
 
 # The export for the issuer on ca: these files and every intermediate with its key. The online ssh
@@ -330,6 +370,12 @@ class Vault:
             lines.append(f"{'Key of ' + name + ':':<17}{primary}")
             for subkey in subkeys:
                 lines.append(f"{'':<17}subkey {subkey_text(subkey, self.now())}")
+        if self.repositories():
+            package = self.keyring_package()
+            if package is not None:
+                lines.append(f"Keyring package: {os.path.basename(package[1])}")
+            else:
+                lines.append(f"Keyring package: none yet, the next is version {self.next_keyring_version()}")
         return lines
 
     # The steps.
@@ -451,9 +497,16 @@ class Vault:
     def anchors(self, output):
         """Writes the public anchors for the first manager into the folder output:
         estate-root.pem, host-ca.pub and user-ca.pub, each of these with the online key and then
-        the standby key, and the public keyrings of the repositories the vault has keys of, by
-        the names of KEYRING_NAMES. Returns the paths."""
+        the standby key, and when the vault has the keys of the repositories, their public
+        keyrings by the names of KEYRING_NAMES and the stored package hd-archive-keyring, byte for
+        byte. Returns the paths."""
         self.check()
+        package = None
+        if self.repositories():
+            package = self.keyring_package()
+            if package is None:
+                raise VaultError(f"the vault has no package {KEYRING_PACKAGE}: after a restore from paper "
+                                 "it comes with repo-subkey of both repositories")
         os.makedirs(output, exist_ok=True)
         written = [os.path.join(output, "estate-root.pem")]
         hd_ca.write_file(written[0], self.root().pem, 0o644)
@@ -464,6 +517,11 @@ class Vault:
         for name in self.repositories():
             written.append(os.path.join(output, KEYRING_NAMES[name]))
             hd_ca.write_file(written[-1], self.repository_keyring(name), 0o644)
+        if package is not None:
+            with open(package[1], "rb") as f:
+                data = f.read()
+            written.append(os.path.join(output, os.path.basename(package[1])))
+            hd_ca.write_file(written[-1], data, 0o644)
         return written
 
     # The paper copy and the export.
@@ -513,8 +571,10 @@ class Vault:
 
     def repository_init(self):
         """Makes the primary key of the repository and of the dev repository, each with a first
-        signing subkey of 1 year (BLD-1, BLD-3). Returns {name: (primary fingerprint, subkey)}."""
+        signing subkey of 1 year (BLD-1, BLD-3), and the first hd-archive-keyring, version 1.
+        Returns {name: (primary fingerprint, subkey)}."""
         self.check()
+        check_keyring_tools()
         domain = self.domain()
         for name in REPOSITORIES:
             if os.path.lexists(self.path(REPOSITORY_DIR, name)):
@@ -541,16 +601,18 @@ class Vault:
                 shutil.rmtree(folder, ignore_errors=True)
                 raise
             made[name] = (primary, subkey)
+        package = self._new_keyring_package()
         self._record("repo-init: " + "; ".join(f"{name} primary {primary}, subkey {subkey['fingerprint']} "
                                                 f"until {date(subkey['expires'])}"
-                                                for name, (primary, subkey) in made.items()))
+                                                for name, (primary, subkey) in made.items())
+                     + f"; {os.path.basename(package)}")
         return made
 
     def repository_keys(self, name):
         """The fingerprint of the primary key of a repository and its subkeys, oldest first, each
         a dict with fingerprint, created, expires (Unix timestamps), revoked and secret (whether
         the vault holds its secret key)."""
-        with self._repository_home(name, need_keyring=False) as (gpg, primary):
+        with self._repository_home(name) as (gpg, primary):
             subkeys = gpg.subkeys(primary)
         for subkey in subkeys:
             subkey["secret"] = os.path.exists(self._subkey_file(name, subkey["fingerprint"]))
@@ -562,14 +624,17 @@ class Vault:
         with open(self.path(REPOSITORY_DIR, name, REPOSITORY_KEYRING), "rb") as f:
             return f.read()
 
-    def repository_subkey(self, name, keyring=None):
-        """Makes a new signing subkey of 1 year for a repository (BLD-2) and removes the secret
-        subkeys that have expired or are revoked. keyring is the public keyring of the
-        repository from a system, for a vault restored from paper, which has none. Returns the new
-        subkey and the fingerprints of those removed."""
+    def repository_subkey(self, name):
+        """Makes a new signing subkey of 1 year for a repository (BLD-2), removes the secret
+        subkeys that have expired or are revoked, and builds a new hd-archive-keyring. A vault
+        restored from paper has no public keyring: its keyring is made from the primary key, with
+        the new subkey alone, and the package waits until both repositories have a keyring.
+        Returns the new subkey, the fingerprints of those removed and the path of the new package,
+        or None."""
         self.check()
+        check_keyring_tools()
         now = self.now()
-        with self._repository_home(name, keyring) as (gpg, primary):
+        with self._repository_home(name) as (gpg, primary):
             subkey = gpg.add_subkey(primary, now)
             keyring_data = gpg.run(["--export", primary])
             secret = gpg.run(["--export-secret-subkeys", subkey["fingerprint"] + "!"])
@@ -578,15 +643,19 @@ class Vault:
         hd_ca.write_file(self._subkey_file(name, subkey["fingerprint"]), secret, 0o600)
         hd_ca.write_file(self.path(REPOSITORY_DIR, name, REPOSITORY_KEYRING), keyring_data, 0o644)
         removed = self._remove_old_subkeys(name, subkeys, now)
+        package = self._new_keyring_package() if self._has_keyrings() else None
         self._record(f"repo-subkey {name}: subkey {subkey['fingerprint']} until {date(subkey['expires'])}"
-                     + (f", removed the secret of {', '.join(removed)}" if removed else ""))
-        return subkey, removed
+                     + (f", removed the secret of {', '.join(removed)}" if removed else "")
+                     + (f"; {os.path.basename(package)}" if package else ""))
+        return subkey, removed, package
 
     def repository_revoke(self, name, fingerprint):
         """Revokes a subkey of a repository as compromised, so no signature of it counts any more,
-        whatever time it gives (BLD-2), and removes its secret. Returns the subkeys that are still
-        valid."""
+        whatever time it gives (BLD-2), removes its secret and builds a new hd-archive-keyring.
+        Returns the subkeys that are still valid and the path of the new package, or None when the
+        other repository has no keyring yet, as after a restore from paper."""
         self.check()
+        check_keyring_tools()
         fingerprint = fingerprint.replace(" ", "").upper()
         now = self.now()
         with self._repository_home(name) as (gpg, primary):
@@ -601,8 +670,10 @@ class Vault:
         hd_ca.write_file(self.path(REPOSITORY_DIR, name, REPOSITORY_KEYRING), keyring_data, 0o644)
         self._remove_old_subkeys(name, subkeys, now)
         valid = [subkey for subkey in subkeys if subkey_valid(subkey, now)]
-        self._record(f"repo-revoke {name}: subkey {fingerprint} revoked as compromised")
-        return valid
+        package = self._new_keyring_package() if self._has_keyrings() else None
+        self._record(f"repo-revoke {name}: subkey {fingerprint} revoked as compromised"
+                     + (f"; {os.path.basename(package)}" if package else ""))
+        return valid, package
 
     def signing_archive(self, name):
         """What the repository host takes: the public keyring of the repository followed by every
@@ -624,21 +695,63 @@ class Vault:
         if name not in self.repositories():
             raise VaultError(f"the vault has no keys of {name}: make them with repo-init")
 
+    # The package of the keyrings.
+
+    def keyring_package(self):
+        """The version and the path of the package hd-archive-keyring the vault holds, or None."""
+        folder = self.path(REPOSITORY_DIR)
+        found = []
+        if os.path.isdir(folder):
+            for entry in os.listdir(folder):
+                match = KEYRING_DEB.match(entry)
+                if match:
+                    found.append((int(match.group(1)), os.path.join(folder, entry)))
+        if len(found) > 1:
+            raise VaultError(f"the vault holds {len(found)} packages {KEYRING_PACKAGE}, and keeps only one")
+        return found[0] if found else None
+
+    def next_keyring_version(self):
+        """The version of the next hd-archive-keyring: one more than the stored package, or than
+        the version given at a restore from paper; 1 for the first."""
+        package = self.keyring_package()
+        current = package[0] if package else 0
+        try:
+            current = max(current, check_keyring_version(self.read(os.path.join(REPOSITORY_DIR,
+                                                                                KEYRING_VERSION))))
+        except FileNotFoundError:
+            pass
+        return current + 1
+
+    def _has_keyrings(self):
+        return all(os.path.exists(self.path(REPOSITORY_DIR, name, REPOSITORY_KEYRING)) for name in REPOSITORIES)
+
+    def _new_keyring_package(self):
+        """Builds the next version of hd-archive-keyring from the keyrings of the vault and puts it
+        in place of the one before, and of the version of a restore. Returns its path."""
+        version = self.next_keyring_version()
+        keyrings = {}
+        for name in REPOSITORIES:
+            keyrings[KEYRING_NAMES[name]] = self.repository_keyring(name)
+        path = self.path(REPOSITORY_DIR, keyring_deb_name(version))
+        hd_ca.write_file(path, build_keyring_package(version, keyrings, self.now()), 0o644)
+        for entry in os.listdir(self.path(REPOSITORY_DIR)):
+            full = self.path(REPOSITORY_DIR, entry)
+            if full != path and (KEYRING_DEB.match(entry) or entry == KEYRING_VERSION):
+                os.unlink(full)
+        return path
+
     def _subkey_file(self, name, fingerprint):
         return self.path(REPOSITORY_DIR, name, REPOSITORY_SUBKEYS, fingerprint + ".pgp")
 
-    def _repository_home(self, name, keyring=None, need_keyring=True):
-        """A gpg home with the primary key of a repository, its public keyring (that of the vault,
-        or the file keyring when the vault has none) and the secret subkeys of the vault, as a
-        context of (GpgHome, primary fingerprint). Without need_keyring, a vault without a keyring
-        gives the primary key alone."""
+    def _repository_home(self, name):
+        """A gpg home with the primary key of a repository, its public keyring and the secret
+        subkeys of the vault, as a context of (GpgHome, primary fingerprint). A vault without a
+        keyring, as after a restore from paper, gives the primary key alone."""
         self._check_repository(name)
         folder = self.path(REPOSITORY_DIR, name)
+        keyring = None
         if os.path.exists(os.path.join(folder, REPOSITORY_KEYRING)):
             keyring = os.path.join(folder, REPOSITORY_KEYRING)
-        elif keyring is None and need_keyring:
-            raise VaultError(f"the vault has no public keyring of {name}, as after a restore from paper: "
-                             f"give {KEYRING_NAMES[name]} of a system with --keyring")
         subkeys = os.path.join(folder, REPOSITORY_SUBKEYS)
         files = [os.path.join(folder, REPOSITORY_PRIMARY)]
         if os.path.isdir(subkeys):
@@ -823,6 +936,59 @@ def subkey_text(subkey, now):
             f"{date(subkey['expires'])[:10] if subkey['expires'] else 'never'}{state}{secret}")
 
 
+def check_keyring_tools(data=None):
+    """Refuses a step that would change a keyring before it changes anything, when the package of
+    the keyrings cannot be built."""
+    data = data or KEYRING_DATA
+    if not os.path.exists(DPKG_DEB):
+        raise VaultError(f"{DPKG_DEB} is not installed")
+    for name in ("control", KEYRING_MANPAGE):
+        if not os.path.isfile(os.path.join(data, name)):
+            raise VaultError(f"hd-ca has no {os.path.join(data, name)}, from which it builds {KEYRING_PACKAGE}")
+
+
+def build_keyring_package(version, keyrings, now, data=None):
+    """The bytes of the package hd-archive-keyring of version, built with dpkg-deb: the keyrings,
+    {file name: bytes}, in /usr/share/keyrings, and its man page, with the control file of data,
+    KEYRING_DATA by default, and no maintainer script. Every file has the time now."""
+    data = data or KEYRING_DATA
+    check_keyring_tools(data)
+    with open(os.path.join(data, "control")) as f:
+        control = f.read()
+    with open(os.path.join(data, KEYRING_MANPAGE), "rb") as f:
+        manpage = f.read()
+    with tempfile.TemporaryDirectory(prefix="hd-archive-keyring-") as directory:
+        stage = os.path.join(directory, "stage")
+        files = {os.path.join(KEYRING_DIR, name): content for name, content in sorted(keyrings.items())}
+        files["/usr/share/man/man7/" + KEYRING_MANPAGE + ".gz"] = gzip.compress(manpage, 9, mtime=0)
+        size = 0
+        for target, content in files.items():
+            path = stage + target
+            os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(content)
+            os.chmod(path, 0o644)
+            size += (len(content) + 1023) // 1024
+        os.makedirs(os.path.join(stage, "DEBIAN"))
+        with open(os.path.join(stage, "DEBIAN", "control"), "w") as f:
+            f.write(control.replace("@VERSION@", str(version)).replace("@INSTALLED_SIZE@", str(size)))
+        os.chmod(os.path.join(stage, "DEBIAN", "control"), 0o644)
+        # The umask of hd-ca makes folders 0700: every folder of the package is 0755.
+        for folder, _, names in os.walk(stage):
+            os.chmod(folder, 0o755)
+            for name in names:
+                os.utime(os.path.join(folder, name), (now, now))
+        for folder, _, _ in os.walk(stage, topdown=False):
+            os.utime(folder, (now, now))
+        output = os.path.join(directory, keyring_deb_name(version))
+        result = subprocess.run([DPKG_DEB, "--root-owner-group", "--build", stage, output], capture_output=True,
+                                text=True, env=dict(os.environ, SOURCE_DATE_EPOCH=str(int(now))))
+        if result.returncode != 0:
+            raise VaultError(f"dpkg-deb could not build {KEYRING_PACKAGE}: {result.stderr.strip()}")
+        with open(output, "rb") as f:
+            return f.read()
+
+
 def make_x509_key():
     return hd_ca.openssl(["genpkey", "-algorithm", "EC", "-pkeyopt", f"ec_paramgen_curve:{X509_CURVE}"])
 
@@ -834,8 +1000,10 @@ def date(timestamp):
 def compare(path, other, same):
     """Checks the folders path and other against their manifests, then that every file of path is
     in other with the same SHA-256, and with same, that other has no other file. Returns the
-    files of other that path does not have."""
+    files of other that path does not have. The version of hd-archive-keyring that a restore from
+    paper writes is not a key, and is left out of path."""
     mine = check_folder(path)
+    mine.pop(f"{REPOSITORY_DIR}/{KEYRING_VERSION}", None)
     theirs = check_folder(other)
     problems = [f"{name} differs" if name in theirs else f"{name} is not in {other}"
                 for name, digest in sorted(mine.items()) if theirs.get(name) != digest]
@@ -1099,9 +1267,25 @@ def armour_from_files(paths):
     return armour_from_text(text)
 
 
-def restore(output, archive):
+def paper_repositories(archive):
+    """The repositories whose primary key a decrypted paper copy holds."""
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+        names = tar.getnames()
+    return [name for name in REPOSITORIES if repository_paper_files([name])[0] in names]
+
+
+def restore(output, archive, keyring_version=None):
     """Unpacks the files of a decrypted paper copy into the empty folder output and writes its
-    manifest. Returns the names of the files."""
+    manifest. A paper copy with the keys of the repositories needs keyring_version, the version
+    of hd-archive-keyring on the systems, which the vault keeps until its next package, one
+    higher. Returns the names of the files."""
+    if paper_repositories(archive):
+        if keyring_version is None:
+            raise VaultError(f"the paper copy holds the keys of the repositories: give the version of "
+                             f"{KEYRING_PACKAGE} on the systems")
+        keyring_version = check_keyring_version(keyring_version)
+    elif keyring_version is not None:
+        raise VaultError(f"the paper copy holds no keys of a repository, so no version of {KEYRING_PACKAGE}")
     os.makedirs(output, exist_ok=True)
     if [name for name in os.listdir(output) if name not in IGNORED]:
         raise VaultError(f"{output} is not empty")
@@ -1116,6 +1300,8 @@ def restore(output, archive):
             os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
             hd_ca.write_file(path, content, member.mode & 0o644)
             names.append(member.name)
+    if keyring_version is not None:
+        hd_ca.write_file(os.path.join(output, REPOSITORY_DIR, KEYRING_VERSION), f"{keyring_version}\n", 0o644)
     write_manifest(output)
     return names
 

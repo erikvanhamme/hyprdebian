@@ -39,7 +39,7 @@ On the build computer, in the root of this repository:
 make iso
 ```
 
-This builds every package into `build/` and the live ISO into `livecd/out/hyprdebian-live-amd64.iso`, see [Live cd](../Livecd/Overview.md). `hyprdebian-archive-keyring` is not built yet: its keyrings come from the vault session. Write the ISO to its stick:
+This builds every package into `build/` and the live ISO into `livecd/out/hyprdebian-live-amd64.iso`, see [Live cd](../Livecd/Overview.md). The build makes no `hd-archive-keyring`: only the vault session makes it. Write the ISO to its stick:
 ```
 sudo dd if=livecd/out/hyprdebian-live-amd64.iso of=/dev/sdX bs=4M status=progress oflag=sync
 ```
@@ -69,17 +69,11 @@ On any computer booted from the ISO stick, with the network unplugged, such as t
    sudo hd-ca vault export /mnt/vault /mnt/transfer
    sudo hd-ca vault repo-export /mnt/vault repo /mnt/transfer
    ```
-   The anchors with both keyrings, `issuer.age` for `ca` and `repo-signing.age` for `repo`. Write each passphrase that `age` makes on a slip of its own, marked `ca` or `repo`. Add `repo-dev` the same way when the estate gets one.
+   The anchors with both keyrings and the keyring package `hd-archive-keyring_1_all.deb`, `issuer.age` for `ca` and `repo-signing.age` for `repo`. Write each passphrase that `age` makes on a slip of its own, marked `ca` or `repo`. Add `repo-dev` the same way when the estate gets one.
 5. [The paper copy](../HyprDebian/Offline%20vault.md#the-paper-copy), and [copy stick 1](../HyprDebian/Offline%20vault.md#copying-stick-1-to-a-new-stick) to stick 2.
 6. [Close the offline vault](../HyprDebian/Offline%20vault.md#opening-and-closing-the-offline-vault) and shut the live system down.
 
-Back on the build computer, build the keyring package from the anchors, see [hyprdebian-archive-keyring](../packages/hyprdebian-archive-keyring.md#building-the-package):
-```
-cp /media/<stick>/anchors/hyprdebian-archive-keyring.pgp /media/<stick>/anchors/hyprdebian-dev-archive-keyring.pgp packages/hyprdebian-archive-keyring/keys/
-make -C packages/hyprdebian-archive-keyring deb
-```
-
-The keyrings are public. Commit them, so a later build, such as that of the build server, makes the same package.
+Nothing is built from the anchors: the vault session made the keyring package, see [hd-archive-keyring](../packages/hd-archive-keyring.md#making-the-package).
 
 ## 3. The VM host
 `vmhost` is installed and set up for VMs, without the estate.
@@ -171,11 +165,12 @@ curl --tlsv1.3 --cacert ~/anchors/estate-root.pem --fail -o /dev/null https://ca
    sudo install -o repo -g repo -m 0600 /mnt/transfer/upload_key.pub /var/lib/hd-repo/.ssh/authorized_keys
    ```
    `hd-repo-key import` asks for the passphrase of the slip `repo`, prints the fingerprint of the primary key and asks to type `yes` after comparing it with the one of the vault session. Delete `repo-signing.age` from the plain stick and throw the slip away.
-3. On the build computer, upload every package of the build, the keyring package with them:
+3. On the build computer, upload every package of the build, and the keyring package of the anchors to both suites:
    ```
    make update-repo
+   python3 update-repo/update-repo.py trixie,unstable:/media/<stick>/anchors/hd-archive-keyring_1_all.deb
    ```
-   It asks for the host name: `repo.<domain>`. The first ssh to `repo` asks for its host key: compare it with the banner. Before its enrolment `repo` takes the plain key and runs `hd-repo-upload` as the command, see [Uploads](../packages/hd-repo.md#uploads). The repository now holds `hyprdebian-archive-keyring`, which the enrolment of every system installs.
+   Each asks for the host name: `repo.<domain>`. The first ssh to `repo` asks for its host key: compare it with the banner. Before its enrolment `repo` takes the plain key and runs `hd-repo-upload` as the command, see [Uploads](../packages/hd-repo.md#uploads). The repository now holds `hd-archive-keyring`, which the enrolment of every system installs.
 4. On the manager, enrol `repo`, as in [part 3 of Installing and enrolling a new system](Installing%20and%20enrolling%20a%20new%20system.md#3-enrol):
    ```
    hd-manager enrol repo
@@ -232,7 +227,7 @@ From then on `repo` takes uploads with an upload certificate alone; its `authori
    ```
 
 ## 9. Harden and add the agents
-`repo`, `dash` and the manager were enrolled before `key_handles` was set, so none of them is hardened. `ca` holds its certificates from `hd-ca init`, but has no source of the repository and its ssh is not hardened either. Run `enrol` again for each. Every one of them holds every certificate of its roles, so `enrol` makes no keys and sends nothing to the issuer; after the host key and a summary it goes on with the rest of the enrolment (ENR-8): on `ca` the anchors, the apt source on `https://repo.<domain>/` and `hyprdebian-archive-keyring`, and on all four `hd-harden --ssh` once a login with the owner's certificate worked. Compare the host key of each with the banner on its console, as at its first enrolment:
+`repo`, `dash` and the manager were enrolled before `key_handles` was set, so none of them is hardened. `ca` holds its certificates from `hd-ca init`, but has no source of the repository and its ssh is not hardened either. Run `enrol` again for each. Every one of them holds every certificate of its roles, so `enrol` makes no keys and sends nothing to the issuer; after the host key and a summary it goes on with the rest of the enrolment (ENR-8): on `ca` the anchors, the apt source on `https://repo.<domain>/` and `hd-archive-keyring`, and on all four `hd-harden --ssh` once a login with the owner's certificate worked. Compare the host key of each with the banner on its console, as at its first enrolment:
 ```
 hd-manager enrol repo
 hd-manager enrol dash

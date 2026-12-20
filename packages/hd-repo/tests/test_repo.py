@@ -94,7 +94,7 @@ class Repository:
         self.inbox = os.path.join(self.dir, 'inbox')
         for folder in (self.iso, os.path.join(self.inbox, 'trixie'), os.path.join(self.inbox, 'unstable')):
             os.makedirs(folder)
-        self.keyring = os.path.join(self.dir, 'hyprdebian-archive-keyring.pgp')
+        self.keyring = os.path.join(self.dir, 'hd-archive-keyring.pgp')
         self.hd_repo_key = copy_script(HD_REPO_KEY, os.path.join(self.dir, 'hd-repo-key'), {
             'SIGN_USER': getpass.getuser(), 'GNUPGHOME': self.gnupg}, python=True)
         self.update = copy_script(UPDATE, os.path.join(self.dir, 'update'), {
@@ -265,7 +265,7 @@ class TestRollover(unittest.TestCase):
         old = self.repo.current()
         # The yearly session, 2 months before the old subkey expires.
         self.now += 300 * DAY
-        new, _ = self.repo.vault.repository_subkey('repo')
+        new, _, _ = self.repo.vault.repository_subkey('repo')
         self.repo.take_subkeys()
         self.assertEqual(self.repo.current(), old)
         key = load('hd_repo_key', self.repo.hd_repo_key)
@@ -285,7 +285,7 @@ class TestRollover(unittest.TestCase):
         release, signature = os.path.join(dist, 'Release'), os.path.join(dist, 'Release.gpg')
         old_signature = os.path.join(self.repo.dir, 'old.gpg')
         shutil.copy(signature, old_signature)
-        new, _ = self.repo.vault.repository_subkey('repo')
+        new, _, _ = self.repo.vault.repository_subkey('repo')
         self.repo.vault.repository_revoke('repo', old)
         self.repo.take_subkeys()
         self.assertEqual(self.repo.current(), new['fingerprint'])

@@ -27,6 +27,15 @@
 #                 /usr/share/hd-ca/defaults.json
 #                                             defaults.json, the default
 #                                             settings of the service
+#                 /usr/share/hd-ca/keyring/control
+#                 /usr/share/hd-ca/keyring/hd-archive-keyring.7
+#                                             keyring/, the control file
+#                                             and the man page of the
+#                                             package hd-archive-keyring,
+#                                             which hd-ca vault builds;
+#                                             data, not a man page of
+#                                             hd-ca, as ca installs that
+#                                             package too
 #                 /usr/lib/systemd/system/hd-ca.service
 #                                             runs hd-ca serve, once hd-ca
 #                                             init made the server
@@ -49,7 +58,7 @@
 #               print the path of the package that make deb builds,
 #               relative to this directory, for the Makefile in the root
 #   make test   run the unittest tests in tests/, which need Python,
-#               ssh-keygen, openssl and curl; they make a test vault in a
+#               ssh-keygen, openssl, curl and dpkg-deb; they make a test vault in a
 #               temporary directory, and take the hyprdebian modules from
 #               ../hd-base/lib. The service runs on a free port of
 #               localhost. The test of a login with a break-glass
@@ -74,6 +83,8 @@ SCRIPTS := deb/postinst deb/prerm deb/postrm
 # The man pages, named <page>.<section>.
 MANPAGES := man/hd-ca.7 man/hd-ca.8
 LIBS := lib/hd_ca.py lib/hd_ca_init.py lib/hd_ca_service.py lib/hd_ca_vault.py
+# The data of the package hd-archive-keyring, which hd-ca vault builds.
+KEYRING_DATA := keyring/control keyring/hd-archive-keyring.7
 
 .PHONY: deb deb-path test clean
 
@@ -88,14 +99,15 @@ $(BUILD):
 # The package is built from a staged root in build/deb. dpkg-deb makes all
 # files owned by root.
 $(DEB): version.json hd-ca $(LIBS) defaults.json hd-ca.service deb/control $(SCRIPTS) \
-		$(MANPAGES) | $(BUILD)
+		$(MANPAGES) $(KEYRING_DATA) | $(BUILD)
 	rm -rf $(STAGE)
 	install -d $(STAGE)/DEBIAN $(STAGE)/usr/sbin $(STAGE)$(LIB_DIR) $(STAGE)$(SHARE_DIR) \
-		$(STAGE)$(UNIT_DIR)
+		$(STAGE)$(SHARE_DIR)/keyring $(STAGE)$(UNIT_DIR)
 	install -d -m 0700 $(STAGE)$(STATE_DIR)
 	install -m 0755 hd-ca $(STAGE)/usr/sbin/hd-ca
 	install -m 0644 $(LIBS) $(STAGE)$(LIB_DIR)/
 	install -m 0644 defaults.json $(STAGE)$(SHARE_DIR)/defaults.json
+	install -m 0644 $(KEYRING_DATA) $(STAGE)$(SHARE_DIR)/keyring/
 	install -m 0644 hd-ca.service $(STAGE)$(UNIT_DIR)/hd-ca.service
 	for page in $(MANPAGES); do \
 		dir=$(STAGE)/usr/share/man/man$${page##*.}; \

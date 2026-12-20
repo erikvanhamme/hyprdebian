@@ -206,7 +206,7 @@
     "agents/triage-labels.md",
     "agents/issue-tracker.md",
     "agents/domain.md",
-    "packages/hyprdebian-archive-keyring.md",
+    "packages/hd-archive-keyring.md",
     "VM/Provisioning.md",
     "HyprDebian/Offline vault.md",
     "HyprDebian/Estate security.md",

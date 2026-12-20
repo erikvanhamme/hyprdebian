@@ -75,7 +75,7 @@ It asks, in this order:
 3. **The summary**: the full name, the roles found from the installed packages, the version of HyprDebian and the fingerprint of each new key, made on the system itself, and what the issuer already holds for the name. Type `yes` to sign the request with the manager key, which asks for its passphrase, and send it to the issuer.
 4. **A touch of the FIDO2 key**, for the login with the owner's certificate. Only when that login works does `enrol` run `hd-harden --ssh` on the system, after which it takes certificates of the user CA alone: no password and no `authorized_keys`.
 
-It ends with `Enrolled <host>.<domain>.` The system now has the anchors in `/etc/hyprdebian/ca`, its machine certificate and host certificate, the ssh config of the estate, the timers that renew its certificates and fetch the revocation lists, and its apt source on `https://repo.<domain>/` with `hyprdebian-archive-keyring` installed.
+It ends with `Enrolled <host>.<domain>.` The system now has the anchors in `/etc/hyprdebian/ca`, its machine certificate and host certificate, the ssh config of the estate, the timers that renew its certificates and fetch the revocation lists, and its apt source on `https://repo.<domain>/` with `hd-archive-keyring` installed.
 
 Check it from the manager:
 ```

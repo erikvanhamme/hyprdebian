@@ -177,9 +177,9 @@ class TestInstall(Enrolment):
         sources = root.read("etc/apt/sources.list.d/hyprdebian.sources")
         self.assertIn(f"URIs: https://repo.{DOMAIN}/\n", sources)
         self.assertIn("Suites: unstable\n", sources)
-        self.assertIn("Signed-By: /usr/share/keyrings/hyprdebian-archive-keyring.pgp\n", sources)
-        self.assertEqual(root.read("usr/share/keyrings/hyprdebian-archive-keyring.pgp"), "keyring\n")
-        self.assertEqual(root.read("usr/share/keyrings/hyprdebian-dev-archive-keyring.pgp"), "dev keyring\n")
+        self.assertIn("Signed-By: /usr/share/keyrings/hd-archive-keyring.pgp\n", sources)
+        self.assertEqual(root.read("usr/share/keyrings/hd-archive-keyring.pgp"), "keyring\n")
+        self.assertEqual(root.read("usr/share/keyrings/hd-dev-archive-keyring.pgp"), "dev keyring\n")
         # apt trusts only the estate root for both repositories, and checks the CRL file (TLS-4).
         apt_conf = root.read("etc/apt/apt.conf.d/60hyprdebian-estate")
         for host in ("repo", "repo-dev"):
@@ -204,24 +204,55 @@ class TestInstall(Enrolment):
         self.assertIn(f"URIs: https://repo-dev.{DOMAIN}/\n", sources)
         self.assertIn("Suites: trixie\n", sources)
         # repo-dev has a primary key and a keyring of its own (BLD-3).
-        self.assertIn("Signed-By: /usr/share/keyrings/hyprdebian-dev-archive-keyring.pgp\n", sources)
+        self.assertIn("Signed-By: /usr/share/keyrings/hd-dev-archive-keyring.pgp\n", sources)
 
     def test_the_keyring_package_keeps_its_keyrings(self):
-        # Once hyprdebian-archive-keyring is installed, it keeps the keyrings up to date (BLD-2).
-        root, folder = self.new_root(packages=["hd-base", "hd-agent", "hyprdebian-archive-keyring"])
-        for name in ("hyprdebian-archive-keyring.pgp", "hyprdebian-dev-archive-keyring.pgp"):
+        # Once hd-archive-keyring is installed, it keeps the keyrings up to date (BLD-2).
+        root, folder = self.new_root(packages=["hd-base", "hd-agent", "hd-archive-keyring"])
+        for name in ("hd-archive-keyring.pgp", "hd-dev-archive-keyring.pgp"):
             root.write(f"usr/share/keyrings/{name}", "newer\n")
         self.enrol_root(root, folder)
-        for name in ("hyprdebian-archive-keyring.pgp", "hyprdebian-dev-archive-keyring.pgp"):
+        for name in ("hd-archive-keyring.pgp", "hd-dev-archive-keyring.pgp"):
             self.assertEqual(root.read(f"usr/share/keyrings/{name}"), "newer\n")
+
+    def test_the_keyrings_of_1x_go_when_no_package_owns_them(self):
+        # hd-link-repo of 1.x wrote them, and no package owns them.
+        old = ["usr/share/keyrings/hyprdebian-archive-keyring.pgp",
+               "usr/share/keyrings/hyprdebian-dev-archive-keyring.pgp"]
+        root, folder = self.new_root()
+        for path in old:
+            root.write(path, "1.x keyring\n")
+        root.write("var/lib/dpkg/info/hd-base.list", "/.\n/usr\n/usr/share/keyrings\n")
+        request = self.prepare(root, folder)
+        code, output = self.install(root, folder, self.sign(request))
+        self.assertEqual(code, 0, output)
+        for path in old:
+            self.assertFalse(root.exists(path))
+            self.assertIn(f"Removed the keyring of 1.x /{path}.", output)
+        self.assertEqual(root.read("usr/share/keyrings/hd-archive-keyring.pgp"), "keyring\n")
+
+    def test_the_keyrings_of_1x_stay_when_a_package_owns_them(self):
+        old = ["usr/share/keyrings/hyprdebian-archive-keyring.pgp",
+               "usr/share/keyrings/hyprdebian-dev-archive-keyring.pgp"]
+        root, folder = self.new_root(packages=["hd-base", "hd-agent", "hyprdebian-archive-keyring"])
+        for path in old:
+            root.write(path, "owned keyring\n")
+        root.write("var/lib/dpkg/info/hyprdebian-archive-keyring.list",
+                   "/.\n/usr\n/usr/share\n/usr/share/keyrings\n" + "".join(f"/{path}\n" for path in old))
+        request = self.prepare(root, folder)
+        code, output = self.install(root, folder, self.sign(request))
+        self.assertEqual(code, 0, output)
+        for path in old:
+            self.assertEqual(root.read(path), "owned keyring\n")
+        self.assertNotIn("Removed the keyring of 1.x", output)
 
     def test_without_the_keyring_of_repo_dev(self):
         root, folder = self.new_root()
         request = self.prepare(root, folder)
-        os.remove(os.path.join(folder, "hyprdebian-dev-archive-keyring.pgp"))
+        os.remove(os.path.join(folder, "hd-dev-archive-keyring.pgp"))
         code, output = self.install(root, folder, self.sign(request))
         self.assertEqual(code, 1)
-        self.assertIn("hyprdebian-dev-archive-keyring.pgp", output)
+        self.assertIn("hd-dev-archive-keyring.pgp", output)
         self.assertFalse(root.exists("etc/hyprdebian/ca/estate-root.pem"))
 
     def test_the_server_certificate_of_the_repository(self):
@@ -341,7 +372,7 @@ class TestRerun(Enrolment):
         machine = root.read("etc/hyprdebian/ca/machine/key.pem")
         host = root.read("etc/ssh/ssh_host_ed25519_key.pub")
         os.remove(root.path("etc/apt/sources.list.d/hyprdebian.sources"))
-        os.remove(root.path("usr/share/keyrings/hyprdebian-archive-keyring.pgp"))
+        os.remove(root.path("usr/share/keyrings/hd-archive-keyring.pgp"))
         os.remove(root.path("etc/hyprdebian/config.json"))
         root.commands.clear()
         _, folder = self.new_root()
@@ -355,7 +386,7 @@ class TestRerun(Enrolment):
         self.assertEqual(root.read("etc/hyprdebian/ca/machine/key.pem"), machine)
         self.assertEqual(root.read("etc/ssh/ssh_host_ed25519_key.pub"), host)
         self.assertIn(f"https://repo.{DOMAIN}/", root.read("etc/apt/sources.list.d/hyprdebian.sources"))
-        self.assertTrue(root.exists("usr/share/keyrings/hyprdebian-archive-keyring.pgp"))
+        self.assertTrue(root.exists("usr/share/keyrings/hd-archive-keyring.pgp"))
         config = json.loads(root.read("etc/hyprdebian/config.json"))
         self.assertEqual(config["hd-agent"]["manager_keys"], [self.manager_public])
         self.assertEqual(config["hd-network"]["domain"], DOMAIN)

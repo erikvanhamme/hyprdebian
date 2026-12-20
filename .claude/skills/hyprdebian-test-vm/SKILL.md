@@ -143,10 +143,11 @@ RAM. Every VM and its qemu threads stay off core 0 (host CPUs 0 and 8). The cons
   hd-repo-upload list unstable`. A key with `-n <login>` makes a login certificate, which `repo`
   refuses.
 - **Repository keys:** `hd-ca vault repo-init local-testvm/vault` gives the test vault the keys of
-  `repo` and `repo-dev`; `vault anchors` writes their keyrings, `vault repo-export` the export for
-  `repo`, which takes it with `sudo hd-repo-key import` before its enrolment. Build the keyring
-  package from the anchors with `make -C packages/hyprdebian-archive-keyring deb KEYS=<anchors>
-  BUILD=$PWD/local-testvm/estate/keyring/<version> DEB_VERSION=<version>`, never into `keys/`.
+  `repo` and `repo-dev` and `hd-archive-keyring` 1; `vault anchors` writes their keyrings and the
+  `.deb` of the keyring package, `vault repo-export` the export for `repo`, which takes it with
+  `sudo hd-repo-key import` before its enrolment. The keyring package is the `.deb` of the anchors,
+  never built anew: each `repo-subkey` or `repo-revoke` on the test vault makes the next version. A
+  test vault whose repository keys were made before hd-ca 0.5 has no package: make it again.
   Before a client is enrolled, `repo` needs 2.x, an enrolment and `sudo hd-harden --ufw`: the ufw
   of 1.x lets only 22 and 80 in, so apt of the client cannot reach 443.
 - **Permissions:** the owner gives them once; `estate.py` prints the commands when one is missing:

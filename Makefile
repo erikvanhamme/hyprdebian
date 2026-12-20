@@ -42,8 +42,7 @@
 #                   the installer installs the hd-* packages and the kernel
 #                   from, in the suites of the deploy.json of its directory,
 #                   and each kernel in the suite it is built for; not the
-#                   headers of the kernels, and not hyprdebian-archive-keyring:
-#                   the ISO holds no key of an estate (ADR 0009)
+#                   headers of the kernels
 #   make update-repo
 #                   build every package, then ask for the host name of a
 #                   HyprDebian repository and upload every package in
@@ -87,7 +86,7 @@
 # the same time. JOBS is the number of cores by default; make all JOBS=1
 # builds one target at a time.
 
-PACKAGES := hyprdebian-archive-keyring hd-repo hd-bootloader hd-dashboard hd-agent hd-manager hd-ca hd-backup yazi wiremix ouch orcaslicer hd-audacious hd-desktop hd-docker hd-qemu-kvm hd-cups hd-laptop hd-screensavers hd-buildserver hd-base hd-installer
+PACKAGES := hd-repo hd-bootloader hd-dashboard hd-agent hd-manager hd-ca hd-backup yazi wiremix ouch orcaslicer hd-audacious hd-desktop hd-docker hd-qemu-kvm hd-cups hd-laptop hd-screensavers hd-buildserver hd-base hd-installer
 # The package directories of the kernels, which make kernel builds apart from
 # make all. The installer installs one of them, from the live ISO.
 KERNEL_PACKAGES := hd-kernel hd-kernel-vm hd-kernel-server hd-kernel-desktop
@@ -216,7 +215,7 @@ iso: all kernel
 		dir=$${entry%%:*}; \
 		deb=$$(basename $${entry#*:}); \
 		case $$deb in \
-			linux-headers-*|hyprdebian-archive-keyring_*) continue ;; \
+			linux-headers-*) continue ;; \
 		esac; \
 		$(FOLDER_REPOS); \
 		isodebs="$$isodebs $$repos:$(OUT)/$$dir/$$deb"; \

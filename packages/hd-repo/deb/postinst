@@ -70,7 +70,7 @@ chown -R "${SIGN_USER}:${SIGN_USER}" "${SIGN_HOME}"
 
 for file in "${OLD_KEY_FILES[@]}"; do
     if [[ -e "${file}" ]]; then
-        echo "Removing the public key of 1.x ${file}: the keyring comes from enrolment and hyprdebian-archive-keyring."
+        echo "Removing the public key of 1.x ${file}: the keyring comes from enrolment and hd-archive-keyring."
         rm -f "${file}"
     fi
 done

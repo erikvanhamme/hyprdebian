@@ -144,7 +144,7 @@ Then, in the same session:
 `ca` is installed fresh from a 2.0 ISO, and `hd-ca init` takes the new intermediate, the new online ssh CA keys and the new CRL of the root from the export. There is no separate offline cut-off.
 
 ## The keys of the repositories
-The package repository `repo` and the dev repository `repo-dev` each have an OpenPGP primary key in the offline vault (BLD-1, BLD-3). A primary key only certifies: it makes signing subkeys of 1 year, which the repository host signs with, and revokes them. The systems trust the primary key, through `Signed-By` and the keyrings of the package [hyprdebian-archive-keyring](../packages/hyprdebian-archive-keyring.md), so a new subkey needs no change on them by hand. The keyrings of the two repositories are apart: a system linked to `repo` does not trust what `repo-dev` signs.
+The package repository `repo` and the dev repository `repo-dev` each have an OpenPGP primary key in the offline vault (BLD-1, BLD-3). A primary key only certifies: it makes signing subkeys of 1 year, which the repository host signs with, and revokes them. The systems trust the primary key, through `Signed-By` and the keyrings of the package [hd-archive-keyring](../packages/hd-archive-keyring.md), so a new subkey needs no change on them by hand. The keyrings of the two repositories are apart: a system linked to `repo` does not trust what `repo-dev` signs.
 
 ### The primary keys
 Once, in the session of [Init](#init) or in the first session after the upgrade of an estate from 1.x:
@@ -152,8 +152,8 @@ Once, in the session of [Init](#init) or in the first session after the upgrade 
 sudo hd-ca vault repo-init /mnt/vault
 ```
 
-It makes the Ed25519 primary key of each repository, `HyprDebian Repository` and `HyprDebian Dev Repository`, without an expiry date, and a first signing subkey of 1 year for each, and prints their fingerprints. Write the fingerprints of the primary keys down: `hd-repo-key import` on a repository host before its enrolment asks to compare them. Then, in the same session:
-1. The anchors to the plain stick, `sudo hd-ca vault anchors /mnt/vault /mnt/transfer/anchors`, which now also hold the keyrings `hyprdebian-archive-keyring.pgp` and `hyprdebian-dev-archive-keyring.pgp`. The first manager takes them with the other anchors and pushes them at every enrolment; the package hyprdebian-archive-keyring is built from them, see below.
+It makes the Ed25519 primary key of each repository, `HyprDebian Repository` and `HyprDebian Dev Repository`, without an expiry date, and a first signing subkey of 1 year for each, and prints their fingerprints, and it builds the first [keyring package](#the-keyring-package), version 1. Write the fingerprints of the primary keys down: `hd-repo-key import` on a repository host before its enrolment asks to compare them. Then, in the same session:
+1. The anchors to the plain stick, `sudo hd-ca vault anchors /mnt/vault /mnt/transfer/anchors`, which now also hold the keyrings `hd-archive-keyring.pgp` and `hd-dev-archive-keyring.pgp` and the package `hd-archive-keyring_1_all.deb`. The first manager takes the keyrings with the other anchors and pushes them at every enrolment.
 2. [The export for a repository host](#the-export-for-a-repository-host), of each repository.
 3. A new [paper copy](#the-paper-copy): it holds the primary keys.
 4. [Copy stick 1](#copying-stick-1-to-a-new-stick) to the stick that goes to work.
@@ -168,10 +168,10 @@ sudo hd-ca vault repo-subkey /mnt/vault repo-dev
 sudo hd-ca vault anchors /mnt/vault /mnt/transfer/anchors
 ```
 
-`repo-subkey` makes a new signing subkey of 1 year, signed by the primary key, and removes the secret of the subkeys that have expired or are revoked from the vault. The vault keeps the public keyring of each repository, the primary key with every subkey and revocation, which `anchors` writes. After a restore from paper the vault has the primary keys but not the keyrings: give `repo-subkey` the keyring of a system with `--keyring /usr/share/keyrings/hyprdebian-archive-keyring.pgp` (or `hyprdebian-dev-archive-keyring.pgp` for `repo-dev`), and it takes the subkeys from there.
+`repo-subkey` makes a new signing subkey of 1 year, signed by the primary key, removes the secret of the subkeys that have expired or are revoked from the vault, and builds the next version of the [keyring package](#the-keyring-package). The vault keeps the public keyring of each repository, the primary key with every subkey and revocation, which `anchors` writes with the package. After a restore from paper the vault has the primary keys but not the keyrings, see [Restoring from paper](#restoring-from-paper).
 
 Then:
-1. A new version of hyprdebian-archive-keyring with the new keyrings: copy them from the plain stick into `packages/hyprdebian-archive-keyring/keys/`, raise its version and upload it as any package. The repository still signs with the old subkey, which the systems trust, and they install the package with their weekly `hd-up`.
+1. The new version of hd-archive-keyring, `hd-archive-keyring_<version>_all.deb` of the anchors, uploaded to both suites. The repository still signs with the old subkey, which the systems trust, and they install the package with their weekly `hd-up`.
 2. [The export for a repository host](#the-export-for-a-repository-host) of each repository, imported there with `sudo hd-repo-key import`. The repository host keeps signing with the old subkey until 30 days before it expires, then with the new one by itself; by then the new keyring has reached every system.
 
 ### A stolen signing subkey
@@ -182,11 +182,14 @@ sudo hd-ca vault repo-subkey /mnt/vault repo
 sudo hd-ca vault anchors /mnt/vault /mnt/transfer/anchors
 ```
 
-`repo-revoke` asks to type the name of the repository, then revokes the subkey as compromised and removes its secret from the vault. A system that has the keyring with the revocation refuses everything the subkey signed, also what it signed before. Then:
-1. A new version of hyprdebian-archive-keyring with the new keyrings, uploaded at once; the repository still signs it with the old subkey, which the systems still trust until they have the package. Have the systems take it with `hd-up`, or an upgrade job from the dashboard.
+`repo-revoke` asks to type the name of the repository, then revokes the subkey as compromised, removes its secret from the vault and builds the next version of the [keyring package](#the-keyring-package); `repo-subkey` builds another. A system that has the keyring with the revocation refuses everything the subkey signed, also what it signed before. Then:
+1. The new version of hd-archive-keyring, the `.deb` of the anchors, uploaded at once; the repository still signs it with the old subkey, which the systems still trust until they have the package. Have the systems take it with `hd-up`, or an upgrade job from the dashboard.
 2. [The export for a repository host](#the-export-for-a-repository-host), with the new subkey alone. Import it on the repository host, or on the new one, only once the new keyring has reached the systems: from then on only the new subkey signs, and a system with the old keyring refuses it.
 
 The primary key is never revoked here: a stolen offline vault is a new estate.
+
+### The keyring package
+The package [hd-archive-keyring](../packages/hd-archive-keyring.md) holds the public keyrings of both repositories. Only a session of the vault makes it, never the build of HyprDebian: `repo-init`, `repo-subkey` and `repo-revoke` build it with `dpkg-deb` on the live ISO, from the keyrings of the vault, with the next version, a whole number one higher than the last. The vault keeps the latest one, `repository/hd-archive-keyring_<version>_all.deb`, in place of the one before, and its name is the record of the version. `anchors` and the exports copy that file and never build it again: a build of the same version gives other bytes, which reprepro refuses, and both repositories must serve the same file. A session with two such steps makes two versions; the gap does no harm. `hd-ca vault show` prints the file name.
 
 ### The export for a repository host
 The repository host takes the signing subkeys of its repository from the vault, written to the plain stick:
@@ -260,19 +263,30 @@ or:
 sudo hd-ca vault restore /tmp/scratch /mnt/transfer/photos/*.jpg
 ```
 
-age asks for the vault passphrase. A line typed wrong is named by its number before age runs. Then:
+age asks for the vault passphrase. A line typed wrong is named by its number before age runs. A paper copy with the keys of the repositories then asks for the version of hd-archive-keyring on the systems; for the scratch vault any number does. Then:
 ```
 sudo hd-ca vault check /tmp/scratch --part-of /mnt/vault
 ```
 
-checks that every key of the scratch vault is on stick 1, the same. `/tmp` of the live system is in memory, so the scratch vault is gone when it shuts down.
+checks that every key of the scratch vault is on stick 1, the same; the version of hd-archive-keyring the restore wrote, `repository/keyring-version`, is no key and is left out. `/tmp` of the live system is in memory, so the scratch vault is gone when it shuts down.
 
 Without `hd-ca`, on any computer with age and tar, `paper.age` or the armour typed back gives the files with:
 ```
 age -d paper.age | tar -xz
 ```
 
-A vault restored from paper is a working offline vault: it signs a new intermediate with `hd-ca vault renew`, new online ssh CA keys come with `hd-ca vault compromise`, and new signing subkeys with `hd-ca vault repo-subkey --keyring`, see [A new signing subkey](#a-new-signing-subkey).
+### Restoring from paper
+A vault restored from paper is a working offline vault: it signs a new intermediate with `hd-ca vault renew`, and new online ssh CA keys come with `hd-ca vault compromise`. The estate is not used to rebuild it.
+
+The paper holds the primary keys of the repositories, not their keyrings, which change every year, nor the signing subkeys or the keyring package. So `hd-ca vault restore` asks for the version of hd-archive-keyring on the systems, or takes it with `--keyring-version <n>`: `dpkg-query -W hd-archive-keyring` on any of them shows it, and when in doubt a higher number is safe. The vault keeps it in `repository/keyring-version` until its next package, version `<n>+1`.
+
+Then a new signing subkey of each repository, see [A new signing subkey](#a-new-signing-subkey):
+```
+sudo hd-ca vault repo-subkey /mnt/vault repo
+sudo hd-ca vault repo-subkey /mnt/vault repo-dev
+```
+
+Without a keyring, `repo-subkey` makes it from the primary key, with the new subkey alone; the keyring package comes with the second of them, once both repositories have a keyring. The systems lose the subkey the repository signs with now, and a revocation of before the restore is lost until that subkey expires, so the steps after it are those of [a stolen signing subkey](#a-stolen-signing-subkey).
 
 ## The files of the offline vault
 | File | |
@@ -282,8 +296,10 @@ A vault restored from paper is a working offline vault: it signs a new intermedi
 | `host-ca`, `user-ca` and their `.pub` | The online ssh CA keys (0600), the copy for the issuer, which the export takes to `ca`. |
 | `standby-host-ca`, `standby-user-ca` and their `.pub` | The standby ssh CA keys (0600). |
 | `repository/<name>/primary.pgp` | The secret OpenPGP primary key of `repo` or `repo-dev` alone (0600). |
-| `repository/<name>/keyring.pgp` | Its public keyring: the primary key with every subkey and revocation, what hyprdebian-archive-keyring ships. |
+| `repository/<name>/keyring.pgp` | Its public keyring: the primary key with every subkey and revocation, what hd-archive-keyring ships. |
 | `repository/<name>/subkeys/<fingerprint>.pgp` | The secret signing subkeys that have not expired and are not revoked (0600). |
+| `repository/hd-archive-keyring_<version>_all.deb` | The latest [keyring package](#the-keyring-package); its name is the record of the version. |
+| `repository/keyring-version` | After a restore from paper, until the next package: the version of hd-archive-keyring on the systems. |
 | `history` | One line per step that changed the offline vault, with the time, the serials and the fingerprints. |
 | `SHA256SUMS` | The manifest of every other file, as `sha256sum` writes it; `sha256sum -c SHA256SUMS` checks it too. |
 
@@ -299,6 +315,6 @@ python3 packages/hd-ca/hd-ca vault repo-init local-testvm/vault
 python3 packages/hd-ca/hd-ca vault repo-export local-testvm/vault repo local-testvm/transfer
 ```
 
-The export goes to the test VM `ca`, which runs `hd-ca init` on it; `repo-signing.age` goes to the test VM `repo`, which runs `hd-repo-key import` on it. The keyring package of the test estate is built from the anchors with `make -C packages/hyprdebian-archive-keyring deb KEYS=<anchors folder> BUILD=<folder>`, so the test keyrings never land in `keys/`.
+The export goes to the test VM `ca`, which runs `hd-ca init` on it; `repo-signing.age` goes to the test VM `repo`, which runs `hd-repo-key import` on it. The keyring package of the test estate is the one of the test vault, which `anchors` writes.
 
 It holds test keys only. Never the real offline vault, never a real stick.

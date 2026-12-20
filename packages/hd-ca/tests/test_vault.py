@@ -43,8 +43,9 @@ def run(command, **kwargs):
 
 def run_in_terminal(argv, answer, timeout=120):
     """Runs argv in a pseudo terminal of its own and types answer after every prompt that ends in
-    a colon, like the passphrase prompts of age. Returns the exit status and what was written on
-    the terminal."""
+    a colon, like the passphrase prompts of age; a list of answers is typed one per prompt, the
+    last for the rest. Returns the exit status and what was written on the terminal."""
+    answers = list(answer) if isinstance(answer, list) else [answer]
     pid, terminal = pty.fork()
     if pid == 0:
         try:
@@ -63,7 +64,7 @@ def run_in_terminal(argv, answer, timeout=120):
                 break
             output += data
             if data.rstrip().endswith(b':'):
-                os.write(terminal, answer.encode() + b'\n')
+                os.write(terminal, (answers.pop(0) if len(answers) > 1 else answers[0]).encode() + b'\n')
     else:
         os.kill(pid, 9)
     os.close(terminal)
@@ -695,14 +696,14 @@ class TestRepositoryKeys(VaultTestCase):
     def test_subkey_rollover(self):
         old = self.made["repo"][1]
         self.now += 300 * DAY
-        new, removed = self.vault.repository_subkey("repo")
+        new, removed, _ = self.vault.repository_subkey("repo")
         self.assertEqual(removed, [])
         primary, subkeys = self.vault.repository_keys("repo")
         self.assertEqual([subkey["fingerprint"] for subkey in subkeys], [old["fingerprint"], new["fingerprint"]])
         self.assertAlmostEqual(new["created"], self.now, delta=5)
         # A year later the old secret goes with the next subkey; the keyring keeps the public part.
         self.now += 360 * DAY
-        newest, removed = self.vault.repository_subkey("repo")
+        newest, removed, _ = self.vault.repository_subkey("repo")
         self.assertEqual(removed, [old["fingerprint"]])
         self.assertEqual(sorted(os.listdir(os.path.join(self.path, "repository", "repo", "subkeys"))),
                          sorted([new["fingerprint"] + ".pgp", newest["fingerprint"] + ".pgp"]))
@@ -713,8 +714,8 @@ class TestRepositoryKeys(VaultTestCase):
 
     def test_revoke(self):
         old = self.made["repo"][1]["fingerprint"]
-        new, _ = self.vault.repository_subkey("repo")
-        valid = self.vault.repository_revoke("repo", old.lower())
+        new, _, _ = self.vault.repository_subkey("repo")
+        valid, _ = self.vault.repository_revoke("repo", old.lower())
         self.assertEqual([subkey["fingerprint"] for subkey in valid], [new["fingerprint"]])
         subkeys = {subkey["fingerprint"]: subkey for subkey in self.vault.repository_keys("repo")[1]}
         self.assertTrue(subkeys[old]["revoked"])
@@ -738,12 +739,90 @@ class TestRepositoryKeys(VaultTestCase):
         with self.assertRaisesRegex(hd_ca_vault.VaultError, "no valid signing subkey of repo"):
             self.vault.signing_archive("repo")
 
-    def test_anchors_have_the_keyrings(self):
+    def test_anchors_have_the_keyrings_and_the_package(self):
         output = os.path.join(self.dir, "anchors")
-        self.vault.anchors(output)
+        written = self.vault.anchors(output)
         for name, file_name in hd_ca_vault.KEYRING_NAMES.items():
             with open(os.path.join(output, file_name), "rb") as f:
                 self.assertEqual(f.read(), self.vault.repository_keyring(name))
+        # The stored package, byte for byte: never built again.
+        self.assertEqual(os.path.basename(written[-1]), "hd-archive-keyring_1_all.deb")
+        self.assertEqual(self.read_bytes("repository/hd-archive-keyring_1_all.deb"),
+                         self.read_bytes(written[-1]))
+        self.assertEqual(sorted(os.listdir(output)),
+                         ["estate-root.pem", "hd-archive-keyring.pgp", "hd-archive-keyring_1_all.deb",
+                          "hd-dev-archive-keyring.pgp", "host-ca.pub", "user-ca.pub"])
+
+    def deb(self, *arguments):
+        result = run(["dpkg-deb"] + list(arguments))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_keyring_package(self):
+        path = os.path.join(self.path, "repository", "hd-archive-keyring_1_all.deb")
+        self.assertEqual(self.vault.keyring_package(), (1, path))
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o644)
+        self.assertIn("repo-init: ", self.read("history"))
+        self.assertIn("; hd-archive-keyring_1_all.deb\n", self.read("history"))
+        self.assertEqual(self.deb("-f", path, "Package", "Version", "Architecture"),
+                         "Package: hd-archive-keyring\nVersion: 1\nArchitecture: all\n")
+        # The two keyrings and the man page, root's, and no maintainer script.
+        files = sorted((line.split()[0], line.split()[1], line.split()[-1])
+                       for line in self.deb("-c", path).splitlines() if not line.endswith("/"))
+        self.assertEqual(files, [("-rw-r--r--", "root/root", "./usr/share/keyrings/hd-archive-keyring.pgp"),
+                                 ("-rw-r--r--", "root/root", "./usr/share/keyrings/hd-dev-archive-keyring.pgp"),
+                                 ("-rw-r--r--", "root/root", "./usr/share/man/man7/hd-archive-keyring.7.gz")])
+        folders = [line.split()[0] for line in self.deb("-c", path).splitlines() if line.endswith("/")]
+        self.assertEqual(set(folders), {"drwxr-xr-x"})
+        with tempfile.TemporaryDirectory() as directory:
+            run(["dpkg-deb", "-e", path, os.path.join(directory, "control")], check=True)
+            self.assertEqual(os.listdir(os.path.join(directory, "control")), ["control"])
+            run(["dpkg-deb", "-x", path, os.path.join(directory, "root")], check=True)
+            for name, file_name in hd_ca_vault.KEYRING_NAMES.items():
+                with open(os.path.join(directory, "root", "usr/share/keyrings", file_name), "rb") as f:
+                    data = f.read()
+                self.assertEqual(data, self.vault.repository_keyring(name))
+                # Nothing secret.
+                packets = self.packets(data)
+                self.assertNotIn("secret", packets)
+                self.assertEqual(packets.count(":public key packet:"), 1)
+
+    def test_every_step_on_a_keyring_makes_the_next_version(self):
+        self.now += DAY
+        _, _, package = self.vault.repository_subkey("repo-dev")
+        self.assertEqual(os.path.basename(package), "hd-archive-keyring_2_all.deb")
+        self.assertEqual(self.vault.keyring_package(), (2, package))
+        # The keyring of repo-dev in the package has the new subkey.
+        with tempfile.TemporaryDirectory() as directory:
+            run(["dpkg-deb", "-x", package, directory], check=True)
+            with open(os.path.join(directory, "usr/share/keyrings/hd-dev-archive-keyring.pgp"), "rb") as f:
+                self.assertEqual(f.read(), self.vault.repository_keyring("repo-dev"))
+        _, package = self.vault.repository_revoke("repo-dev", self.made["repo-dev"][1]["fingerprint"])
+        self.assertEqual(os.path.basename(package), "hd-archive-keyring_3_all.deb")
+        # Only the latest is kept, and the manifest covers it.
+        self.assertEqual(sorted(entry for entry in os.listdir(os.path.join(self.path, "repository"))
+                                if entry.endswith(".deb")), ["hd-archive-keyring_3_all.deb"])
+        self.assertIn("repository/hd-archive-keyring_3_all.deb", hd_ca_vault.check_folder(self.path))
+        self.assertIn("Keyring package: hd-archive-keyring_3_all.deb", self.vault.summary())
+        self.assertEqual(self.deb("-f", package, "Version"), "3\n")
+        # The renewal of the intermediate changes no keyring.
+        self.vault.renew()
+        self.assertEqual(self.vault.keyring_package()[0], 3)
+
+    def test_two_packages_are_refused(self):
+        shutil.copy(os.path.join(self.path, "repository", "hd-archive-keyring_1_all.deb"),
+                    os.path.join(self.path, "repository", "hd-archive-keyring_7_all.deb"))
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "holds 2 packages hd-archive-keyring"):
+            self.vault.keyring_package()
+
+    def test_without_dpkg_deb_nothing_changes(self):
+        before = hd_ca_vault.read_manifest(self.path)
+        original = hd_ca_vault.DPKG_DEB
+        hd_ca_vault.DPKG_DEB = os.path.join(self.dir, "no-dpkg-deb")
+        self.addCleanup(setattr, hd_ca_vault, "DPKG_DEB", original)
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "no-dpkg-deb is not installed"):
+            self.vault.repository_subkey("repo")
+        self.assertEqual(hd_ca_vault.check_folder(self.path), before)
 
     def test_summary(self):
         lines = self.vault.summary()
@@ -756,38 +835,95 @@ class TestRepositoryKeys(VaultTestCase):
         with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
             self.assertEqual(tar.getnames(), hd_ca_vault.PAPER_FILES + ["repository/repo/primary.pgp",
                                                                        "repository/repo-dev/primary.pgp"])
+        self.assertEqual(hd_ca_vault.paper_repositories(archive), ["repo", "repo-dev"])
+        # The version of hd-archive-keyring on the systems is needed, a positive whole number.
         restored = os.path.join(self.dir, "restored")
-        hd_ca_vault.restore(restored, archive)
-        hd_ca_vault.compare(restored, self.path, same=False)
-        # A vault from paper makes a new subkey with the keyring of a system, as it has none.
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "give the version of hd-archive-keyring"):
+            hd_ca_vault.restore(restored, archive)
+        for wrong in ("0", "-3", "1.5", "x", 0):
+            with self.assertRaisesRegex(hd_ca_vault.VaultError, "is not a version of hd-archive-keyring"):
+                hd_ca_vault.restore(restored, archive, wrong)
+        self.assertFalse(os.path.exists(restored))
+        hd_ca_vault.restore(restored, archive, "41")
+        self.assertIn("repository/keyring-version", hd_ca_vault.check_folder(restored))
+        # It is no key: the check of a restored vault against the stick leaves it out.
+        extra = hd_ca_vault.compare(restored, self.path, same=False)
+        self.assertIn("repository/hd-archive-keyring_1_all.deb", extra)
+        self.assertNotIn("repository/keyring-version", extra)
         vault = hd_ca_vault.Vault(restored, clock=lambda: self.now)
         self.assertIn(f"Key of repo:     {self.made['repo'][0]}", vault.summary())
-        with self.assertRaisesRegex(hd_ca_vault.VaultError, "give hyprdebian-archive-keyring.pgp of a system"):
-            vault.repository_subkey("repo")
-        keyring = self.write("keyring.pgp", "")
-        with open(keyring, "wb") as f:
-            f.write(self.vault.repository_keyring("repo-dev"))
-        with self.assertRaisesRegex(hd_ca_vault.VaultError, "is not the keyring of the primary key"):
-            vault.repository_subkey("repo", keyring)
-        with open(keyring, "wb") as f:
-            f.write(self.vault.repository_keyring("repo"))
-        new, _ = vault.repository_subkey("repo", keyring)
-        self.assertEqual([subkey["fingerprint"] for subkey in vault.repository_keys("repo")[1]],
-                         [self.made["repo"][1]["fingerprint"], new["fingerprint"]])
+        self.assertIn("Keyring package: none yet, the next is version 42", vault.summary())
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "no package hd-archive-keyring"):
+            vault.anchors(os.path.join(self.dir, "anchors"))
+        # The estate is not used: the first subkey makes a keyring from the primary key, with the
+        # new subkey alone, and the package waits for the keyring of the other repository.
+        new, _, package = vault.repository_subkey("repo")
+        self.assertIsNone(package)
+        self.assertEqual([subkey["fingerprint"] for subkey in vault.repository_keys("repo")[1]], [new["fingerprint"]])
+        with tempfile.TemporaryDirectory() as home:
+            records = run(["gpg", "--homedir", home, "--batch", "--with-colons", "--show-keys",
+                           os.path.join(restored, "repository", "repo", "keyring.pgp")]).stdout
+        self.assertEqual([line.split(":")[0] for line in records.splitlines() if line.startswith(("pub:", "sub:"))],
+                         ["pub", "sub"])
+        self.assertIn(f"fpr:::::::::{self.made['repo'][0]}:", records)
+        _, _, package = vault.repository_subkey("repo-dev")
+        self.assertEqual(os.path.basename(package), "hd-archive-keyring_42_all.deb")
+        self.assertFalse(os.path.exists(os.path.join(restored, "repository", "keyring-version")))
+        hd_ca_vault.check_folder(restored)
+        self.assertEqual(vault.next_keyring_version(), 43)
+
+    def test_restore_without_repositories_takes_no_version(self):
+        self.addCleanup(shutil.rmtree, os.path.join(self.dir, "other"), True)
+        other = hd_ca_vault.Vault(os.path.join(self.dir, "other"))
+        other.init(DOMAIN)
+        archive = other.paper_archive()
+        self.assertEqual(hd_ca_vault.paper_repositories(archive), [])
+        with self.assertRaisesRegex(hd_ca_vault.VaultError, "holds no keys of a repository"):
+            hd_ca_vault.restore(os.path.join(self.dir, "restored"), archive, 3)
+        hd_ca_vault.restore(os.path.join(self.dir, "restored"), archive)
 
     def test_commands(self):
         result = self.hd_ca("repo-subkey", self.path, "repo-dev")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertRegex(result.stdout, r"Made the signing subkey [0-9A-F]{40} of repo-dev, until ")
+        self.assertIn("Built hd-archive-keyring_2_all.deb.", result.stdout)
         old = self.made["repo-dev"][1]["fingerprint"]
         result = self.hd_ca("repo-revoke", self.path, "repo-dev", old, "--yes")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"subkey {old} ", result.stdout)
+        self.assertIn("Built hd-archive-keyring_3_all.deb.", result.stdout)
+        # A vault restored from paper builds its keyring from the primary key: --keyring is gone.
+        result = self.hd_ca("repo-subkey", self.path, "repo", "--keyring", "keyring.pgp")
+        self.assertEqual(result.returncode, 2)
         result = self.hd_ca("repo-init", self.path)
         self.assertEqual(result.returncode, 1)
         self.assertIn("has the keys of repo already", result.stderr)
         result = self.hd_ca("repo-subkey", self.path, "other")
         self.assertEqual(result.returncode, 2)
+
+    @unittest.skipUnless(os.path.exists(hd_ca_vault.AGE), "age is not installed")
+    def test_restore_command_asks_for_the_version_of_the_package(self):
+        # The armour of the paper copy, as hd-ca vault paper writes it into paper.age.
+        paper = os.path.join(self.dir, "paper")
+        os.makedirs(paper)
+        with open(os.path.join(paper, "paper.tar.gz"), "wb") as f:
+            f.write(self.vault.paper_archive())
+        status, output = run_in_terminal([hd_ca_vault.AGE, "-p", "-a", "-o", os.path.join(paper, "paper.age"),
+                                          os.path.join(paper, "paper.tar.gz")], PASSPHRASE)
+        self.assertEqual(status, 0, output)
+        restored = os.path.join(self.dir, "given")
+        status, output = run_in_terminal([sys.executable, HD_CA, "vault", "restore", restored,
+                                          os.path.join(paper, "paper.age"), "--keyring-version", "9"], PASSPHRASE)
+        self.assertEqual(status, 0, output)
+        self.assertIn("The next hd-archive-keyring is version 10", output)
+        result = self.hd_ca("check", restored, "--part-of", self.path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        restored = os.path.join(self.dir, "asked")
+        status, output = run_in_terminal([sys.executable, HD_CA, "vault", "restore", restored,
+                                          os.path.join(paper, "paper.age")], [PASSPHRASE, "12"])
+        self.assertEqual(status, 0, output)
+        self.assertIn("Version of hd-archive-keyring on the systems:", output)
+        self.assertEqual(hd_ca_vault.Vault(restored).next_keyring_version(), 13)
 
     @unittest.skipUnless(os.path.exists(hd_ca_vault.AGE), "age is not installed")
     def test_export_for_the_repository_host(self):

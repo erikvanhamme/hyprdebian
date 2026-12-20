@@ -16,9 +16,9 @@ transfer, as <name>-signing.age on the plain stick.
 
 import refuses an export that holds a secret primary key, or whose primary key is not that of the
 keyring this host trusts for its repository (repo-dev on the host of that name, else repo), the
-one enrolment or hyprdebian-archive-keyring put in /usr/share/keyrings. Before enrolment, without
-the estate root, a keyring there is that of 1.x, if any: it shows the fingerprint of the primary
-key and asks to type yes.
+one enrolment or hd-archive-keyring put in /usr/share/keyrings. Before enrolment, without
+the estate root, it trusts no keyring there: it shows the fingerprint of the primary key and asks
+to type yes.
 
 The subkey that signs is, of the valid subkeys with their secret here, the oldest that is valid
 for more than ROLLOVER more days; when none is, the one valid the longest. So a new subkey from
@@ -46,8 +46,8 @@ RUNUSER = "/usr/sbin/runuser"
 HD_REPO_UPDATE = "/usr/bin/hd-repo-update"
 # The estate root, there once the host is enrolled; the keyrings are those of the enrolment then.
 ESTATE_ROOT = "/etc/hyprdebian/ca/estate-root.pem"
-KEYRINGS = {"repo": "/usr/share/keyrings/hyprdebian-archive-keyring.pgp",
-            "repo-dev": "/usr/share/keyrings/hyprdebian-dev-archive-keyring.pgp"}
+KEYRINGS = {"repo": "/usr/share/keyrings/hd-archive-keyring.pgp",
+            "repo-dev": "/usr/share/keyrings/hd-dev-archive-keyring.pgp"}
 DAY = 24 * 3600
 ROLLOVER = 30 * DAY
 # Warn when the subkey that signs is valid for less than this, with no other to take over.

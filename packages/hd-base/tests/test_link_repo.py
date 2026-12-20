@@ -41,7 +41,7 @@ link = load_hd_link_repo()
 OLD_KEY = b'old key'
 NEW_KEY = b'new key'
 OLD_SOURCES = ("Types: deb\nURIs: http://old.example/\nSuites: trixie\nComponents: main\n"
-               "Signed-By: /usr/share/keyrings/hyprdebian-archive-keyring.pgp\n")
+               "Signed-By: /usr/share/keyrings/hd-archive-keyring.pgp\n")
 
 
 class Result:
@@ -56,8 +56,8 @@ class LinkRepoCase(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.sources = os.path.join(self.dir.name, 'hyprdebian.sources')
-        self.keyring = os.path.join(self.dir.name, 'keyrings', 'hyprdebian-archive-keyring.pgp')
-        self.dev_keyring = os.path.join(self.dir.name, 'keyrings', 'hyprdebian-dev-archive-keyring.pgp')
+        self.keyring = os.path.join(self.dir.name, 'keyrings', 'hd-archive-keyring.pgp')
+        self.dev_keyring = os.path.join(self.dir.name, 'keyrings', 'hd-dev-archive-keyring.pgp')
         self.commands = []
         # What the fakes of scp and the check of apt-get do.
         self.scp_ok = True
@@ -248,7 +248,7 @@ class TestLinkRepo(LinkRepoCase):
 
 
 ESTATE_SOURCES = ("Types: deb\nURIs: https://repo.hdtest.internal/\nSuites: unstable\n"
-                  "Components: main\nSigned-By: /usr/share/keyrings/hyprdebian-archive-keyring.pgp\n")
+                  "Components: main\nSigned-By: /usr/share/keyrings/hd-archive-keyring.pgp\n")
 
 
 class TestLinkRepoInEstate(LinkRepoCase):

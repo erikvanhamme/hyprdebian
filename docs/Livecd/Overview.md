@@ -39,9 +39,9 @@ curl --tlsv1.3 --cacert /etc/hyprdebian/ca/estate-root.pem --crlfile /etc/hyprde
     --fail --remote-name-all https://repo.<domain>/iso/{hyprdebian-live-amd64.iso,SHA256SUMS,SHA256SUMS.gpg}
 ```
 
-`--cacert` and `--crlfile` check the server as apt does, against the estate root alone and the CRL file of the Estate CA, on a system in the estate. Check the signature with `sqv` against the keyring of the repository that enrolment pushed and [hyprdebian-archive-keyring](../packages/hyprdebian-archive-keyring.md) keeps up to date, `hyprdebian-dev-archive-keyring.pgp` for `repo-dev`, then the ISO against the checksums:
+`--cacert` and `--crlfile` check the server as apt does, against the estate root alone and the CRL file of the Estate CA, on a system in the estate. Check the signature with `sqv` against the keyring of the repository that enrolment pushed and [hd-archive-keyring](../packages/hd-archive-keyring.md) keeps up to date, `hd-dev-archive-keyring.pgp` for `repo-dev`, then the ISO against the checksums:
 ```
-sqv --keyring /usr/share/keyrings/hyprdebian-archive-keyring.pgp --signature-file SHA256SUMS.gpg SHA256SUMS
+sqv --keyring /usr/share/keyrings/hd-archive-keyring.pgp --signature-file SHA256SUMS.gpg SHA256SUMS
 sha256sum -c SHA256SUMS
 ```
 

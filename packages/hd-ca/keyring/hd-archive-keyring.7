@@ -1,14 +1,14 @@
-.TH HYPRDEBIAN-ARCHIVE-KEYRING 7 "December 2026" "hyprdebian-archive-keyring" "HyprDebian"
+.TH HD-ARCHIVE-KEYRING 7 "December 2026" "hd-archive-keyring" "HyprDebian"
 .SH NAME
-hyprdebian-archive-keyring \- the keyrings of the HyprDebian repositories of the estate
+hd-archive-keyring \- the keyrings of the HyprDebian repositories of the estate
 .SH DESCRIPTION
 The package
-.B hyprdebian-archive-keyring
+.B hd-archive-keyring
 holds the public OpenPGP keys with which
 .BR apt (8)
 checks the HyprDebian repositories of the estate:
 .TP
-.I /usr/share/keyrings/hyprdebian\-archive\-keyring.pgp
+.I /usr/share/keyrings/hd\-archive\-keyring.pgp
 The keyring of the repository
 .BR repo ,
 which the
@@ -17,7 +17,7 @@ of
 .I /etc/apt/sources.list.d/hyprdebian.sources
 names.
 .TP
-.I /usr/share/keyrings/hyprdebian\-dev\-archive\-keyring.pgp
+.I /usr/share/keyrings/hd\-dev\-archive\-keyring.pgp
 The keyring of the dev repository
 .BR repo\-dev ,
 named instead after
@@ -35,23 +35,39 @@ of
 The two repositories have primary keys of their own, so a subkey of the dev
 repository can never sign for
 .BR repo .
+.PP
+The package has no maintainer script.
+.SH VERSIONS
+The versions are the whole numbers 1, 2, 3 and so on.
+A session of the offline vault makes the package with
+.BR "hd\-ca vault" (8),
+never the build of HyprDebian: every step that changes a keyring,
+.BR repo\-init ,
+.B repo\-subkey
+and
+.BR repo\-revoke ,
+makes the next version, from the keyrings of both repositories.
+The vault keeps the latest package, and the anchors and exports of a session
+copy that file; it is never built again, as a build of the same version gives
+other bytes.
+After a restore of the vault from its paper copy, the next version is one
+higher than the version given to
+.BR "hd\-ca vault restore" ,
+the one on the systems.
 .SH ROLLOVER
 At least 2 months before a subkey expires, a new one is made in a session of
-the offline vault, and a new version of this package ships the keyrings with
-it.
+the offline vault, with a new version of this package.
 The repository still signs with the old subkey, so the systems take the new
 version with a normal upgrade, as
 .BR hd-up (8)
 does every week.
 The repository host takes the new subkey with
-.BR "hd-repo-key import" (8),
+.BR "hd\-repo\-key import" (8),
 and signs with it by itself from 30 days before the old one expires.
 Nothing changes by hand on the systems.
 .PP
 A stolen or lost subkey is revoked in the offline vault and the revocation
-ships the same way: the repository host takes the revocation only once the
-new version of this package has reached the systems, as from then on it signs
-with the new subkey alone.
+comes with a new version of this package.
 A revoked subkey makes every signature it made invalid, whatever time the
 signature gives.
 .SH ENROLMENT
@@ -62,16 +78,12 @@ from then on the package keeps them up to date, and a later enrolment leaves
 them alone.
 The live ISO and the installer hold no key of an estate, so the package is not
 on the ISO.
-.SH BUILDING
-The keyrings of an estate come from its own offline vault:
-.B hd\-ca vault anchors
-writes them, and they are copied into
-.I packages/hyprdebian\-archive\-keyring/keys/
-of the repository, with a new version in
-.IR version.json .
-Without them,
-.B make
-builds no package and says so.
+.PP
+The enrolment removes the keyrings of HyprDebian 1.x,
+.I /usr/share/keyrings/hyprdebian\-archive\-keyring.pgp
+and
+.IR hyprdebian\-dev\-archive\-keyring.pgp ,
+when no package owns them.
 .SH SEE ALSO
 .BR hd-repo (7),
 .BR hd-repo-key (8),

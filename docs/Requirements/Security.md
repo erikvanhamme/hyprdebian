@@ -217,8 +217,8 @@ These hold across every area; the ADRs of §20 record the ones that need a reaso
 ### Repository keys
 
 - **BLD-1** [2.0] The repository key (K18) becomes an OpenPGP primary key made offline, kept only in the vault, trusted through `Signed-By`. A signing subkey with a 1-year lifetime lives on `repo`, held by a signing user that the upload account cannot reach, and signs every night (ADR 0007).
-- **BLD-2** [2.0] A new subkey is made in the vault at least 2 months before the old one expires and shipped in a keyring package, `hyprdebian-archive-keyring`, signed by the old key. A stolen subkey is revoked the same way.
-- **BLD-3** [2.0] The dev repository (K19) follows the same scheme with its own primary key and its own keyring. The keyring pushed at enrolment holds the keys of both.
+- **BLD-2** [2.0] A new subkey is made in the vault at least 2 months before the old one expires and shipped in a keyring package, `hd-archive-keyring`, signed by the old key. A stolen subkey is revoked the same way. Only a session of the vault makes the package, a new version at every step that changes a keyring; the build of HyprDebian never does.
+- **BLD-3** [2.0] The dev repository (K19) follows the same scheme with its own primary key and its own keyring. The keyring pushed at enrolment holds the keys of both, and `hd-archive-keyring` ships both, as `/usr/share/keyrings/hd-archive-keyring.pgp` and `/usr/share/keyrings/hd-dev-archive-keyring.pgp`.
 - **BLD-4** [2.0] `hd-link-repo` copies nothing and takes no URL in 2.0: it switches locally between `repo` and `repo-dev` of the estate domain, and the suite. The keyring comes from the push at enrolment (ADR 0009 supersedes ADR 0005).
 
 ### Uploads
@@ -420,7 +420,7 @@ For ticket 15. Every change bumps the package's `version.json` and the root `ver
 | Package or part | Changes |
 | --- | --- |
 | new `hd-ca` | the issuer: renew over mTLS, manager-signed requests, CRL and KRLs, issuance log, `hd-ca init` (§5, §12, §14) |
-| new `hyprdebian-archive-keyring` | the primary keys of the repository and the dev repository with their current subkeys (BLD-2) |
+| new `hd-archive-keyring`, made by the vault session | the primary keys of the repository and the dev repository with their current subkeys (BLD-2) |
 | `hd-base` | `hd-network.domain` (DOM-1, DOM-2); the anchors under `/etc/hyprdebian/ca/`; the estate ssh config and `ssh_known_hosts` (SSH-2); apt `CAInfo`/`CRLFile`; the renewal and revocation fetch timers (CRT-1, REV-4–REV-7, REV-10); the enrolment script (ENR-6); `hd-harden --ssh` with a CA (SSH-13, SSH-14), `--recpwd` (BOOT-8), `--ufw`; `hd-link-repo` as a local switch (BLD-4); `hd-issue` shows the Ed25519 fingerprint; the postinst rewrites `debian.sources` (TLS-6); Debian `Depends` for any new tool |
 | `hd-desktop` | `hd-ssh-renew` socket and service, `hd-ssh-cert`, the user timer, the `Match exec` hook, `ControlMaster` and the 2-minute stop, `hd-askpass` (SSH-8–SSH-12); the Firefox policy (TLS-5) |
 | `hd-agent` | mTLS with the machine certificate, no token (EST-1, EST-2); report format raised (EST-4); URL from the domain (DOM-5) |

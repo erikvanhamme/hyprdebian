@@ -41,13 +41,13 @@ without either it keeps the one of the source, and a source of another URL
 becomes
 .BR repo .
 The keyring is the one that the enrolment pushed or that
-.BR hyprdebian-archive-keyring (7)
+.BR hd-archive-keyring (7)
 installed,
-.I /usr/share/keyrings/hyprdebian\-archive\-keyring.pgp
+.I /usr/share/keyrings/hd\-archive\-keyring.pgp
 for
 .B repo
 and
-.I hyprdebian\-dev\-archive\-keyring.pgp
+.I hd\-dev\-archive\-keyring.pgp
 for
 .BR repo\-dev ,
 which
@@ -98,7 +98,7 @@ The ssh keys, the ssh config and the
 of that user apply, and ssh asks about an unknown host key as it always
 does; hd-link-repo adds no options.
 The key replaces
-.IR /usr/share/keyrings/hyprdebian\-archive\-keyring.pgp ;
+.IR /usr/share/keyrings/hd\-archive\-keyring.pgp ;
 .IP 2. 4
 with only
 .BR \-\-suite ,
@@ -207,7 +207,7 @@ sudo hd-link-repo \-\-suite trixie
 .I /etc/apt/sources.list.d/hyprdebian.sources
 The apt source of the HyprDebian repository.
 .TP
-.I /usr/share/keyrings/hyprdebian\-archive\-keyring.pgp
+.I /usr/share/keyrings/hd\-archive\-keyring.pgp
 The signing key of the repository, which the source names in
 .BR Signed\-By .
 .TP
@@ -226,7 +226,7 @@ The estate root, which switches estate mode on.
 The user who copies the key with scp, set by
 .BR sudo (8).
 .SH SEE ALSO
-.BR hyprdebian-archive-keyring (7),
+.BR hd-archive-keyring (7),
 .BR hd-base (7),
 .BR hd-issue (8),
 .BR hd-up (1),

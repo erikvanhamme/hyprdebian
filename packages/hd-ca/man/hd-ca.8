@@ -57,6 +57,8 @@ hd-ca \- the issuer of the Estate CA: its setup, its service and the steps of a 
 .B hd-ca vault restore
 .I folder file
 \&...
+.RB [ \-\-keyring\-version
+.IR n ]
 .br
 .B hd-ca vault repo-init
 .I vault
@@ -64,8 +66,6 @@ hd-ca \- the issuer of the Estate CA: its setup, its service and the steps of a 
 .B hd-ca vault repo-subkey
 .I vault
 .BR repo | repo-dev
-.RB [ \-\-keyring
-.IR file ]
 .br
 .B hd-ca vault repo-revoke
 .I vault
@@ -237,13 +237,18 @@ and
 and
 .IR user-ca.pub ,
 each with the online key on the first line and the standby key on the
-second; and the public keyrings of the repositories the vault has keys of,
-.I hyprdebian-archive-keyring.pgp
+second; and when the vault has the keys of the repositories, their public
+keyrings,
+.I hd-archive-keyring.pgp
 and
-.IR hyprdebian-dev-archive-keyring.pgp ,
-which the manager pushes at enrolment and
-.BR hyprdebian-archive-keyring (7)
-ships.
+.IR hd-dev-archive-keyring.pgp ,
+which the manager pushes at enrolment, and the package
+.BR hd-archive-keyring (7)
+the vault holds,
+.IR hd-archive-keyring_ version _all.deb ,
+byte for byte.
+Refused when the vault has the keys of the repositories but no package, as
+after a restore from paper until both have a new subkey.
 .TP
 .BI "vault check" " vault"
 Checks the vault against its manifest.
@@ -256,7 +261,9 @@ stick; with
 .BI \-\-part-of " other"\fR,
 that every file of the vault is in
 .IR other ,
-the same, as for a vault restored from paper.
+the same, as for a vault restored from paper; its
+.IR repository/keyring-version ,
+which is no key, is left out.
 .TP
 .BI "vault export" " vault folder"
 Writes the export for the issuer on
@@ -314,6 +321,19 @@ age asks for the passphrase.
 Without the tool the files come back with
 .B age \-d paper.age | tar \-xz
 too.
+.IP
+A paper copy with the primary keys of the repositories needs the version of
+.BR hd-archive-keyring (7)
+on the systems, which
+.B dpkg\-query \-W hd-archive-keyring
+on any of them shows: it asks for it, unless
+.BI \-\-keyring\-version " n"
+gives it.
+When in doubt a higher number is safe.
+The vault keeps it in
+.I repository/keyring-version
+until its next package, version
+.IR n +1.
 .TP
 .BI "vault repo-init" " vault"
 Makes the OpenPGP primary keys of the repositories
@@ -322,22 +342,25 @@ and
 .BR repo-dev ,
 Ed25519, certify only, without an expiry date, each with a first signing
 subkey of 1 year, and prints their fingerprints.
+Builds the first package of the keyrings, version 1, see
+.BR "THE KEYRING PACKAGE" .
 Refused when the vault has them.
 .TP
 .BI "vault repo-subkey" " vault name"
 Makes a new signing subkey of 1 year of the repository, Ed25519, sign only,
-and removes from the vault the secret of the subkeys that have expired or are
-revoked.
+removes from the vault the secret of the subkeys that have expired or are
+revoked, and builds the next package of the keyrings.
 After a restore from paper, which holds the primary keys alone, the vault has
-no public keyring of the repository:
-.BI \-\-keyring " file"
-gives it, the keyring in
-.I /usr/share/keyrings
-of a system, which must be of the same primary key.
+no public keyring of the repository: the keyring is made from the primary
+key, with the new subkey alone, and the package waits until both repositories
+have one.
+The systems then lose the subkey that signs now, so the steps after it are
+those of a revocation.
 .TP
 .BI "vault repo-revoke" " vault name fingerprint"
 Revokes the signing subkey with that fingerprint as compromised, so every
-signature it made is refused, and removes its secret from the vault.
+signature it made is refused, removes its secret from the vault, and builds
+the next package of the keyrings.
 Asks for the name of the repository to be typed, unless
 .BR \-\-yes .
 .TP
@@ -386,6 +409,14 @@ Its public keyring: the primary key with every subkey and revocation.
 .IR repository/ name /subkeys/ fingerprint .pgp
 The secret signing subkeys that are valid (0600).
 .TP
+.IR repository/hd-archive-keyring_ version _all.deb
+The latest package of the keyrings; its name is the record of the version.
+.TP
+.I repository/keyring-version
+After a restore from paper, until the next package: the version of
+.B hd-archive-keyring
+on the systems.
+.TP
 .I history
 One line per step that changed the vault.
 .TP
@@ -396,6 +427,32 @@ writes it.
 .PP
 The export holds the root, its CRL, the intermediates and the online ssh CA
 keys under the same names, which the issuer takes as they are.
+.SH THE KEYRING PACKAGE
+The package
+.BR hd-archive-keyring (7)
+holds the public keyrings of both repositories,
+.I /usr/share/keyrings/hd-archive-keyring.pgp
+and
+.IR /usr/share/keyrings/hd-dev-archive-keyring.pgp ,
+and its man page, and has no maintainer script.
+Only a vault session makes it, never the build of HyprDebian:
+.BR repo-init ,
+.B repo-subkey
+and
+.B repo-revoke
+build it with
+.BR dpkg-deb (1)
+on the live ISO, with the next version, a whole number one higher than the
+last, and with the time of the step as the time of its files.
+The vault keeps only the latest, in place of the one before.
+.B anchors
+and the exports copy that file and never build it again: a build of the same
+version gives other bytes, which reprepro refuses, and both repositories must
+serve the same file.
+A session with two such steps makes two versions; the gap does no harm.
+.PP
+Its control file and man page are data of hd-ca, in
+.IR /usr/share/hd-ca/keyring/ .
 .SH FILES
 .TP
 .I /var/lib/hd-ca
@@ -405,6 +462,11 @@ The state folder of the issuer, see
 .I /etc/hyprdebian/ca/
 The anchors, the lists, and the machine key and certificate of
 .BR ca .
+.TP
+.I /usr/share/hd-ca/keyring/
+The control file and the man page of
+.BR hd-archive-keyring ,
+from which the vault session builds it.
 .SH EXIT STATUS
 0 when the command or step was done, 1 when it was refused or failed, with the
 reason on standard error.
@@ -416,4 +478,6 @@ reason on standard error.
 .BR ssh-keygen (1),
 .BR gpg (1),
 .BR hd-repo-key (8),
+.BR hd-archive-keyring (7),
+.BR dpkg-deb (1),
 .BR openssl-x509 (1ssl)

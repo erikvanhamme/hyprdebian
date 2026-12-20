@@ -20,7 +20,7 @@ On a system without the anchors, as in 1.x (ENR-11):
 In an estate it copies nothing and takes no URL: the repository is repo or repo-dev of the estate
 domain, the key hd-network of /etc/hyprdebian/config.json, over https, and Signed-By names the
 keyring of that repository, DEV_KEYRING for repo-dev, which the enrolment pushed and the package
-hyprdebian-archive-keyring keeps up to date. It also writes /etc/apt/apt.conf.d/60hyprdebian-estate, with which apt
+hd-archive-keyring keeps up to date. It also writes /etc/apt/apt.conf.d/60hyprdebian-estate, with which apt
 trusts only the estate root for both names and checks the CRL file of the Estate CA (TLS-4).
 
 Without the anchors, a URL, also the URL of the current repository, copies the repository key from
@@ -48,10 +48,11 @@ sys.dont_write_bytecode = True
 from hyprdebian import estate  # noqa: E402
 
 SOURCES = "/etc/apt/sources.list.d/hyprdebian.sources"
-KEYRING = "/usr/share/keyrings/hyprdebian-archive-keyring.pgp"
+KEYRING = "/usr/share/keyrings/hd-archive-keyring.pgp"
 # The keyring of repo-dev in an estate, whose primary key is another one (BLD-3).
-DEV_KEYRING = "/usr/share/keyrings/hyprdebian-dev-archive-keyring.pgp"
-# The public repository key on the host of the repository, where hd-repo-update exports it.
+DEV_KEYRING = "/usr/share/keyrings/hd-dev-archive-keyring.pgp"
+# The public repository key on the host of a repository of 1.x, where hd-repo-update of 1.x
+# exports it.
 KEY_FILE = "hyprdebian-archive-keyring.pgp"
 REMOTE_KEY = f"/var/lib/hd-repo/{KEY_FILE}"
 HD_ISSUE = "/usr/sbin/hd-issue"
