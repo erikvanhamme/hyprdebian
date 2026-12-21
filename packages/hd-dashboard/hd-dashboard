@@ -127,7 +127,8 @@ SECURE_BOOT = {
 }
 
 # The parts that hd-harden hardens, see hd-harden --json, and the colors of their states. A part
-# that is on shows its name alone, the others their state as well.
+# that is on or off shows its name alone, as its color tells the two apart, any other its state in
+# brackets as well, such as sysctl(changed).
 HARDENING_PARTS = ("ssh", "sysctl", "modules", "zfs", "ufw", "recpwd")
 HARDENING = {"on": "ok", "changed": "warn", "off": "warn", "unknown": "dim"}
 
@@ -1385,13 +1386,14 @@ def host_rows(host, history, now):
                  (f' <span class="dim">· {esc(upgradable)} upgradable, lists {when(updates.get("lists_time"), now)}</span>'
                   if upgradable is not None else "")))
 
-    # A part that is an exception shows its state, but in grey.
+    # A part that is an exception is grey unless it is on, so a name alone in grey is an exception
+    # that is off.
     hardening = report.get("hardening")
     if hardening:
         exceptions = host.get("hardening_exceptions") or []
         rows.append(("Hardening", " ".join(
             f'<span class="{"dim" if part in exceptions and state != "on" else HARDENING.get(state, "dim")}">'
-            f'{esc(part)}{"" if state == "on" else " " + esc(state)}{", exception" if part in exceptions else ""}</span>'
+            f'{esc(part)}{"" if state in ("on", "off") else f"({esc(state)})"}</span>'
             for part, state in hardening.items())))
 
     if host.get("pin") is not None:

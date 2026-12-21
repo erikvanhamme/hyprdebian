@@ -741,9 +741,10 @@ class TestPages(unittest.TestCase):
         report["hardening"] = {"ssh": "on", "sysctl": "changed", "zfs": "off", "ufw": "unknown"}
         post(self.db, report)
 
-        body = dash.overview_page(self.db, NOW, 45, 14)
-        self.assertIn('<td>Hardening</td><td><span class="ok">ssh</span> <span class="warn">sysctl changed</span> '
-                      '<span class="warn">zfs off</span> <span class="dim">ufw unknown</span></td>', body)
+        for body in [dash.overview_page(self.db, NOW, 45, 14), dash.host_page(self.db, "box", NOW, 45, 14, 30)]:
+            self.assertIn('<td>Hardening</td><td><span class="ok">ssh</span> '
+                          '<span class="warn">sysctl(changed)</span> <span class="warn">zfs</span> '
+                          '<span class="dim">ufw(unknown)</span></td>', body)
 
     def test_hardening_is_left_out_when_not_reported(self):
         for hardening in [None, {}]:
@@ -754,12 +755,15 @@ class TestPages(unittest.TestCase):
 
     def test_an_exception_shows_in_grey(self):
         report = healthy()
-        report["hardening"] = {"ssh": "on", "sysctl": "off"}
+        report["hardening"] = {"ssh": "on", "sysctl": "changed", "zfs": "off", "ufw": "unknown"}
         post(self.db, report)
 
-        body = dash.overview_page(self.db, NOW, 45, 14, {"box": ["ssh", "sysctl"]})
-        self.assertIn('<td>Hardening</td><td><span class="ok">ssh, exception</span> '
-                      '<span class="dim">sysctl off, exception</span></td>', body)
+        exceptions = {"box": ["ssh", "sysctl", "zfs", "ufw"]}
+        for body in [dash.overview_page(self.db, NOW, 45, 14, exceptions),
+                     dash.host_page(self.db, "box", NOW, 45, 14, 30, exceptions)]:
+            self.assertIn('<td>Hardening</td><td><span class="ok">ssh</span> '
+                          '<span class="dim">sysctl(changed)</span> <span class="dim">zfs</span> '
+                          '<span class="dim">ufw(unknown)</span></td>', body)
 
     def test_jobs_show_on_the_page_of_their_host(self):
         post(self.db, healthy())

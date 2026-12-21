@@ -305,8 +305,9 @@ and
 .BR hardening ,
 the state of each part that
 .BR hd-harden (8)
-hardens, which the card shows in green when it is on, in orange when it is
-off or changed and in grey when it is unknown or an exception;
+hardens, which the card shows by its name, in green when it is on, in orange when it is
+off or changed and in grey when it is unknown, or an exception that is not on; a part that is
+changed or unknown has its state in brackets after its name, such as sysctl(changed);
 the documentation in the repository describes them.
 A part of another type than the dashboard reads is stored, but the pages and
 the issues treat it as not reported, so a malformed report does not break the
