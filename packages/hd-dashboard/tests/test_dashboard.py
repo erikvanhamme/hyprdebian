@@ -670,31 +670,97 @@ def signed_job_of(db, sequence):
 
 class TestAssessJobs(unittest.TestCase):
     def jobs(self, *jobs):
-        return [{"sequence": sequence, "command": command, "state": state} for sequence, command, state in jobs]
+        return [{"sequence": sequence, "command": command, "state": state, "ended": NOW}
+                for sequence, command, state in jobs]
+
+    def report(self, last_upgrade=NOW - 60, lists_time=NOW - 60, upgradable=0, boot_time=NOW - 60):
+        """The parts of a report that show what the system did; None leaves a part out."""
+        updates = {"last_upgrade": last_upgrade, "lists_time": lists_time, "upgradable": upgradable}
+        return {"os": {"boot_time": boot_time}, "updates": updates}
+
+    def assess(self, *jobs, **report):
+        return dash.assess_jobs(self.jobs(*jobs), self.report(**report))
 
     def test_failed_and_expired_jobs(self):
-        self.assertEqual(dash.assess_jobs(self.jobs((1, "upgrade", "failed"), (2, "upgrade", "expired"))),
+        self.assertEqual(self.assess((1, "upgrade", "failed"), (2, "upgrade", "expired")),
                          [("bad", "Upgrade job 1 failed"), ("warn", "Upgrade job 2 expired")])
 
     def test_a_newer_job_that_ends_ok_clears_them(self):
-        self.assertEqual(dash.assess_jobs(self.jobs((1, "upgrade", "failed"), (2, "upgrade", "expired"),
-                                                    (3, "upgrade", "ok"))), [])
+        self.assertEqual(self.assess((1, "upgrade", "failed"), (2, "upgrade", "expired"),
+                                     (3, "upgrade", "ok")), [])
 
     def test_an_older_job_that_ended_ok_does_not(self):
-        self.assertEqual(dash.assess_jobs(self.jobs((1, "upgrade", "ok"), (2, "upgrade", "failed"))),
+        self.assertEqual(self.assess((1, "upgrade", "ok"), (2, "upgrade", "failed")),
                          [("bad", "Upgrade job 2 failed")])
 
     def test_only_a_job_with_the_same_command_clears_them(self):
-        self.assertEqual(dash.assess_jobs(self.jobs((1, "upgrade", "failed"), (2, "other", "ok"))),
+        self.assertEqual(self.assess((1, "upgrade", "failed"), (2, "other", "ok")),
                          [("bad", "Upgrade job 1 failed")])
 
     def test_newer_jobs_that_did_not_end_ok_do_not_clear_them(self):
-        self.assertEqual(dash.assess_jobs(self.jobs((1, "upgrade", "failed"), (2, "upgrade", "cancelled"),
-                                                    (3, "upgrade", "scheduled"))),
+        self.assertEqual(self.assess((1, "upgrade", "failed"), (2, "upgrade", "cancelled"),
+                                     (3, "upgrade", "scheduled")),
                          [("bad", "Upgrade job 1 failed")])
 
     def test_cancelled_jobs_are_not_judged(self):
-        self.assertEqual(dash.assess_jobs(self.jobs((1, "upgrade", "cancelled"))), [])
+        self.assertEqual(self.assess((1, "upgrade", "cancelled")), [])
+
+    def test_an_upgrade_after_the_job_clears_it(self):
+        for state in ("failed", "expired"):
+            with self.subTest(state=state):
+                self.assertEqual(self.assess((1, "upgrade", state), last_upgrade=NOW + 1, lists_time=None,
+                                             upgradable=5), [])
+
+    def test_a_system_up_to_date_after_the_job_clears_an_upgrade(self):
+        for state in ("failed", "expired"):
+            with self.subTest(state=state):
+                self.assertEqual(self.assess((1, "upgrade", state), lists_time=NOW + 1), [])
+
+    def test_a_restart_after_the_job_clears_a_reboot(self):
+        for state in ("failed", "expired"):
+            with self.subTest(state=state):
+                self.assertEqual(self.assess((1, "reboot", state), boot_time=NOW + 1), [])
+
+    def test_an_upgrade_is_not_cleared_by_what_does_not_show_one(self):
+        for report in ({"last_upgrade": NOW, "lists_time": NOW}, {"lists_time": NOW + 1, "upgradable": 3},
+                       {"lists_time": NOW + 1, "upgradable": None}, {"lists_time": NOW + 1, "upgradable": "0"},
+                       {"last_upgrade": None, "lists_time": None}, {"last_upgrade": "later", "lists_time": []},
+                       {"boot_time": NOW + 1}):
+            with self.subTest(report=report):
+                self.assertEqual(self.assess((1, "upgrade", "failed"), **report), [("bad", "Upgrade job 1 failed")])
+
+    def test_a_reboot_is_not_cleared_by_what_does_not_show_one(self):
+        for report in ({"boot_time": NOW}, {"boot_time": None}, {"boot_time": "later"},
+                       {"last_upgrade": NOW + 1, "lists_time": NOW + 1}):
+            with self.subTest(report=report):
+                self.assertEqual(self.assess((1, "reboot", "expired"), **report), [("warn", "Reboot job 1 expired")])
+
+    def test_a_report_without_the_parts_clears_nothing(self):
+        jobs = self.jobs((1, "upgrade", "failed"), (2, "reboot", "failed"))
+        for report in ({}, {"os": None, "updates": None}, {"os": [], "updates": "none"}):
+            with self.subTest(report=report):
+                self.assertEqual(dash.assess_jobs(jobs, report),
+                                 [("bad", "Upgrade job 1 failed"), ("bad", "Reboot job 2 failed")])
+
+    def test_only_the_jobs_that_ended_before_it_are_cleared(self):
+        jobs = self.jobs((1, "upgrade", "failed"), (2, "upgrade", "failed"))
+        jobs[1]["ended"] = NOW + 100
+        self.assertEqual(dash.assess_jobs(jobs, self.report(last_upgrade=NOW + 50)), [("bad", "Upgrade job 2 failed")])
+
+    def test_a_later_report_clears_the_host_and_keeps_the_job_in_the_table(self):
+        db = dash.connect(":memory:")
+        post(db, healthy())
+        send_jobs(db, signed(1))
+        report = agent_report(jobs=[{"sequence": 1, "state": "failed", "started": NOW, "ended": NOW + 60}])
+        post(db, report, now=NOW + 120)
+        report["updates"]["last_upgrade"] = NOW + 600
+        post(db, report, now=NOW + 900)
+
+        with unittest.mock.patch.object(dash, "hyprdebian_version", return_value=None):
+            host = dash.load_hosts(db, NOW + 900, 45, 14)[0]
+        self.assertEqual((host["level"], host["issues"]), ("ok", []))
+        self.assertIn('<td>1</td><td>upgrade</td><td class="bad">failed</td>',
+                      dash.host_page(db, "box", NOW + 900, 45, 14, 30))
 
     def test_jobs_judge_their_host(self):
         db = dash.connect(":memory:")

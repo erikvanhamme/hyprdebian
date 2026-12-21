@@ -445,11 +445,13 @@ the last completed scrub of a pool, a degraded mdadm
 array, a failed last run of the service of a timer, and Secure Boot that is
 not on or not reported, see
 .BR hd-secboot (8),
-a failed job, until a newer job with the same command ends ok,
+a failed job, until a newer job with the same command ends ok or the system did
+the same after the job, see below,
 firmware keys that differ from the pin or are not reported, a system that is
 cut off, and a certificate that ends within a day.
 .PP
-Warnings: an expired job, until a newer job with the same command ends ok,
+Warnings: an expired job, until a newer job with the same command ends ok or the
+system did the same after the job, see below,
 a pool that is 80% full or more, bytes repaired by the last
 completed scrub of a pool, a system that is starting or
 stopping, a part of
@@ -467,6 +469,16 @@ Notes: a system that did not report for longer than
 .BR stale_minutes ,
 a part of hd-harden whose state is unknown, and upgradable packages.
 Notes do not change the color of the card.
+.PP
+A failed or expired job is also no issue anymore when the last report shows that
+the system did the same after the end of the job, whoever asked for it.
+For
+.B upgrade
+that is a last upgrade that worked later than the end of the job, or package
+lists later than it with no upgradable packages; for
+.B reboot
+it is a boot later than the end of the job.
+The jobs on the page of the system keep their state.
 .SH REMOVAL
 Removing the package stops the service and keeps the settings and the
 database.

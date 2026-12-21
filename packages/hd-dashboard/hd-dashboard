@@ -872,10 +872,32 @@ def assess(report, last_seen, now, stale_minutes, offline_days, dashboard_versio
     return issues
 
 
-def assess_jobs(jobs):
+def done_since(value, report):
+    """True when the report shows that the system did what the job value asks for after the job
+    ended, whoever asked for it. An upgrade is done when one that worked ended later, or when the
+    system is up to date with package lists newer than the end of the job; a reboot when the system
+    booted later. A time the report does not have shows nothing."""
+    ended = value["ended"]
+    if ended is None:
+        return False
+
+    def later(time):
+        return time is not None and time > ended
+
+    if value["command"] == "upgrade":
+        updates = report.get("updates") or {}
+        return later(updates.get("last_upgrade")) or (later(updates.get("lists_time")) and updates.get("upgradable") == 0)
+    if value["command"] == "reboot":
+        return later((report.get("os") or {}).get("boot_time"))
+
+    return False
+
+
+def assess_jobs(jobs, report):
     """Returns the issues of the jobs of a host, in order of sequence: a failed job is an error, an
-    expired one a warning, each until a newer job with the same command ends ok. Cancelled jobs
-    are not judged."""
+    expired one a warning, each until a newer job with the same command ends ok or the last report
+    shows that the system did the same since, see done_since. Cancelled jobs are not judged."""
+    report = shape(report)
     issues = []
 
     for value in jobs:
@@ -883,6 +905,8 @@ def assess_jobs(jobs):
             continue
         if any(newer["command"] == value["command"] and newer["sequence"] > value["sequence"] and newer["state"] == "ok"
                for newer in jobs):
+            continue
+        if done_since(value, report):
             continue
 
         level = "bad" if value["state"] == "failed" else "warn"
@@ -995,7 +1019,7 @@ def load_hosts(db, now, stale_minutes, offline_days, hardening_exceptions=None, 
         host["hardening_exceptions"] = (hardening_exceptions or {}).get(host["name"], [])
         host["issues"] = (assess_estate(host, host["report"], now, lists, revoked)
                           + assess(host["report"], host["last_seen"], now, stale_minutes, offline_days, dashboard_version,
-                                   host["hardening_exceptions"]) + assess_jobs(host["jobs"]))
+                                   host["hardening_exceptions"]) + assess_jobs(host["jobs"], host["report"]))
         host["level"] = level_of(host["issues"])
 
     hosts.sort(key=lambda host: (-LEVELS.index(host["level"]), host["name"]))

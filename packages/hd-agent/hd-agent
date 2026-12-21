@@ -294,15 +294,23 @@ def parse_failed_units(text):
 
 
 def parse_history(text):
-    """Returns the time of the last upgrade in an apt history log."""
+    """Returns the end of the last upgrade that worked in an apt history log. apt writes an Error:
+    line for a run that failed, before its End-Date:."""
     last = None
     command = ""
+    failed = False
 
     for line in (text or "").splitlines():
-        if line.startswith("Commandline:"):
+        if line.startswith("Start-Date:"):
+            # Each run starts anew: one that was cut short has no End-Date:.
+            command = ""
+            failed = False
+        elif line.startswith("Commandline:"):
             command = line[12:]
+        elif line.startswith("Error:"):
+            failed = True
         elif line.startswith("End-Date:"):
-            if not UPGRADE_COMMAND.search(command):
+            if failed or not UPGRADE_COMMAND.search(command):
                 continue
 
             try:
@@ -335,6 +343,7 @@ def read_history(path):
 
 
 def last_upgrade(logs):
+    """Returns the end of the last upgrade that worked in the logs of read_history, or None."""
     for text in logs:
         last = parse_history(text)
         if last is not None:

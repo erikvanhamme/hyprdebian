@@ -155,6 +155,35 @@ class TestParsing(unittest.TestCase):
         self.assertEqual(agent.parse_history(text), int(time.mktime((2026, 10, 1, 10, 5, 0, 0, 0, -1))))
         self.assertIsNone(agent.parse_history("Commandline: apt install foo\nEnd-Date: 2026-10-02  11:01:00\n"))
 
+    def history_run(self, day, command="apt-get full-upgrade -y", error=False, end=True):
+        """An entry of the apt history, as apt writes it."""
+        return (f"\nStart-Date: 2026-10-{day:02}  10:00:00\nCommandline: {command}\nUpgrade: foo:amd64 (1, 2)\n"
+                + ("Error: Sub-process /usr/bin/dpkg returned an error code (1)\n" if error else "")
+                + (f"End-Date: 2026-10-{day:02}  10:05:00\n" if end else ""))
+
+    def history_end(self, day):
+        return int(time.mktime((2026, 10, day, 10, 5, 0, 0, 0, -1)))
+
+    def test_a_failed_upgrade_is_not_the_last_upgrade(self):
+        worked, failed = self.history_run(1), self.history_run(2, error=True)
+
+        self.assertEqual(agent.parse_history(worked + failed), self.history_end(1))
+        self.assertEqual(agent.parse_history(failed + self.history_run(3)), self.history_end(3))
+        self.assertIsNone(agent.parse_history(failed))
+
+    def test_an_upgrade_cut_short_does_not_count_for_the_next_run(self):
+        cut = self.history_run(2, end=False)
+
+        # The run after it has no command line, as one of a program that uses the library of apt.
+        self.assertIsNone(agent.parse_history(cut + "\nStart-Date: 2026-10-03  10:00:00\nInstall: bar:amd64 (1)\n"
+                                              "End-Date: 2026-10-03  10:05:00\n"))
+
+    def test_an_upgrade_that_worked_is_found_behind_failed_ones_in_a_rotated_log(self):
+        failed = self.history_run(9, error=True)
+
+        self.assertEqual(agent.last_upgrade([failed, failed, self.history_run(4)]), self.history_end(4))
+        self.assertIsNone(agent.last_upgrade([failed, None, failed]))
+
     def test_upgrade_is_found_in_a_rotated_history_log(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "history.log")
