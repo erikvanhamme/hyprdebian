@@ -87,6 +87,11 @@ first, checked there, and renamed over the old one, so ssh never reads a
 part of a certificate.
 A certificate that does not check, or that was not renewed, leaves the old
 one in place.
+.IP
+At the end it writes
+.IR ~/.ssh/hd-estate.conf ,
+the keys that ssh offers to the hosts of the estate, see
+.BR "KEYS THAT SSH OFFERS" .
 .TP
 .B status
 Shows the keys and their certificates: the serial, the Key ID, the end and
@@ -121,6 +126,31 @@ It always exits 1: it never matches, so it never changes the configuration
 of a connection.
 What it says goes to the standard error of ssh.
 .RE
+.SH KEYS THAT SSH OFFERS
+By itself ssh tries only the keys with a default name, such as
+.IR ~/.ssh/id_ed25519_sk ,
+and would never offer a second key of another name.
+So the ssh config of the estate includes
+.I ~/.ssh/hd-estate.conf
+for the hosts of the estate, with an
+.B IdentityFile
+for every key of
+.I ~/.ssh
+with a login certificate.
+One
+.B IdentityFile
+turns the default names off, so the file lists the keys with a default name
+that exist first, in the order of ssh.
+.B hd-ssh-cert renew
+writes it only when it changes, and removes it when no key has a login
+certificate; without it ssh tries the default names.
+A key outside
+.IR ~/.ssh ,
+or with a name of other characters than letters, digits and
+.BR _.@+=\- ,
+is not listed.
+.I ~/.ssh/config
+is not touched, and ssh reads it first.
 .SH CONNECTIONS IN A SERIES
 The same config sets, for the hosts of the estate,
 .BR "ControlMaster auto" ,
@@ -162,7 +192,9 @@ for the key handles it copied, as the user it logs in as.
 .SH EXIT STATUS
 .B renew
 exits 0 when the certificates are valid and the due ones were renewed, and
-1 when a renewal failed or a key cannot be used.
+1 when a renewal failed, a key cannot be used or
+.I ~/.ssh/hd-estate.conf
+cannot be written.
 .B hook
 always exits 1.
 .SH FILES
@@ -176,6 +208,9 @@ The key handle of a FIDO2 key, or a private key, and its public key.
 .TQ
 .I ~/.ssh/<key>\-upload\-cert.pub
 The login and the upload certificate.
+.TP
+.I ~/.ssh/hd-estate.conf
+The keys that ssh offers to the hosts of the estate.
 .TP
 .I /etc/hyprdebian/ca/user-ca.pub
 The online and the standby user CA keys.

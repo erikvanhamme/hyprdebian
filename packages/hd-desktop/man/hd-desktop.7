@@ -289,6 +289,12 @@ per connection in
 .IR /run/user/<uid>/ssh\-<hash> ,
 which takes new connections without a touch of the key until 2 minutes
 after the last new one.
+It also includes
+.IR ~/.ssh/hd-estate.conf ,
+in which
+.BR hd-ssh-cert (1)
+lists every key with a login certificate, so ssh offers a second key of any
+name.
 .SS The estate root in Firefox
 In an estate, Firefox trusts the servers of the estate, such as
 .BI https://dash. <domain> / ,
@@ -671,10 +677,12 @@ to
 .BR hd-askpass (1).
 .TP
 .I /usr/share/hd-estate-ssh/client.d/hd-desktop.conf.j2
-The ssh settings of the hosts of the estate, the hook of
-.BR hd-ssh-cert (1)
-and the
-.BR ControlMaster .
+The ssh settings of the hosts of the estate: the hook of
+.BR hd-ssh-cert (1),
+the
+.B ControlMaster
+and the include of
+.IR ~/.ssh/hd-estate.conf .
 .TP
 .I /run/hd-ssh-renew.sock
 The socket of

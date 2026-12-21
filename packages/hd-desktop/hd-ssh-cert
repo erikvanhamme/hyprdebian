@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """Keeps the owner's ssh certificates in ~/.ssh: the login and the upload certificate of each
-enrolled key (SSH-9, SSH-10, SSH-11, BLD-7).
+enrolled key (SSH-9, SSH-10, SSH-11, BLD-7), and has ssh offer every one of those keys.
 
     hd-ssh-cert renew [--force] [<key>...]
                          renew the certificates that are due, of the keys named or of the keys
@@ -32,6 +32,13 @@ of the certificate it replaces. It is written to a temporary file in ~/.ssh firs
 and renamed over the old one, so ssh never reads a part of a certificate. A certificate that does
 not check, or that hd-ssh-renew did not get, leaves the old one in place.
 
+renew also writes ~/.ssh/hd-estate.conf, which the ssh config of the estate includes for the hosts
+of the estate: an IdentityFile for every key of ~/.ssh with a login certificate. By itself ssh
+tries only the keys with a default name, such as id_ed25519_sk, so it would never offer a second
+key of another name. One IdentityFile turns the default names off, so the file lists the keys
+with a default name that are there first, in the order of ssh. It is written only when it
+changes, and removed when no key has a login certificate: ssh then tries the default names again.
+
 The user timer hd-ssh-cert.timer runs renew at the login and every 6 hours. hd-estate-ssh writes
 the hook into the ssh config of the estate, for the hosts of the estate:
 
@@ -46,7 +53,7 @@ new connection 2 minutes after the last one, while the sessions it has go on (SS
 always exits 1, so it never matches and never changes the configuration of a connection.
 
 Exit codes of renew: 0 when every certificate is valid and the due ones were renewed, 1 when a
-renewal failed or a key cannot be used.
+renewal failed, a key cannot be used or ~/.ssh/hd-estate.conf cannot be written.
 """
 
 import argparse
@@ -86,6 +93,10 @@ SYSTEMD_RUN = "/usr/bin/systemd-run"
 # The time after the last new connection after which the master takes no new ones; the timer
 # fires within a second of it, not within the minute that systemd allows a timer by default.
 STOP_AFTER = "2m"
+# The file of ~/.ssh that the ssh config of the estate includes, and the names of keys that need no
+# quotes or escapes in it.
+IDENTITIES = "hd-estate.conf"
+PLAIN_NAME = re.compile(r"^[A-Za-z0-9_.@+=-]+$")
 CONNECTION_HASH = re.compile(r"^[0-9a-f]{16,128}$")
 
 
@@ -308,6 +319,71 @@ class Certs:
             os.close(descriptor)
         return info
 
+    # The keys that ssh offers.
+
+    def default_names(self):
+        """The names of the keys in ~/.ssh that ssh tries by itself, in its order."""
+        try:
+            result = self.run([SSH, "-F", "none", "-G", "localhost"], capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+        except OSError as error:
+            raise CertError(f"ssh does not run: {error}") from None
+        names = [os.path.basename(line.split(" ", 1)[1]) for line in result.stdout.splitlines()
+                 if line.startswith("identityfile ")]
+        if result.returncode != 0 or not names:
+            raise CertError("ssh -G names no default keys")
+        return names
+
+    def identities(self):
+        """The text of IDENTITIES, or None when no key of ~/.ssh has a login certificate."""
+        certified = [key.name for key in self.found() if os.path.exists(key.certificate("login"))]
+        if not certified:
+            return None
+        names = [name for name in self.default_names() if os.path.exists(os.path.join(self.ssh_dir, name))]
+        for name in certified:
+            if name in names:
+                continue
+            if not PLAIN_NAME.match(name):
+                self.say(f"{name}: ssh does not offer this key by itself: its name holds characters "
+                         "other than letters, digits and _.@+=-")
+                continue
+            names.append(name)
+        return ("# Written by hd-ssh-cert: the keys that ssh offers to the hosts of the estate, see\n"
+                "# hd-ssh-cert(1). It is written again when the keys change, so edits here do not last.\n"
+                + "".join(f"IdentityFile ~/.ssh/{name}\n" for name in names))
+
+    def write_identities(self):
+        """Writes IDENTITIES when it changes, through a temporary file and a rename, or removes it
+        when no key has a login certificate. Returns False when that failed."""
+        path = os.path.join(self.ssh_dir, IDENTITIES)
+        try:
+            text = self.identities()
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    old = f.read()
+            except FileNotFoundError:
+                old = None
+            if text == old:
+                return True
+            if text is None:
+                os.unlink(path)
+                self.say(f"Removed {path}: no key has a login certificate.")
+                return True
+            descriptor, temporary = tempfile.mkstemp(prefix=f".{IDENTITIES}.", dir=self.ssh_dir)
+            try:
+                with os.fdopen(descriptor, "w", encoding="utf-8") as f:
+                    os.fchmod(f.fileno(), 0o644)
+                    f.write(text)
+                os.replace(temporary, path)
+            except BaseException:
+                os.unlink(temporary)
+                raise
+        except (OSError, CertError) as error:
+            self.say(f"{path} cannot be written: {error}.")
+            return False
+        self.say(f"Wrote the keys that ssh offers to the hosts of the estate into {path}.")
+        return True
+
     # renew.
 
     def renew_key(self, key, seconds, found=False):
@@ -372,7 +448,7 @@ class Certs:
             return 1
         if not keys:
             self.say(f"No keys with certificates in {self.ssh_dir}: nothing to renew.")
-            return 0
+            return 0 if self.write_identities() else 1
         ok = True
         for key in keys:
             moment = None if force else self.due(key)
@@ -380,6 +456,7 @@ class Certs:
                 self.say(f"{key.name}: the certificates are due on {date(moment)}.")
                 continue
             ok = self.renew_key(key, RENEW_SECONDS, found=not names) and ok
+        ok = self.write_identities() and ok
         return 0 if ok else 1
 
     # status.

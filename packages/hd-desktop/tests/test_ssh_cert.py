@@ -11,7 +11,8 @@
 # untrusted CA, a certificate that is not valid now, a bad signature, a login certificate that
 # names the upload principal, the atomic write, and the hook: a renewal within a day of the end,
 # giving up within 3 seconds when hd-ssh-renew does not answer, the timer that stops the master,
-# and that it never matches. Then the ssh settings of hd-desktop with the real ssh.
+# and that it never matches. The file with the keys
+# that ssh offers. Then the ssh settings of hd-desktop with the real ssh.
 
 import base64
 import contextlib
@@ -295,6 +296,70 @@ class TestRenew(Owner):
         self.assertIn('hd-ssh-renew.socket does not run', self.out.getvalue())
 
 
+class TestIdentities(Owner):
+    """~/.ssh/hd-estate.conf, the keys that ssh offers to the hosts of the estate."""
+
+    def listed(self):
+        with open(os.path.join(self.ssh_dir, ssh_cert.IDENTITIES)) as f:
+            return [line.split()[1] for line in f if line.startswith('IdentityFile ')]
+
+    def test_every_key_with_a_login_certificate(self):
+        self.owner_key('id_b', 'key-b')
+        self.owner_key('id_other')
+        self.assertEqual(self.certs().renew(['id_a']), 0)
+        self.assertEqual(self.listed(), ['~/.ssh/id_a'])
+        self.assertEqual(self.certs().renew(['id_b']), 0)
+        self.assertEqual(self.listed(), ['~/.ssh/id_a', '~/.ssh/id_b'])
+        self.assertEqual(self.leftovers(), [])
+
+    def test_the_default_names_stay_and_come_first(self):
+        # A key without a certificate, as the old key that a system of 1.x takes, and a key with one.
+        self.owner_key('id_ed25519')
+        self.owner_key('id_ed25519_sk', 'key-b')
+        self.assertEqual(self.certs().renew(['id_a', 'id_ed25519_sk']), 0)
+        self.assertEqual(self.listed(), ['~/.ssh/id_ed25519', '~/.ssh/id_ed25519_sk', '~/.ssh/id_a'])
+
+    def test_written_only_when_it_changes(self):
+        self.assertEqual(self.certs().renew(['id_a']), 0)
+        path = os.path.join(self.ssh_dir, ssh_cert.IDENTITIES)
+        inode = os.stat(path).st_ino
+        self.assertEqual(self.certs().renew(), 0)
+        self.assertEqual(os.stat(path).st_ino, inode)
+        # Also when no certificate is due.
+        os.remove(path)
+        self.assertEqual(self.certs().renew(), 0)
+        self.assertEqual(self.listed(), ['~/.ssh/id_a'])
+
+    def test_a_key_that_is_gone(self):
+        self.owner_key('id_b', 'key-b')
+        self.assertEqual(self.certs().renew(['id_a', 'id_b']), 0)
+        os.remove(os.path.join(self.ssh_dir, 'id_b'))
+        self.assertEqual(self.certs().renew(), 0)
+        self.assertEqual(self.listed(), ['~/.ssh/id_a'])
+        os.remove(os.path.join(self.ssh_dir, 'id_a'))
+        self.assertEqual(self.certs().renew(), 0)
+        self.assertFalse(os.path.exists(os.path.join(self.ssh_dir, ssh_cert.IDENTITIES)))
+
+    def test_no_certificate_no_file(self):
+        self.assertEqual(self.certs(socket_path=self.path('none.sock')).renew(['id_a']), 1)
+        self.assertFalse(os.path.exists(os.path.join(self.ssh_dir, ssh_cert.IDENTITIES)))
+
+    def test_a_name_that_ssh_would_expand(self):
+        self.owner_key('id %h', 'key-b')
+        self.assertEqual(self.certs().renew(['id_a', 'id %h']), 0)
+        self.assertEqual(self.listed(), ['~/.ssh/id_a'])
+        self.assertIn('id %h: ssh does not offer this key by itself', self.out.getvalue())
+
+    def test_ssh_does_not_run(self):
+        def run(command, **arguments):
+            if command[0] == SSH:
+                raise FileNotFoundError(command[0])
+            return subprocess.run(command, **arguments)
+        self.assertEqual(self.certs(run=run).renew(['id_a']), 1)
+        self.assertIn('cannot be written: ssh does not run', self.out.getvalue())
+        self.assertEqual(self.certificate()['principals'], [USER])
+
+
 class TestChecks(Owner):
     """Answers that do not check: the old certificate stays, and no temporary file is left."""
 
@@ -473,9 +538,12 @@ class TestSshConfig(unittest.TestCase):
             parts.append(environment.get_template(name).render(krl=os.path.join(self.dir, 'host.krl'),
                                                                **values))
         self.assertIn('exec "/usr/bin/hd-ssh-cert hook %C"', parts[1])
+        self.assertIn('Include %d/.ssh/hd-estate.conf', parts[1])
+        self.identities = os.path.join(self.dir, 'hd-estate.conf')
         self.config = os.path.join(self.dir, 'ssh_config')
         with open(self.config, 'w') as f:
-            f.write('\n'.join(parts).replace('/usr/bin/hd-ssh-cert', hook))
+            f.write('\n'.join(parts).replace('/usr/bin/hd-ssh-cert', hook)
+                    .replace('%d/.ssh/hd-estate.conf', self.identities))
 
     def options(self, host):
         result = subprocess.run([SSH, '-G', '-F', self.config, host], capture_output=True, text=True, check=True)
@@ -504,6 +572,21 @@ class TestSshConfig(unittest.TestCase):
         with open(self.config, 'w') as f:
             f.write('\n'.join(line for line in text.splitlines() if not line.startswith('Match ')))
         self.assertEqual(self.options(f'mgr.{DOMAIN}'), with_hook)
+
+    def identity_files(self, host):
+        result = subprocess.run([SSH, '-G', '-F', self.config, host], capture_output=True, text=True, check=True)
+        return [line.split(' ', 1)[1] for line in result.stdout.splitlines() if line.startswith('identityfile ')]
+
+    def test_the_keys_that_ssh_offers(self):
+        defaults = self.identity_files(f'mgr.{DOMAIN}')
+        self.assertIn('~/.ssh/id_ed25519_sk', defaults)
+        with open(self.identities, 'w') as f:
+            f.write('IdentityFile ~/.ssh/id_ed25519_sk\nIdentityFile ~/.ssh/id_ed25519_sk_b\n')
+        self.assertEqual(self.identity_files(f'mgr.{DOMAIN}'),
+                         ['~/.ssh/id_ed25519_sk', '~/.ssh/id_ed25519_sk_b'])
+        self.assertEqual(self.identity_files('github.com'), defaults)
+        # The settings after the Include hold for every host of the estate still.
+        self.assertEqual(self.options(f'mgr.{DOMAIN}')['forwardagent'], 'no')
 
     def test_a_host_outside_the_estate(self):
         options = self.options('github.com')

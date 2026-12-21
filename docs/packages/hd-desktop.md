@@ -228,11 +228,13 @@ In an estate, the owner logs in on the hosts of the estate with a FIDO2 key and 
 | `~/.ssh/<key>` | The key handle of the FIDO2 key, which `hd-manager enrol` copies to a desktop. |
 | `~/.ssh/<key>-cert.pub` | The login certificate: the login name as its only principal. ssh loads it by itself. |
 | `~/.ssh/<key>-upload-cert.pub` | The upload certificate: the principal `hd-repo-upload` alone. `make update-repo` gives it to ssh with `-o CertificateFile=...`; see [hd-repo](hd-repo.md). |
+| `~/.ssh/hd-estate.conf` | The keys that ssh offers to the hosts of the estate, see below. |
 
 `hd-ssh-cert`, run as the user, renews and writes them. It gets them from `hd-ssh-renew`, a root service that asks the issuer at `https://ca.<domain>/renew` over mTLS with the machine certificate of the system, which only root can read:
 
 - `hd-ssh-renew.socket` listens on `/run/hd-ssh-renew.sock`, `root:sudo` 0660, so only the users of the group `sudo` can connect, and starts an `hd-ssh-renew@.service` for each connection. It reads one Ed25519 public key, on a security key or not, of at most 8 KiB within 5 seconds, asks the issuer for the login and the upload certificate of that key, and writes them back, or an error code: `bad-request`, `not-enrolled`, `refused`, `unreachable` or `failed`. The issuer gives them only for a key a manager enrolled with `hd-manager enrol-key`. Each connection gives a line in the journal with the uid and the pid of the caller and the fingerprint of the key. The service runs without capabilities, writes nothing and has no access to the home directories. See `man 8 hd-ssh-renew`.
 - `hd-ssh-cert renew` checks every answer before it writes it: `ssh-keygen -L` reads it, which checks the signature; it is a user certificate of the key, signed by a key of `/etc/hyprdebian/ca/user-ca.pub`, the online or the standby user CA, and valid now; a login certificate does not name `hd-repo-upload`, an upload certificate names only that; and its Key ID and principals are those of the certificate it replaces. It writes the certificate to a temporary file in `~/.ssh`, checks it there and renames it over the old one. Without keys named it takes the keys of `~/.ssh` on a security key and the keys that have a certificate already, and renews their certificates from two thirds of their lifetime, or when one is missing; `--force` renews them anyway.
+- `hd-ssh-cert renew` also writes `~/.ssh/hd-estate.conf`, which the ssh config of the estate includes for the hosts of the estate: an `IdentityFile` for every key of `~/.ssh` with a login certificate. By itself ssh tries only the keys with a default name, such as `id_ed25519_sk`, and would never offer a second key of another name. One `IdentityFile` turns the default names off, so the file lists the keys with a default name that exist first, in the order of ssh: a system of 1.x still takes the owner's old key. It is written only when it changes, and removed when no key has a login certificate. A key outside `~/.ssh`, or with a name of other characters than letters, digits and `_.@+=-`, is not listed. `~/.ssh/config` is not touched, and ssh reads it first.
 
 It runs:
 
@@ -381,7 +383,7 @@ Removing the package removes the greetd config of `hd-desktop-render` and puts b
 | `/usr/libexec/hd-desktop/hd-firefox-policy`, `/usr/lib/systemd/system/hd-firefox-policy.path`, `hd-firefox-policy.service` | Links the policy of Firefox that installs the estate root, when the root changes. |
 | `/usr/share/hd-desktop/firefox/policies.json` | The policy of Firefox that installs the estate root. |
 | `/etc/firefox/policies/policies.json` | The policy of Firefox: the link to the one of hd-desktop, on a system in an estate. |
-| `/usr/share/hd-estate-ssh/client.d/hd-desktop.conf.j2` | The ssh settings of the hosts of the estate that `hd-estate-ssh` adds to its client config: the hook of `hd-ssh-cert` and the ControlMaster. |
+| `/usr/share/hd-estate-ssh/client.d/hd-desktop.conf.j2` | The ssh settings of the hosts of the estate that `hd-estate-ssh` adds to its client config: the hook of `hd-ssh-cert`, the ControlMaster and the include of `~/.ssh/hd-estate.conf`. |
 | `/run/user/<uid>/ssh-<hash>` | The ControlMaster sockets of the connections to the hosts of the estate. |
 | `/etc/sudoers.d/hd-desktop` | Lets the group `sudo` run `hd-mount-helper` without a password. |
 | `/etc/dconf/profile/user`, `/etc/dconf/db/local.d/00-dark-theme`, `01-font` | The dark theme and the font for GTK applications. |

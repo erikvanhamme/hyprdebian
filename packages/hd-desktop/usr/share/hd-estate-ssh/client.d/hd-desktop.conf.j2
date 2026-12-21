@@ -17,3 +17,6 @@ Host *.{{ domain }}
     ControlPath /run/user/%i/ssh-%C
     ControlPersist 2m
     ForwardAgent no
+    # The keys that ssh offers: those with a login certificate, of any name, and the default ones.
+    # Without the file, which hd-ssh-cert renew writes, ssh tries the default names alone.
+    Include %d/.ssh/hd-estate.conf
