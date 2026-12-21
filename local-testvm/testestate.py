@@ -59,7 +59,12 @@ EMPTY = "empty"
 # and destroy, snapshot and roll back only those they made.
 OWNER_SETUP = f"""sudo zfs allow -u $USER create,clone,mount,volsize {POOL}
 sudo zfs allow -c destroy,snapshot,rollback,mount {POOL}
-sudo zfs snapshot {INSTALLER_ORIGIN}    # with debian13 shut off"""
+sudo zfs snapshot {INSTALLER_ORIGIN}    # with debian13 shut off
+# The create time permissions do not reach the snapshots of a zvol, which a rollback past newer
+# ones destroys. Once estate.py setup has made the zvols:
+for vm in ca repo dash build mgr client; do
+    sudo zfs allow -d -u $USER destroy,mount {POOL}/{PREFIX}$vm
+done"""
 
 
 @dataclass(frozen=True)

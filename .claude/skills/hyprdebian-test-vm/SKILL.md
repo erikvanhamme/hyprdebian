@@ -119,13 +119,13 @@ RAM. Every VM and its qemu threads stay off core 0 (host CPUs 0 and 8). The cons
   Secure Boot. `clean` is the snapshot right after hd-installer.
 - **`ca`** has no system: the snapshot `empty` of its blank disk, and an empty CD drive (`sda`) that
   boots after the disk, for the 2.0 ISO.
-- **The 2.0 estate**, snapshot `enrolled` of all six, from the run of ticket 47: every VM at 2.16,
-  enrolled and hardened, `mgr` with the manager key and the two test keys `id_key_a` and
-  `id_key_b` in `key_handles`. Start a test of 2.x from there instead of enrolling again.
-  Snapshot `t02-done`, of the run of roles 02: every VM at hd-base 2.21 with `hd-archive-keyring`
-  4 of the repository keys that the test vault holds now, and `repo` signing with them. The steps
-  before it: `t02-base`, at 2.21 before the import, whose `repo` signs with the old repository
-  keys (their vault is `estate/vault-pre02`), and `t02-enrolled`, every VM with version 1.
+- **The 2.0 estate**, snapshot `enrolled` of all six, from part B of ticket 47: every VM at 2.25,
+  enrolled and hardened, with `hd-archive-keyring` 1 of the test vault, `mgr` with the manager key
+  (its passphrase, and those of the exports, in `estate/run47-b/passphrases.txt`) and in
+  `key_handles` the handles of the owner's two real FIDO2 keys, `id_ed25519_sk` and
+  `id_ed25519_sk_b`: a login from `mgr` needs the owner's touch, one from the host the certificate
+  below. Start a test of 2.x from there instead of enrolling again. Snapshot `b-steps1-5`: `ca`
+  set up, `repo` and `mgr` at 2.25, nothing imported or enrolled yet, the rest at 1.x.
 - **Test vault:** `local-testvm/vault/` (in `.gitignore`) stands in for the LUKS sticks. Never the
   real vault or a real stick.
 - **Logins after `hd-harden --ssh`:** a hardened VM takes certificates alone, so `estate.py ssh`
@@ -158,7 +158,9 @@ RAM. Every VM and its qemu threads stay off core 0 (host CPUs 0 and 8). The cons
 - **Permissions:** the owner gives them once; `estate.py` prints the commands when one is missing:
   `zfs allow -u $USER create,clone,mount,volsize rpool/vmdk`, create-time
   `zfs allow -c destroy,snapshot,rollback,mount rpool/vmdk` (so the tools destroy only what they
-  made), and the snapshot `rpool/vmdk/installer@v2dot0-test` with debian13 shut off.
+  made), once the zvols exist `zfs allow -d -u $USER destroy,mount rpool/vmdk/v2dot0-test-<vm>` for
+  each VM (the create-time permissions do not cover the snapshots, which `reset --destroy-newer`
+  destroys), and the snapshot `rpool/vmdk/installer@v2dot0-test` with debian13 shut off.
 
 | `local-testvm/estate.py ...` | What it does |
 | --- | --- |

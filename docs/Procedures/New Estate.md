@@ -226,7 +226,7 @@ From then on `repo` takes uploads with an upload certificate alone; its `authori
    ```
 
 ## 9. Harden and add the agents
-`repo`, `dash` and the manager were enrolled before `key_handles` was set, so none of them is hardened. `ca` holds its certificates from `hd-ca init`, but has no source of the repository and its ssh is not hardened either. Run `enrol` again for each. Every one of them holds every certificate of its roles, so `enrol` makes no keys and sends nothing to the issuer; after the host key and a summary it goes on with the rest of the enrolment (ENR-8): on `ca` the anchors, the apt source on `https://repo.<domain>/` and `hd-archive-keyring`, and on all four `hd-harden --ssh` once a login with the owner's certificate worked. Compare the host key of each with the banner on its console, as at its first enrolment:
+`repo`, `dash` and the manager were enrolled before `key_handles` was set, so none of them is hardened. `ca` holds its certificates from `hd-ca init`, but has no source of the repository and its ssh is not hardened either. Run `enrol` again for each. Every one of them holds every certificate of its roles, so `enrol` makes no keys and sends nothing to the issuer; after the host key and a summary it goes on with the rest of the enrolment (ENR-8): on `ca` the anchors, the apt source on `https://repo.<domain>/` and `hd-archive-keyring`, and on all four `hd-harden --ssh` once a login with the owner's certificate worked. Each costs two touches of the FIDO2 key, one for the connection of `enrol` and one for that login. Compare the host key of each with the banner on its console, as at its first enrolment:
 ```
 hd-manager enrol repo
 hd-manager enrol dash
