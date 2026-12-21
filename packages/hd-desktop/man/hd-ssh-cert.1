@@ -121,7 +121,8 @@ It then restarts the transient user timer
 on the
 .B ControlMaster
 socket
-.IR /run/user/<uid>/ssh\-<hash> .
+.IR /run/user/<uid>/ssh\-<hash> ,
+or does nothing when that socket is not there, as after a login that failed.
 It always exits 1: it never matches, so it never changes the configuration
 of a connection.
 What it says goes to the standard error of ssh.

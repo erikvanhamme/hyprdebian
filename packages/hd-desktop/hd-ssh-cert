@@ -49,7 +49,8 @@ with a certificate that ends within a day, or has ended, giving up after HOOK_SE
 on with the old certificate when the issuer is down (SSH-10). It then restarts the transient user
 timer hd-ssh-stop-<connection hash>.timer, 2 minutes ahead, which runs ssh -O stop on the
 ControlMaster socket /run/user/<uid>/ssh-<connection hash> of the connection: the master takes no
-new connection 2 minutes after the last one, while the sessions it has go on (SSH-11). The hook
+new connection 2 minutes after the last one, while the sessions it has go on (SSH-11). Without the
+socket, as after a login that nobody touched the security key for, it does nothing. The hook
 always exits 1, so it never matches and never changes the configuration of a connection.
 
 Exit codes of renew: 0 when every certificate is valid and the due ones were renewed, 1 when a
@@ -482,7 +483,9 @@ class Certs:
     # hook.
 
     def restart_stop_timer(self, connection_hash):
-        """Restarts the timer that stops the master of the connection 2 minutes from now."""
+        """Restarts the timer that stops the master of the connection 2 minutes from now. The
+        condition skips the service when there is no master then, as after a login that failed:
+        ssh -O stop would fail, and so would the unit."""
         runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{self.uid}"
         if not os.path.isdir(runtime):
             return
@@ -494,6 +497,7 @@ class Certs:
         self.run([SYSTEMCTL, "--user", "stop", f"{unit}.timer"], **quiet)
         self.run([SYSTEMD_RUN, "--user", "--quiet", "--collect", f"--unit={unit}",
                   f"--on-active={STOP_AFTER}", "--timer-property=AccuracySec=1s",
+                  f"--property=ConditionPathExists={control}",
                   f"--description=Stop the ssh master {control}",
                   SSH, "-F", "none", "-o", f"ControlPath={control}", "-O", "stop", "hd-ssh-cert"],
                  **quiet)

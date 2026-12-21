@@ -503,6 +503,7 @@ class TestHook(Owner):
         self.assertEqual(self.commands[1][:6], [ssh_cert.SYSTEMD_RUN, '--user', '--quiet', '--collect',
                                                 f'--unit={unit}', '--on-active=2m'])
         self.assertIn('--timer-property=AccuracySec=1s', self.commands[1])
+        self.assertIn(f'--property=ConditionPathExists=/run/user/1000/ssh-{self.HASH}', self.commands[1])
         self.assertEqual(self.commands[1][-7:], [SSH, '-F', 'none', '-o',
                                                  f'ControlPath=/run/user/1000/ssh-{self.HASH}', '-O', 'stop',
                                                  'hd-ssh-cert'][-7:])
