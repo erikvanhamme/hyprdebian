@@ -1290,6 +1290,25 @@ def esc(value):
     return html.escape("" if value is None else str(value))
 
 
+# A run of more than HEX_PIECE hex digits, such as the serial of a certificate, which is wider
+# than a card, is cut in equal pieces of at most HEX_PIECE digits, a serial of 40 digits in half,
+# that the browser may put on lines of their own.
+HEX_PIECE = 20
+HEX_RUN = re.compile(r"\b[0-9A-Fa-f]{%d,}\b" % (HEX_PIECE + 1))
+
+
+def breakable(value):
+    """esc of value, with a break point (<wbr>) between the pieces of each long run of hex
+    digits."""
+    def cut(match):
+        run = match.group()
+        pieces = -(-len(run) // HEX_PIECE)
+        step = -(-len(run) // pieces)
+        return "<wbr>".join(run[start:start + step] for start in range(0, len(run), step))
+
+    return HEX_RUN.sub(cut, esc(value))
+
+
 def size(value):
     value = number(value)
     if value is None:
@@ -1433,7 +1452,7 @@ def host_rows(host, history, now):
         renewal = certificate.get("renewal") or {}
         result = renewal.get("result")
         rows.append((esc(certificate.get("type") or "?"),
-                     f'{esc(certificate.get("serial") or certificate.get("error") or "?")} '
+                     f'{breakable(certificate.get("serial") or certificate.get("error") or "?")} '
                      f'<span class="dim">ends {when(certificate.get("not_after"), now)}</span>'
                      + (f' <span class="{"bad" if result == "failed" else "ok"}">{esc(result)}</span>' if result else "")))
 
@@ -1473,7 +1492,7 @@ def issue_list(issues):
     if not issues:
         return '<ul class="issues"><li class="ok">All good</li></ul>'
 
-    return '<ul class="issues">' + "".join(f'<li class="{level}">{esc(message)}</li>' for level, message in issues) + "</ul>"
+    return '<ul class="issues">' + "".join(f'<li class="{level}">{breakable(message)}</li>' for level, message in issues) + "</ul>"
 
 
 def log_card(db, now, domain, history_days):

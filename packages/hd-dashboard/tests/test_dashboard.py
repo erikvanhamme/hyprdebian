@@ -831,6 +831,22 @@ class TestPages(unittest.TestCase):
                           '<span class="dim">sysctl(changed)</span> <span class="dim">zfs</span> '
                           '<span class="dim">ufw(unknown)</span></td>', body)
 
+    def test_a_long_serial_gets_break_points(self):
+        serial = "0123456789abcdef0123456789abcdef01234567"
+        post(self.db, estate_report(certificates=[certificate(serial=serial, not_after=NOW + 3600)]))
+
+        halves = "0123456789abcdef0123<wbr>456789abcdef01234567"
+        for body in [dash.overview_page(self.db, NOW, 45, 14), dash.host_page(self.db, "box", NOW, 45, 14, 30)]:
+            self.assertIn(f"<td>machine</td><td>{halves} ", body)
+            self.assertIn(f"The machine certificate {halves} ends in", body)
+
+    def test_hex_runs_are_cut_in_equal_pieces(self):
+        self.assertEqual(dash.breakable("serial 1a2b, key <" + "a" * 20 + ">"),
+                         "serial 1a2b, key &lt;" + "a" * 20 + "&gt;")
+        self.assertEqual(dash.breakable("f" * 21), "f" * 11 + "<wbr>" + "f" * 10)
+        self.assertEqual(dash.breakable("0" * 64), "<wbr>".join(["0" * 16] * 4))
+        self.assertEqual(dash.breakable("g" + "0" * 30), "g" + "0" * 30)
+
     def test_jobs_show_on_the_page_of_their_host(self):
         post(self.db, healthy())
         send_jobs(self.db, signed(1), signed(2))
