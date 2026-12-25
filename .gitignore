@@ -7,3 +7,4 @@ htmlcov/
 /build/
 notes.txt
 .scratch/
+tmp/

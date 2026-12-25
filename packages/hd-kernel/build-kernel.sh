@@ -11,8 +11,8 @@
 #   test     the same, quicker: only the modules in /lsmod and no debug info
 #
 # A build gets the source packages and the config of Debian for amd64, linux-config-<series> of the
-# same source, and builds the kernel with the patches of Debian, then the ZFS module against that
-# kernel tree as DKMS would, and makes four packages in /out:
+# same source, and builds the kernel with the patches of Debian and those of HyprDebian, see below,
+# then the ZFS module against that kernel tree as DKMS would, and makes four packages in /out:
 #
 #   linux-image-<release>_<version>_amd64.deb     the kernel and its modules, without the
 #                                                 module index; its postinst writes it, see INDEX
@@ -24,13 +24,14 @@
 # PACKAGE is one of those four. The release is <x.y.z>+debNN-<TAG><id>-amd64: debNN as in the
 # release of the kernel of Debian, with its .N when it has one, such as deb13.1, TAG hd for
 # hd-kernel, hdvm for hd-kernel-vm, hdserver for hd-kernel-server and hddesktop for
-# hd-kernel-desktop, and <id> six hex digits of a sha256 of
-# everything the packages are made of: the versions of linux, zfs-linux and PACKAGE, this script,
-# the shared layer of the Dockerfile of the build image, in /Dockerfile, the templates of
-# zfs-modules, of the parts of the maintainer scripts of linux-image and of the postinst of PACKAGE, the control file, the man page and the keep list of
-# PACKAGE, and in the mode test the modules in /lsmod. Every build signs the modules with a key of its own, so a build of
-# anything else also gets another release: it installs next to the kernel that runs, whose
-# modules stay signed with the key it trusts.
+# hd-kernel-desktop, and <id> six hex digits of a sha256 of everything the packages are made of:
+# the versions of linux, zfs-linux and PACKAGE, this script, the patches of HyprDebian that the
+# sources get, the shared layer of the Dockerfile of the build image, in /Dockerfile, the templates
+# of zfs-modules, of the parts of the maintainer scripts of linux-image and of the postinst of
+# PACKAGE, the control file, the man page and the keep list of PACKAGE, and in the mode test the
+# modules in /lsmod. Every build signs the modules with a key of its own, so a build of anything
+# else also gets another release: it installs next to the kernel that runs, whose modules stay
+# signed with the key it trusts.
 #
 # A build only builds when it has to. Once it knows the versions, those of the fallback below
 # too, and so the release: when /out already has the four packages of the release, it stops
@@ -58,6 +59,19 @@
 #
 # The Linux-Maximum comes from zfs-linux unpacked in /work/src, so the mode sources unpacks it
 # too, under the lock of the suite, as a build does.
+#
+# The patches of HyprDebian go on top of those of Debian, for every kernel of the suite, as they
+# share the sources: patches/<source>/*.patch in /src, for the source package <source>, linux or
+# zfs-linux, in the order of their names, with patch -p1 and no fuzz, so a patch whose context
+# changed stops the build. A patch has a header in the form of DEP-3 above its diff, up to the first
+# line that starts with ---, and in it the fields:
+#   Minimum-Version  the oldest upstream version of the source package that the patch is for
+#   Maximum-Version  the newest
+# both optional, compared with dpkg --compare-versions to as many parts of the upstream version as
+# the field has, so Maximum-Version: 7.3 takes in 7.3.10. A source of another version does not get
+# the patch, nor does its release have it in the sha256: a suite without patches keeps its release.
+# The sources are unpacked anew when the patches that they get change, and the kernel trees start
+# anew with them, as a source that lost a patch has the old times of the source package.
 #
 # ZFS is not copied into the kernel tree: with copy-builtin, the configure of ZFS takes it to be
 # built into the kernel and skips its checks for the symbols that only GPL modules may use, so a
@@ -97,12 +111,14 @@
 #   /work   the work of the suite, shared by the kernels of every package, kept for the next build:
 #             src/linux, src/zfs-linux
 #                     the sources of linux and zfs-linux, as apt source unpacks them, with the
-#                     patches of Debian; src/<name>.version holds their version. The kernels
-#                     build out of tree from src/linux, which stays as apt source left it, and
+#                     patches of Debian and those of HyprDebian; src/<name>.version holds their
+#                     version, and with patches of HyprDebian a sum of those. The kernels build
+#                     out of tree from src/linux, which stays as it was unpacked and patched, and
 #                     ZFS builds in src/zfs-linux for one kernel after another
 #             TREE/linux
-#                     the kernel tree of this build, of make O=, with the version of linux in
-#                     TREE/linux.version; it starts anew with another version, and when
+#                     the kernel tree of this build, of make O=, with what src/linux.version
+#                     says in TREE/linux.version; it starts anew with another version of linux or
+#                     other patches, and when
 #                     TREE/linux.building is there: a build makes that before it changes the tree
 #                     and removes it once its packages are made, so it is left behind by a build
 #                     that stopped halfway, which may have cut off a file of the tree
@@ -247,12 +263,62 @@ for old in *; do
   esac
 done
 
-# Unpacks the source package $1 of the version $2 into /work/src/$1, unless it is there already:
-# apt source unpacks it into $1-<upstream version>, with the patches of Debian, and $1.version
-# says which version /work/src/$1 has. The source packages go once they are unpacked.
+# Prints the field $2 of the header of the patch $1, the lines above the first that starts with ---;
+# nothing when it has none.
+patch_field() {
+  sed -n -e '/^---/q' -e "s/^$2:[[:space:]]*//p" "$1" | sed -e 's/[[:space:]]*$//' -e 1q
+}
+
+# Prints as many parts of the version $1 as the version $2 has: 7.3 for 7.3.10 and 7.3.
+version_prefix() {
+  local dots
+  dots="$(tr -cd . <<< "$2" | wc -c)"
+  cut -d. -f"1-$((dots + 1))" <<< "$1"
+}
+
+# True when the patch $1 is for the upstream version $2, by its Minimum-Version and
+# Maximum-Version, see the top.
+patch_applies() {
+  local minimum maximum
+  minimum="$(patch_field "$1" Minimum-Version)"
+  maximum="$(patch_field "$1" Maximum-Version)"
+  if [[ -n "${minimum}" ]] \
+    && dpkg --compare-versions "$(version_prefix "$2" "${minimum}")" lt "${minimum}"; then
+    return 1
+  fi
+  if [[ -n "${maximum}" ]] \
+    && dpkg --compare-versions "$(version_prefix "$2" "${maximum}")" gt "${maximum}"; then
+    return 1
+  fi
+  return 0
+}
+
+# Prints the patches of HyprDebian that the source package $1 of the version $2 gets, see the top, a
+# line each, by their path in /src, in the order they go on.
+source_patches() {
+  local patch
+  if [[ ! -d "/src/patches/$1" ]]; then
+    return 0
+  fi
+  while read -r patch; do
+    if patch_applies "/src/${patch}" "${2%-*}"; then
+      echo "${patch}"
+    fi
+  done < <(cd /src && find "patches/$1" -maxdepth 1 -type f -name '*.patch' | LC_ALL=C sort)
+}
+
+# Unpacks the source package $1 of the version $2 into /work/src/$1, with the patches of HyprDebian
+# for it, unless it is there already: apt source unpacks it into $1-<upstream version>, with the
+# patches of Debian, and $1.version says what /work/src/$1 has: the version, and when it has patches
+# of HyprDebian also a sum of them. The source packages go once they are unpacked.
 get_source() {
-  local name="$1" version="$2"
-  if [[ -d "${name}" && -f "${name}.version" && "$(< "${name}.version")" == "${version}" ]]; then
+  local name="$1" version="$2" stamp patch patches=()
+  mapfile -t patches < <(source_patches "${name}" "${version}")
+  stamp="${version}"
+  if (( ${#patches[@]} > 0 )); then
+    stamp="${version} patches $(cd /src && sha256sum "${patches[@]}" | sha256sum | cut -c1-12)"
+  fi
+  if [[ -d "${name}" && -f "${name}.version" && "$(< "${name}.version")" == "${stamp}" ]]; then
     return 0
   fi
   echo "--> Getting ${name} ${version}..."
@@ -260,7 +326,15 @@ get_source() {
   apt-get source --only-source "${name}=${version}"
   mv "${name}-${version%-*}" "${name}"
   rm -f "${name}_"*
-  echo "${version}" > "${name}.version"
+  for patch in "${patches[@]}"; do
+    echo "--> Patching ${name} with ${patch}..."
+    if ! patch -d "${name}" -p1 --forward --batch --fuzz=0 --no-backup-if-mismatch \
+      -i "/src/${patch}"; then
+      echo "${patch} does not apply to ${name} ${version}" >&2
+      exit 1
+    fi
+  done
+  echo "${stamp}" > "${name}.version"
 }
 get_source zfs-linux "${ZFS_VERSION}"
 
@@ -440,6 +514,12 @@ DEBNN="$(grep -oE '\+deb[0-9]+(\.[0-9]+)?' <<< "${DEBIAN_RELEASE}")"
 # layers of the suites, which have the packages of the other builds, so that a change to those
 # does not make a new kernel.
 inputs="$(cd /src && find build-kernel.sh deb/linux-image deb/zfs-modules deb/meta -type f | LC_ALL=C sort | xargs sha256sum)"
+# The patches of HyprDebian that the sources of this build get.
+mapfile -t patches < <(source_patches linux "${KERNEL_VERSION}"
+  source_patches zfs-linux "${ZFS_VERSION}")
+if (( ${#patches[@]} > 0 )); then
+  inputs="${inputs}"$'\n'"$(cd /src && sha256sum "${patches[@]}")"
+fi
 inputs="${inputs}"$'\n'"$(sed -e '/^FROM shared /,$d' -e '/^#/d' -e '/^$/d' /Dockerfile | sha256sum \
   | sed 's|-$|Dockerfile|')"
 package_files=("deb/${PACKAGE}" "man/${PACKAGE}.7")
@@ -508,8 +588,9 @@ rm -f /out/*.deb
 
 get_source linux "${KERNEL_VERSION}"
 
-# The kernel tree of this build starts anew with another version of linux: the files of a new
-# source have the times of the source package, which can be older than the objects of the tree.
+# The kernel tree of this build starts anew with another version of linux, or other patches of
+# HyprDebian, as src/linux.version has them: the files of a new source have the times of the source
+# package, which can be older than the objects of the tree.
 # It also does after a build that did not finish, as a file that build cut off would stop every
 # build after it; the ccache makes up for most of the compiling.
 if [[ -e "${OBJ_DIR}.building" ]]; then
@@ -517,10 +598,11 @@ if [[ -e "${OBJ_DIR}.building" ]]; then
   rm -rf "${OBJ_DIR}" "${OBJ_DIR}.version"
 fi
 touch "${OBJ_DIR}.building"
-if [[ ! -f "${OBJ_DIR}.version" || "$(< "${OBJ_DIR}.version")" != "${KERNEL_VERSION}" ]]; then
+if [[ ! -f "${OBJ_DIR}.version" \
+  || "$(< "${OBJ_DIR}.version")" != "$(< "${KERNEL_DIR}.version")" ]]; then
   rm -rf "${OBJ_DIR}"
   mkdir -p "${OBJ_DIR}"
-  echo "${KERNEL_VERSION}" > "${OBJ_DIR}.version"
+  cp "${KERNEL_DIR}.version" "${OBJ_DIR}.version"
 fi
 
 # Runs make in the kernel tree of this build, with the source in src/linux.

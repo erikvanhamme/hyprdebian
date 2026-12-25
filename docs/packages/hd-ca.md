@@ -193,7 +193,7 @@ It checks the host name, the domain of the system, the manager keys, the Ed25519
 4. The anchors in `/etc/hyprdebian/ca/`, as enrolment installs them on every other system: `estate-root.pem`, `host-ca.pub` and `user-ca.pub` (the online and the standby key), and the lists `crl.pem`, `host.krl` and `user.krl`.
 5. It enables and starts `hd-ca.service`, and prints `https://ca.<domain>/`.
 
-That leaves `ca` without a source of the repository, an agent or hardened ssh. Once `repo`, `dash` and the first manager are enrolled, `hd-manager enrol ca` on the manager does the rest of an enrolment: `ca` holds every certificate of its roles, so `enrol` makes no keys and sends nothing to the issuer, and links it to the repository with its keyring and hardens ssh after a login with a certificate (ENR-8), see [hd-manager](hd-manager.md#enrolment) and [New Estate](../Procedures/New%20Estate.md#9-harden-and-add-the-agents).
+That leaves `ca` without a source of the repository, an agent or hardened ssh. Once `repo`, `dash` and the first manager are enrolled, `hd-manager enrol ca` on the manager does the rest of an enrolment: `ca` holds every certificate of its roles, so `enrol` makes no keys and sends nothing to the issuer, and links it to the repository with its keyring and hardens ssh after a login with a certificate (ENR-8), see [hd-manager](hd-manager.md#enrolment) and [New Estate](../Procedures/New%20Estate.md).
 
 After the yearly renewal of the intermediate, `hd-ca update` takes the new intermediate and the CRL of the root from the export of that session, under a new passphrase, and reloads the service:
 ```

@@ -57,4 +57,4 @@ The five default triage labels are used as-is (`needs-triage`, `needs-info`, `re
 
 ### Domain docs
 
-Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+Single-context: one glossary and `docs/adr/`. The glossary is `docs/HyprDebian/Glossary.md`, so it is a page of the docs; `GLOSSARY.md` at the repo root is a symlink to it, for the skills that read it there. Edit it through either path with tools that write through the link; never with `sed -i` or anything else that replaces the file, which turns the link into a copy. See `docs/agents/domain.md`.

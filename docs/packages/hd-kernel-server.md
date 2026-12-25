@@ -1,5 +1,5 @@
 ## Introduction
-The package `hd-kernel-server` switches a HyprDebian server to the HyprDebian kernel for servers: the kernel of [hd-kernel](hd-kernel.md), with the patches and the config of Debian and the ZFS module built against it on the build server, but with only the modules that a server needs. It is built, signed and installed like the kernel of `hd-kernel`, which describes how.
+The package `hd-kernel-server` switches a HyprDebian server to the HyprDebian kernel for servers: the kernel of [hd-kernel](hd-kernel.md), with the patches and the config of Debian and the [patches of HyprDebian](hd-kernel.md#the-patches-of-hyprdebian) and the ZFS module built against it on the build server, but with only the modules that a server needs. It is built, signed and installed like the kernel of `hd-kernel`, which describes how.
 
 ## What it keeps
 What the config of Debian builds into the kernel stays, and so does the support for the ESP that every HyprDebian kernel builds in, see [hd-kernel](hd-kernel.md), and so do the modules that are not drivers: the file systems, the network protocols and netfilter, crypto, and `kvm`, for virtual machines. Of the drivers only these stay:

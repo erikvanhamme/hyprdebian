@@ -23,7 +23,7 @@ From 2.0 on, §11 of [Security](Security.md#11-estate-management) holds the requ
 
 The requirements of the token (its file, its registration by the first report, its column in the database) are gone; the agent deletes the file of an older version (AG-7). The managers' commands of 2.0, `enrol`, `enrol-key`, `push-keys`, `cut-off` and `revoke-key`, are requirements of [Security](Security.md) (EST-12 to EST-14, ENR-6 to ENR-12, REV-8 to REV-14, AUD-3); [hd-manager](../packages/hd-manager.md) describes them, and [Estate security](../HyprDebian/Estate%20security.md) gives the overview of 2.0.
 
-The terms are those of `GLOSSARY.md`: estate, managed system, dashboard, manager, manager key, agent, machine certificate, report, command, job, sequence number, scheduled, cancelled, result.
+The terms are those of the [Glossary](../HyprDebian/Glossary.md): estate, managed system, dashboard, manager, manager key, agent, machine certificate, report, command, job, sequence number, scheduled, cancelled, result.
 
 ## 1. Purpose and scope
 

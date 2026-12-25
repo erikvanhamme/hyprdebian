@@ -4,7 +4,7 @@ How the engineering skills should consume this repo's domain documentation when 
 
 ## Before exploring, read these
 
-- **`GLOSSARY.md`** at the repo root.
+- **`GLOSSARY.md`** at the repo root: a symlink to `docs/HyprDebian/Glossary.md`, the glossary as a page of the docs.
 - **`docs/adr/`**: read ADRs that touch the area you're about to work in.
 
 If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
@@ -15,9 +15,11 @@ This repo is single-context: one glossary and one ADR folder for the whole of Hy
 
 ```
 /
-├── GLOSSARY.md
-├── docs/adr/
-│   └── 0001-<decision>.md
+├── GLOSSARY.md -> docs/HyprDebian/Glossary.md
+├── docs/
+│   ├── HyprDebian/Glossary.md
+│   └── adr/
+│       └── 0001-<decision>.md
 └── packages/
 ```
 

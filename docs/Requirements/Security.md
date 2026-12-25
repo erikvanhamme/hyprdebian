@@ -4,7 +4,7 @@ The security requirements of HyprDebian from 2.0 on: the threat model, the rules
 
 The spec was written in the security effort of 2.0, whose tickets made the decisions; a "ticket NN" in the text names the ticket a decision came from. The tickets themselves are not kept.
 
-The terms are those of `GLOSSARY.md`: estate, estate domain, Estate CA, issuer, machine certificate, enrolment, role, cut-off, offline vault, firmware key pin, managed system, dashboard, manager, manager key, agent, report, job. The keys K01–K31 and the HTTP channels H1–H9 are those of the [Key inventory of 1.x](Key%20inventory%20of%201.x.md) the effort started from; [§17](#17-what-happens-to-each-key-and-channel) says what became of each of them.
+The terms are those of the [Glossary](../HyprDebian/Glossary.md): estate, estate domain, Estate CA, issuer, machine certificate, enrolment, role, cut-off, offline vault, firmware key pin, managed system, dashboard, manager, manager key, agent, report, job. The keys K01–K31 and the HTTP channels H1–H9 are those of the [Key inventory of 1.x](Key%20inventory%20of%201.x.md) the effort started from; [§17](#17-what-happens-to-each-key-and-channel) says what became of each of them.
 
 Each requirement has an ID and is marked:
 

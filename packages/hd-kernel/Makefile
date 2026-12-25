@@ -1,5 +1,6 @@
 # Builds the HyprDebian kernel: the kernel of Debian, with its patches and its
-# config, and the ZFS module of the zfs-linux of Debian built against it and
+# config and the patches of HyprDebian in patches/<source>, see build-kernel.sh,
+# and the ZFS module of the zfs-linux of Debian built against it and
 # signed with its key, so a system needs no compiler and no DKMS for ZFS.
 # Each suite in SUITES gets a kernel of its own, built from the most recent
 # linux and zfs-linux of that suite, or the newest linux of the suite that

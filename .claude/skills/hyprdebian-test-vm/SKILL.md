@@ -119,7 +119,7 @@ RAM. Every VM and its qemu threads stay off core 0 (host CPUs 0 and 8). The cons
   Secure Boot. `clean` is the snapshot right after hd-installer.
 - **`ca`** has no system: the snapshot `empty` of its blank disk, and an empty CD drive (`sda`) that
   boots after the disk, for the 2.0 ISO.
-- **The 2.0 estate**, snapshot `enrolled` of all six, from part B of ticket 47: every VM at 2.25,
+- **The 2.0 estate**, snapshot `enrolled` of all six, from the rehearsal of the move from 1.x: every VM at 2.25,
   enrolled and hardened, with `hd-archive-keyring` 1 of the test vault, `mgr` with the manager key
   (its passphrase, and those of the exports, in `estate/run47-b/passphrases.txt`) and in
   `key_handles` the handles of the owner's two real FIDO2 keys, `id_ed25519_sk` and

@@ -1,6 +1,6 @@
 # curl is the one download tool, not wget
 
-HyprDebian systems download over HTTP(S) with `curl` alone. hd-base depends on `curl`, and every command, script, Makefile and page that downloads a file uses it; none uses `wget`. The choice was made for the download of the live ISO from the repository (ticket 39 of `.scratch/hd-2.0-security/`), the first download a HyprDebian system itself needs: until then hd-base had neither, and the docs used `wget`. The other packages and pages move to curl later.
+HyprDebian systems download over HTTP(S) with `curl` alone. hd-base depends on `curl`, and every command, script, Makefile and page that downloads a file uses it; none uses `wget`. The choice was made in 2.0, for the download of the live ISO from the repository over https (TLS-8 of [Security](../Requirements/Security.md)), the first download a HyprDebian system itself needs: until then hd-base had neither, and the docs used `wget`. The other packages and pages move to curl later.
 
 ## Considered Options
 

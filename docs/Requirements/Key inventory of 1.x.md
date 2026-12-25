@@ -61,7 +61,7 @@ SHA-256 hashes of option ROM drivers (desk: the GOP of the RX 9070), read from t
 
 ### K05: kernel module signing key
 
-`packages/hd-kernel/build-kernel.sh:584–609,732–742`: every kernel build makes `certs/signing_key.pem`, signs every module and `zfs.ko` with it, and removes it. The kernel trusts no Debian keys. A key that exists only during one build in one container; nothing to steal afterwards, unless the build container or the build server is compromised during the build (then see K17/K18 anyway).
+`packages/hd-kernel/build-kernel.sh:666–691,814–824`: every kernel build makes `certs/signing_key.pem`, signs every module and `zfs.ko` with it, and removes it. The kernel trusts no Debian keys. A key that exists only during one build in one container; nothing to steal afterwards, unless the build container or the build server is compromised during the build (then see K17/K18 anyway).
 
 ### K06: DKMS MOK
 
@@ -152,7 +152,7 @@ The same as K18, made by the `hd-repo` on the dev repository host (GLOSSARY, unc
 
 ### K20: Debian archive keys
 
-`debian-archive-keyring`, on every system and in the build images; also `Signed-By` of the snapshot archive in kernel builds (`build-kernel.sh:378`). Outside the estate; listed as a trust anchor. The base images `debian:<suite>` come from Docker Hub over HTTPS and `rustup` from `sh.rustup.rs` over HTTPS (`buildenv/Dockerfile:73`); both trust the TLS PKI of the internet, not an estate anchor.
+`debian-archive-keyring`, on every system and in the build images; also `Signed-By` of the snapshot archive in kernel builds (`build-kernel.sh:452`). Outside the estate; listed as a trust anchor. The base images `debian:<suite>` come from Docker Hub over HTTPS and `rustup` from `sh.rustup.rs` over HTTPS (`buildenv/Dockerfile:73`); both trust the TLS PKI of the internet, not an estate anchor.
 
 ### K21–K22: commit signing keys and `allowed_signers`
 

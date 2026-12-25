@@ -8,8 +8,10 @@ depends on the most recent HyprDebian kernel of the suite and its ZFS module,
 so that they are installed and upgraded with it:
 .TP
 .BI linux-image- release
-The kernel of Debian, with the patches and the config of Debian, built by the
-build server of HyprDebian.
+The kernel of Debian, with the patches and the config of Debian and the
+patches of HyprDebian, see
+.BR PATCHES ,
+built by the build server of HyprDebian.
 Its postinst writes the module index with
 .BR depmod (8),
 from the modules on the disk, before the initrd is built, and its postrm
@@ -61,6 +63,20 @@ FAT, VFAT and the code page 437 and ASCII tables, the defaults of the mount
 of the ESP, are built into the kernel, where Debian has them as modules.
 So the kernel mounts the ESP without a module from the root, also when a
 rollback of the root removed the modules of the kernel that runs.
+.SH PATCHES
+HyprDebian adds these patches to those of Debian, in every HyprDebian kernel
+of a version of
+.B linux
+that they are for:
+.TP
+.B 0001-amdgpu-freesync-hdmi-without-vcp-code
+From 7.2 on.
+Keeps FreeSync over HDMI for a display whose EDID gives a FreeSync range but no
+FreeSync MCCS VCP code, as TVs with FreeSync do.
+Without it,
+.B amdgpu
+reports such a display as not VRR-capable, and the compositor cannot turn on
+adaptive sync.
 .SH SWITCHING
 To switch a system to the HyprDebian kernel:
 .PP
