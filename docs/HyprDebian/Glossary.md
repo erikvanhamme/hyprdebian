@@ -42,9 +42,23 @@ _Avoid_: Key package, archive key
 The image of one suite that every package of that suite is built in.
 _Avoid_: Buildenv, build environment
 
+**Kernel release**:
+The name a HyprDebian kernel and its modules are installed under, unique to one build of it: two builds of the same sources have different kernel releases and install side by side.
+_Avoid_: Kernel version, uname
+
 **Part**:
 A named piece of a package with a page of its own, once a package of its own and now provided by it, such as `hd-network` of `hd-base` or `hd-theme` of `hd-desktop`.
 _Avoid_: Component, subpackage, module
+
+### Recovery
+
+**Recovery row**:
+A row of the boot menu that opens a root shell in the initrd, before the root is mounted, to undo an upgrade. Each kernel in the menu has one.
+_Avoid_: Rescue mode, recovery mode, single-user mode
+
+**Recovery password**:
+The password that a recovery row asks for before it opens its shell. It is a password of its own, not the passphrase of a pool or the password of a user, and it is optional: without one, the shell opens without a question.
+_Avoid_: Root password, rescue password, boot password
 
 ### The desktop
 
