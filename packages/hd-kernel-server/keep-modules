@@ -88,11 +88,14 @@ mgag200
 
 # Disks: SATA, NVMe, SAS (isci of migrate, mpt3sas of technogea) with enclosures, and Fibre
 # Channel (qla2xxx of technogea), and the common SAS and RAID cards of Broadcom, Adaptec and HPE.
+# Tape drives on SAS and SCSI, such as LTO, which hd-backup writes to through /dev/nst0; not the
+# changers of autoloaders and libraries (ch), which the drives of the servers have not.
 ahci
 nvme
 sd_mod
 sr_mod
 sg
+st
 isci
 mpt3sas
 ses

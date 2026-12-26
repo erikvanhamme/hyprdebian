@@ -2,9 +2,9 @@
 # patches and the config of Debian and a prebuilt ZFS module, but with only
 # the modules that keep-modules keeps: every module that is not a driver, and
 # of the drivers those of the hardware of servers, such as SAS and RAID cards,
-# Fibre Channel, the common network cards and IPMI, the targets of iSCSI,
-# Fibre Channel and NVMe over TCP and Fibre Channel, and those of software,
-# such as tun and device mapper. kernel.mk and build-kernel.sh of hd-kernel do
+# tape drives, Fibre Channel, the common network cards and IPMI, the targets
+# of iSCSI, Fibre Channel and NVMe over TCP and Fibre Channel, and those of
+# software, such as tun and device mapper. kernel.mk and build-kernel.sh of hd-kernel do
 # the work, see there; the targets are those of the Makefile of hd-kernel, and
 # make deb builds into build/<suite>:
 #
