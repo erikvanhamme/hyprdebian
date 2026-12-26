@@ -1,4 +1,4 @@
-.TH HD-BACKUP-LOAD 8 "October 2026" "hd-backup" "HyprDebian"
+.TH HD-BACKUP-LOAD 8 "December 2026" "hd-backup" "HyprDebian"
 .SH NAME
 hd-backup-load, hd-backup-unload \- connect and disconnect a backup drive
 .SH SYNOPSIS
@@ -19,6 +19,28 @@ It imports with
 .BR "zpool import \-f" ,
 so a drive that was not unloaded, because it was pulled or the system went
 down, can be loaded again.
+.PP
+It runs only the steps that are still needed: the import when the pool is
+not imported, the passphrase when its key is not loaded, and the mount when it
+is not mounted.
+A wrong passphrase stops it before the mount.
+When none of them is needed, it prints
+.B "Nothing to do.\&"
+and exits with 0.
+.PP
+Backup drives stay out of
+.IR /etc/zfs/zpool.cache ,
+so they are not imported at boot: their passphrase has to be given anyway.
+.B hd-backup-load
+imports with
+.BR cachefile=none ,
+and sets it on a pool that is already imported, which takes a pool that is
+still in the cache out of it.
+A drive that was left connected without
+.B hd-backup-unload
+is not imported after a reboot until
+.B hd-backup-load
+imports it.
 .PP
 .B hd-backup-unload
 exports the pool, which unmounts it and forgets its key, so the drive can be

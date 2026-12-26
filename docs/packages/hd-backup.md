@@ -124,7 +124,7 @@ A hard drive for `hd-backup` is a ZFS pool of its own, made with `hd-backup-prep
 sudo hd-backup-prep /dev/disk/by-id/<drive> <pool>
 ```
 
-It shows the drive, its size and the pool, and asks before it changes anything. It removes the ZFS labels, the signatures and the partition table, zeroes the first 100 MiB, and creates the pool with native encryption (`aes-256-gcm`, with a passphrase that `zpool` asks for), `zstd` compression and a record size of 4 MiB, mounted at `/mnt/<pool>`. The dataset `<pool>/reserved` reserves a tenth of the drive, to keep part of it free. The mountpoint is given to the user who ran `sudo`, or to `--owner <user>`, so that user can write the backups. Use the name of the pool as the label of the carrier.
+It shows the drive, its size and the pool, and asks before it changes anything. It removes the ZFS labels, the signatures and the partition table, zeroes the first 100 MiB, and creates the pool with native encryption (`aes-256-gcm`, with a passphrase that `zpool` asks for), `zstd` compression and a record size of 4 MiB, mounted at `/mnt/<pool>`, and with `cachefile=none`, so it is not in `/etc/zfs/zpool.cache`. The dataset `<pool>/reserved` reserves a tenth of the drive, to keep part of it free. The mountpoint is given to the user who ran `sudo`, or to `--owner <user>`, so that user can write the backups. Use the name of the pool as the label of the carrier.
 
 After that, the drive is connected and disconnected with:
 ```
@@ -132,7 +132,9 @@ sudo hd-backup-load <pool>
 sudo hd-backup-unload <pool>
 ```
 
-`hd-backup-load` imports the pool with `-f`, so a drive that was pulled without unloading it can be loaded again, asks the passphrase and mounts it. `hd-backup-unload` exports the pool, which unmounts it and forgets its key.
+`hd-backup-load` imports the pool with `-f`, so a drive that was pulled without unloading it can be loaded again, asks the passphrase and mounts it. It runs only the steps that are still needed, and prints `Nothing to do.` when none is; a wrong passphrase stops it before the mount. `hd-backup-unload` exports the pool, which unmounts it and forgets its key.
+
+Backup drives are not imported at boot: their passphrase has to be given anyway. `hd-backup-load` imports with `cachefile=none`, and sets it on a pool that is already imported, so a pool still in `zpool.cache` leaves it at its next load. A drive that was left connected over a reboot stays unimported until `hd-backup-load`.
 
 ## Backing up VMs
 ```

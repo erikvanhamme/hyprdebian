@@ -24,8 +24,11 @@ RESERVED_PERCENT = 10
 # The start of the drive that is zeroed, past the partition tables and the signatures, in MiB.
 ZERO_MIB = 100
 MIB = 1024 * 1024
+# cachefile=none keeps the pool out of /etc/zfs/zpool.cache, so it is not imported at boot: its
+# passphrase is asked by hd-backup-load anyway.
 POOL_OPTIONS = [
     "-o", "ashift=12",
+    "-o", "cachefile=none",
     "-O", "encryption=aes-256-gcm",
     "-O", "keyformat=passphrase",
     "-O", "keylocation=prompt",

@@ -6,7 +6,8 @@ The package hd-backup installs this as /usr/sbin/hd-backup-load. Run it as root.
     hd-backup-load <pool>
 
 It imports the pool, asks for its passphrase and mounts it, at /mnt/<pool> for a pool of
-hd-backup-prep.
+hd-backup-prep. Only the steps that are still needed run; when none is, it prints "Nothing to do.".
+The pool is kept out of /etc/zfs/zpool.cache, so it is not imported at boot.
 """
 
 import argparse
@@ -15,12 +16,36 @@ import subprocess
 import sys
 
 
+def imported(pool):
+    result = subprocess.run(["zpool", "list", "-H", "-o", "name", pool],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return result.returncode == 0
+
+
+def get(pool, name):
+    result = subprocess.run(["zfs", "get", "-H", "-o", "value", name, pool],
+                            check=True, stdout=subprocess.PIPE, text=True)
+    return result.stdout.strip()
+
+
 def load(pool):
-    # A pool that was not exported, because the drive was pulled or the system went down, still
-    # counts as in use by the system it was on; -f imports it anyway.
-    subprocess.run(["zpool", "import", "-f", pool], check=True)
-    subprocess.run(["zfs", "load-key", pool], check=True)
-    subprocess.run(["zfs", "mount", pool], check=True)
+    """Runs the steps that are still needed. Returns whether any was."""
+    done = False
+    if imported(pool):
+        # Takes a pool that was imported from the cache at boot out of it. Not a step.
+        subprocess.run(["zpool", "set", "cachefile=none", pool], check=True)
+    else:
+        # A pool that was not exported, because the drive was pulled or the system went down,
+        # still counts as in use by the system it was on; -f imports it anyway.
+        subprocess.run(["zpool", "import", "-f", "-o", "cachefile=none", pool], check=True)
+        done = True
+    if get(pool, "keystatus") != "available":
+        subprocess.run(["zfs", "load-key", pool], check=True)
+        done = True
+    if get(pool, "mounted") != "yes":
+        subprocess.run(["zfs", "mount", pool], check=True)
+        done = True
+    return done
 
 
 def main(argv=None):
@@ -35,7 +60,7 @@ def main(argv=None):
         return 1
 
     try:
-        load(args.pool)
+        done = load(args.pool)
     except subprocess.CalledProcessError as error:
         print(f"Error: {' '.join(error.cmd)} failed with status {error.returncode}.",
               file=sys.stderr)
@@ -46,6 +71,8 @@ def main(argv=None):
     except KeyboardInterrupt:
         return 130
 
+    if not done:
+        print("Nothing to do.")
     return 0
 
 

@@ -53,6 +53,38 @@ class Commands:
         return [' '.join(call[:2]) for call in self.calls]
 
 
+class PoolCommands(Commands):
+    """Commands with a pool in a given state: imported or not, its keystatus and whether it is
+    mounted. zpool list finds the pool only when it is imported, zfs get prints the state, and
+    the import, the key and the mount change it, unless they fail."""
+
+    def __init__(self, imported, keystatus, mounted, fail=()):
+        super().__init__(fail)
+        self.imported = imported
+        self.state = {'keystatus': keystatus, 'mounted': mounted}
+
+    def __call__(self, args, check=False, **kwargs):
+        args = list(args)
+        if args[:2] == ['zpool', 'list']:
+            self.calls.append(args)
+            return subprocess.CompletedProcess(args, 0 if self.imported else 1, stdout='')
+        if args[:2] == ['zfs', 'get']:
+            self.calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout=f'{self.state[args[-2]]}\n')
+        result = super().__call__(args, check, **kwargs)
+        if args[:2] == ['zpool', 'import']:
+            self.imported = True
+        elif args[:2] == ['zfs', 'load-key']:
+            self.state['keystatus'] = 'available'
+        elif args[:2] == ['zfs', 'mount']:
+            self.state['mounted'] = 'yes'
+        return result
+
+    def actions(self):
+        # The commands that change something, without the zpool list and zfs get that look.
+        return [call for call in self.calls if call[:2] not in (['zpool', 'list'], ['zfs', 'get'])]
+
+
 def block_device(path):
     return os.stat_result((stat.S_IFBLK | 0o660, 0, 0, 1, 0, 0, 0, 0, 0, 0))
 
@@ -96,6 +128,8 @@ class PrepTest(unittest.TestCase):
         create = next(call for call in self.commands.calls if call[:2] == ['zpool', 'create'])
         self.assertIn('encryption=aes-256-gcm', create)
         self.assertIn('keyformat=passphrase', create)
+        self.assertIn('cachefile=none', create)
+        self.assertEqual(create[create.index('cachefile=none') - 1], '-o')
         self.assertIn('compression=zstd', create)
         self.assertIn('recordsize=4M', create)
         self.assertIn(f'mountpoint={self.mnt}/bk01', create)
@@ -177,26 +211,71 @@ class PrepFilesTest(unittest.TestCase):
 class LoadUnloadTest(unittest.TestCase):
 
     def run_tool(self, module, argv, commands):
+        out = io.StringIO()
         with mock.patch.object(module.subprocess, 'run', commands), \
-                mock.patch.object(module.os, 'geteuid', return_value=0):
-            return run_quietly(module.main, argv)
+                mock.patch.object(module.os, 'geteuid', return_value=0), \
+                contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            code = module.main(argv)
+        self.out = out.getvalue()
+        return code, err.getvalue()
 
-    def test_load(self):
-        commands = Commands()
+    def test_load_a_pool_that_is_not_imported(self):
+        commands = PoolCommands(imported=False, keystatus='unavailable', mounted='no')
         code, err = self.run_tool(load_cmd, ['bk01'], commands)
 
         self.assertEqual(code, 0, err)
-        self.assertEqual(commands.calls, [['zpool', 'import', '-f', 'bk01'],
-                                          ['zfs', 'load-key', 'bk01'],
-                                          ['zfs', 'mount', 'bk01']])
+        self.assertEqual(commands.actions(), [['zpool', 'import', '-f', '-o', 'cachefile=none', 'bk01'],
+                                              ['zfs', 'load-key', 'bk01'],
+                                              ['zfs', 'mount', 'bk01']])
+        self.assertEqual(self.out, '')
+
+    def test_load_a_pool_imported_without_its_key(self):
+        # As zfs-import-cache.service leaves a pool that was in zpool.cache at boot.
+        commands = PoolCommands(imported=True, keystatus='unavailable', mounted='no')
+        code, err = self.run_tool(load_cmd, ['bk01'], commands)
+
+        self.assertEqual(code, 0, err)
+        self.assertEqual(commands.actions(), [['zpool', 'set', 'cachefile=none', 'bk01'],
+                                              ['zfs', 'load-key', 'bk01'],
+                                              ['zfs', 'mount', 'bk01']])
+        self.assertEqual(self.out, '')
+
+    def test_load_a_pool_that_is_loaded(self):
+        commands = PoolCommands(imported=True, keystatus='available', mounted='yes')
+        code, err = self.run_tool(load_cmd, ['bk01'], commands)
+
+        self.assertEqual(code, 0, err)
+        self.assertEqual(commands.actions(), [['zpool', 'set', 'cachefile=none', 'bk01']])
+        self.assertEqual(self.out, 'Nothing to do.\n')
+
+    def test_load_mounts_an_unlocked_pool(self):
+        commands = PoolCommands(imported=True, keystatus='available', mounted='no')
+        code, err = self.run_tool(load_cmd, ['bk01'], commands)
+
+        self.assertEqual(code, 0, err)
+        self.assertEqual(commands.actions(), [['zpool', 'set', 'cachefile=none', 'bk01'],
+                                              ['zfs', 'mount', 'bk01']])
+        self.assertEqual(self.out, '')
 
     def test_load_stops_at_a_wrong_passphrase(self):
-        commands = Commands(fail=('zfs load-key',))
+        for imported in (False, True):
+            commands = PoolCommands(imported=imported, keystatus='unavailable', mounted='no',
+                                    fail=('zfs load-key',))
+            code, err = self.run_tool(load_cmd, ['bk01'], commands)
+
+            self.assertEqual(code, 1)
+            self.assertIn('zfs load-key bk01', err)
+            self.assertNotIn('zfs mount', commands.names())
+
+    def test_load_stops_when_the_import_fails(self):
+        commands = PoolCommands(imported=False, keystatus='unavailable', mounted='no',
+                                fail=('zpool import',))
         code, err = self.run_tool(load_cmd, ['bk01'], commands)
 
         self.assertEqual(code, 1)
-        self.assertIn('zfs load-key bk01', err)
-        self.assertNotIn('zfs mount', commands.names())
+        self.assertIn('zpool import', err)
+        self.assertEqual(commands.actions(), [['zpool', 'import', '-f', '-o', 'cachefile=none', 'bk01']])
 
     def test_unload(self):
         commands = Commands()

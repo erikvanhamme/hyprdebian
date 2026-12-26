@@ -223,6 +223,7 @@ It wipes the drive and creates a ZFS pool on it, mounted at `/mnt/POOL`:
 - Native encryption (`aes-256-gcm`) with a passphrase, asked when the pool is created.
 - `zstd` compression and a record size of 4 MiB, to match the tarballs.
 - A dataset `POOL/reserved` that reserves a tenth of the drive, to keep part of it free.
+- `cachefile=none`, so the pool is not imported at boot.
 - The mountpoint is owned by the user that ran `sudo`, or by `--owner USER`.
 
 Use the pool name as the carrier label. After that, the drive is used with:
@@ -231,7 +232,9 @@ sudo hd-backup-load POOL
 sudo hd-backup-unload POOL
 ```
 
-`hd-backup-load` imports the pool, asks the passphrase and mounts it at `/mnt/POOL`. `hd-backup-unload` exports the pool, so the drive can be disconnected.
+`hd-backup-load` imports the pool, asks the passphrase and mounts it at `/mnt/POOL`. It runs only the steps that are still needed, and prints `Nothing to do.` when the pool is already imported, unlocked and mounted. `hd-backup-unload` exports the pool, so the drive can be disconnected.
+
+A backup drive is never imported at boot, also when it stays connected over a reboot: `hd-backup-load` imports it. `hd-backup-prep` and `hd-backup-load` keep the pool out of `/etc/zfs/zpool.cache`; a pool made before they did leaves it at its next `hd-backup-load`.
 
 ## Limitations
 - Hardlinks are backed up as separate files.
