@@ -9,6 +9,7 @@ import io
 import os
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -16,6 +17,8 @@ from unittest import mock
 
 PACKAGE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 SIZE = 4000 * 1024 * 1024 * 1024
+# hd_backup_size of this checkout, before that of an installed hd-backup.
+sys.path.insert(0, os.path.join(PACKAGE, 'lib'))
 
 
 def load(name):
@@ -137,6 +140,14 @@ class PrepTest(unittest.TestCase):
         reserved = next(call for call in self.commands.calls if call[:2] == ['zfs', 'create'])
         self.assertEqual(reserved, ['zfs', 'create', '-o', f'reservation={SIZE // 10}', 'bk01/reserved'])
         self.give.assert_called_once_with(f'{self.mnt}/bk01', 1000, 1000)
+
+    def test_shows_the_sizes(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = prep.main(['/dev/sdx', 'bk01'])
+
+        self.assertEqual(code, 0)
+        self.assertIn(f'Size:        {SIZE} bytes (4 TiB)\n', out.getvalue())
+        self.assertIn(f'Reservation: {SIZE // 10} bytes (400 GiB), 10% of the drive\n', out.getvalue())
 
     def test_no_changes_without_a_yes(self):
         self.answer = ''

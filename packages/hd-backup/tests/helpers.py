@@ -24,6 +24,8 @@ from unittest import mock
 PACKAGE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 # hyprdebian.work of this checkout, before that of an installed hd-base.
 sys.path.insert(0, os.path.join(PACKAGE, '..', 'hd-base', 'lib'))
+# hd_backup_size of this checkout, before that of an installed hd-backup.
+sys.path.insert(0, os.path.join(PACKAGE, 'lib'))
 HD_BACKUP = os.path.join(PACKAGE, 'hd-backup')
 RUN_TOOL = os.path.join(PACKAGE, 'tests', 'run-tool')
 FAKE_AGE = os.path.join(PACKAGE, 'tests', 'fake-age')

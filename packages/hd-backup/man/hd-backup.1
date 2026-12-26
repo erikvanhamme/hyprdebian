@@ -95,6 +95,28 @@ symlink in them.
 .BI remove\-backups " backup" ...
 Remove carriers or backups, with what belongs to them, from the database.
 The files on the carriers are left alone.
+.SH SIZES
+Every size is shown in bytes, from 1024 bytes on followed by the size in the
+largest binary unit it reaches, from KiB to EiB, in parentheses.
+That value is rounded up, never down, so a carrier it seems to fit on has
+room for it:
+.PP
+.RS
+.nf
+Tarball has a total size of 432237691780 bytes (403 GiB) with an observed overhead of 1023 bytes.
+.fi
+.RE
+.PP
+The columns
+.B size
+and
+.B overhead
+of
+.B list\-tarballs
+show it without the word bytes:
+.B 432237691780 (403 GiB)
+or
+.BR 1023 .
 .SH ENCRYPTION
 What
 .B write\-tape

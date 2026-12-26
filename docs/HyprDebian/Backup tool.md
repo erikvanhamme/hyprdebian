@@ -190,6 +190,14 @@ For every backup, the summary shows:
 - The fileset, its number of files, its total size and its paths.
 - Every carrier, whether it is full, and the tarballs on it with their number of files and symlinks, their size, their overhead and when they were written.
 
+Every size is in bytes, from 1024 bytes on followed by the size in the largest binary unit it reaches, rounded up, so a carrier it seems to fit on has room for it:
+```
+  Fileset home stores 52817 files for a total size of 432237691780 bytes (403 GiB):
+    Tarball 0 stores 52817 files and 112 symlinks in 432237691780 bytes (403 GiB) with 30408704 bytes (29 MiB) of overhead.
+```
+
+The columns `size` and `overhead` of `list-tarballs` show the same without the word bytes, `432237691780 (403 GiB)`. Below 1024 bytes a size is a bare number: `1023 bytes`, or `1023` in a column.
+
 `manifest LABEL` lists everything on one carrier, file by file. It is the place to look to find which carrier holds a file.
 
 ## Restoring
@@ -225,6 +233,12 @@ It wipes the drive and creates a ZFS pool on it, mounted at `/mnt/POOL`:
 - A dataset `POOL/reserved` that reserves a tenth of the drive, to keep part of it free.
 - `cachefile=none`, so the pool is not imported at boot.
 - The mountpoint is owned by the user that ran `sudo`, or by `--owner USER`.
+
+Before it asks, it shows the drive with its size and the reservation:
+```
+Size:        4000787030016 bytes (4 TiB)
+Reservation: 400078703001 bytes (373 GiB), 10% of the drive
+```
 
 Use the pool name as the carrier label. After that, the drive is used with:
 ```

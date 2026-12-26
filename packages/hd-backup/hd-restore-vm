@@ -39,6 +39,9 @@ import xml.etree.ElementTree as ET
 
 sys.dont_write_bytecode = True
 from hyprdebian import work
+# The code the commands of hd-backup share. Appended, so the tests can put the copy of the checkout first.
+sys.path.append("/usr/lib/hd-backup")
+from hd_backup_size import format_size
 
 ZVOL_PREFIX = "/dev/zvol/"
 # The stream files: <dataset with underscores>.<sequence of 4 digits>.zst.
@@ -196,7 +199,7 @@ def read_limited(fd, limit, path):
         data = f.read(limit + 1)
 
     if len(data) > limit:
-        raise RestoreError(f"{path} is larger than {limit} bytes.")
+        raise RestoreError(f"{path} is larger than {format_size(limit, 'bytes')}.")
 
     return data
 

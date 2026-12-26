@@ -378,6 +378,26 @@ class TestManifestAndLists(WriteTestCase):
         self.assertIn(f'{self.path("data", "l1")} [Symlink]', output)
         self.assertIn(f'{self.path("data", "dir")} [Directory]', output)
 
+    def test_sizes_show_the_unit_from_1024_bytes_on(self):
+        self.record_written('bk')
+        self.db.execute('UPDATE tarballs SET size=432237691780, overhead=1023')
+        self.db.execute("UPDATE files SET size=1048573 WHERE path=?", (self.path('data', 'f1'),))
+        self.db.commit()
+        output, redirect = capture()
+        with redirect:
+            self.hb.manifest(self.db, 'c1')
+            self.hb.summary(self.db, ['bk'])
+            self.hb.list_tarballs(self.db)
+        output = output.getvalue()
+        self.assertIn('Tarball has a total size of 432237691780 bytes (403 GiB) with an observed overhead of '
+                      '1023 bytes.', output)
+        self.assertIn(f"{self.path('data', 'f1')} (1048573 bytes (1 MiB))", output)
+        self.assertIn('Total data size on carrier is 432237691780 bytes (403 GiB).', output)
+        self.assertIn('in 432237691780 bytes (403 GiB) with 1023 bytes of overhead.', output)
+        self.assertIn('for a total size of 1048576 bytes (1 MiB):', output)
+        self.assertRegex(output, r'\| 432237691780 \(403 GiB\) +\|')
+        self.assertRegex(output, r'\| +1023 \|')
+
     def test_manifest_of_unknown_carrier(self):
         with quiet(), self.assertRaises(SystemExit):
             self.hb.manifest(self.db, 'nope')

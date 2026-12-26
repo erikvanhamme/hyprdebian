@@ -40,6 +40,9 @@ from colorama import Fore
 
 sys.dont_write_bytecode = True
 from hyprdebian import work
+# The code the commands of hd-backup share. Appended, so the tests can put the copy of the checkout first.
+sys.path.append('/usr/lib/hd-backup')
+from hd_backup_size import format_size
 
 TOOL_VERSION = 14
 DB_VERSION = 9
@@ -1116,7 +1119,7 @@ def write_tar(filelist_name, target, tarball_index, is_tape):
     for line in result.changed:
         printc(f'WARNING: {line}', Fore.YELLOW)
 
-    printc(f'bw = {result.bytes_written} r = {readable} f = {result.full}', Fore.CYAN)
+    printc(f'bw = {format_size(result.bytes_written)} r = {format_size(readable)} f = {result.full}', Fore.CYAN)
 
     return result.bytes_written, readable, result.full
 
@@ -1150,7 +1153,7 @@ def write_determine_written(bytes_written, readable, full, symlinks_to_write, fi
 
     overhead = bytes_written - total_size
 
-    printc(f'overhead = {overhead}, total size = {total_size}', Fore.CYAN)
+    printc(f'overhead = {format_size(overhead)}, total size = {format_size(total_size)}', Fore.CYAN)
 
     if overhead < 0:
         printc("BUG: Negative overhead detected. This should not happen.", Fore.RED)
@@ -1376,7 +1379,7 @@ def print_backup_summary(db, backup):
     else:
         unwritten_size = sum(row['size'] for row in files_not_written)
         printc(f"  Status: There are {len(files_not_written)} files not on carrier in the backup set for a size "
-               f"of {unwritten_size} bytes.", Fore.RED)
+               f"of {format_size(unwritten_size, 'bytes')}.", Fore.RED)
 
     symlinks_not_written = len(items_not_in_backup(db, SYMLINK, 'symlinks.number', fileset_number, number))
     if symlinks_not_written == 0:
@@ -1386,8 +1389,8 @@ def print_backup_summary(db, backup):
 
     fileset_name = get_first_value(db, 'SELECT name FROM filesets WHERE number=?', (fileset_number,))
     fileset_size = sum(row['size'] for row in fileset_sizes)
-    printc(f"  Fileset {fileset_name} stores {len(fileset_sizes)} files for a total size of {fileset_size} bytes:",
-           Fore.CYAN)
+    printc(f"  Fileset {fileset_name} stores {len(fileset_sizes)} files for a total size of "
+           f"{format_size(fileset_size, 'bytes')}:", Fore.CYAN)
 
     for row in db.execute('SELECT path FROM paths WHERE fileset_number=?', (fileset_number,)):
         printc(f"    Path {row['path']}", Fore.CYAN)
@@ -1406,8 +1409,9 @@ def print_backup_summary(db, backup):
         ''', (carrier_number,))
 
         for tarball_index, size, files, symlinks, overhead, written, encrypted in tarballs:
-            printc(f"    Tarball {tarball_index} stores {files} files and {symlinks} symlinks in {size} bytes with "
-                   f"{overhead} bytes of overhead. (Written {format_time(written)}"
+            printc(f"    Tarball {tarball_index} stores {files} files and {symlinks} symlinks in "
+                   f"{format_size(size, 'bytes')} with {format_size(overhead, 'bytes')} of overhead. "
+                   f"(Written {format_time(written)}"
                    f"{', encrypted' if encrypted else ''})", Fore.YELLOW)
 
 
@@ -1463,7 +1467,8 @@ def list_tarballs(db):
             LEFT JOIN backups ON backups.number=carrier.backup_number
         ORDER BY backups.name, label, tarballs.idx ASC
     ''')
-    print_table([dict(row, written=format_time(row['written']), encrypted='yes' if row['encrypted'] else 'no')
+    print_table([dict(row, size=format_size(row['size']), overhead=format_size(row['overhead']),
+                      written=format_time(row['written']), encrypted='yes' if row['encrypted'] else 'no')
                  for row in rows])
 
 
@@ -1496,8 +1501,8 @@ def manifest(db, carrier_label):
     for tarball in tarballs:
         printc(f"Tarball {tarball['idx']} written at {datetime.datetime.fromtimestamp(tarball['written'])} contains "
                f"{tarball['files']} files and {tarball['symlinks']} symlinks.", Fore.MAGENTA)
-        printc(f"Tarball has a total size of {tarball['size']} bytes with an observed overhead of "
-               f"{tarball['overhead']} bytes.", Fore.MAGENTA)
+        printc(f"Tarball has a total size of {format_size(tarball['size'], 'bytes')} with an observed overhead of "
+               f"{format_size(tarball['overhead'], 'bytes')}.", Fore.MAGENTA)
         if tarball['encrypted']:
             printc("Tarball is encrypted with a passphrase, in the format age-encryption.org/v1.", Fore.MAGENTA)
         else:
@@ -1515,7 +1520,7 @@ def manifest(db, carrier_label):
         for path, size, sha1 in files:
             # Directories are stored as files without a hash.
             file_type = ' [Directory]' if sha1 == '' else ''
-            printc(f'    {path}{file_type} ({size} bytes)', Fore.CYAN)
+            printc(f"    {path}{file_type} ({format_size(size, 'bytes')})", Fore.CYAN)
 
         symlinks = db.execute('''
             SELECT path
@@ -1530,7 +1535,7 @@ def manifest(db, carrier_label):
 
         total_size += tarball['size']
 
-    printc(f'Total data size on carrier is {total_size} bytes.', Fore.BLUE)
+    printc(f"Total data size on carrier is {format_size(total_size, 'bytes')}.", Fore.BLUE)
     printc(f"End carrier {carrier['label']} manifest.", Fore.BLUE)
 
 

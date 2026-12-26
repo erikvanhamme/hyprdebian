@@ -81,6 +81,8 @@ hd-backup command <args...>
 
 `hd-backup` backs up filesets, named sets of paths with exclusions, to carriers: mounted hard drives (`write`) or tapes (`write-tape`). The first write of a backup is a full backup, every following write only holds what is not on the backup yet. Its database is `~/.local/share/hyprdebian/hd-backup.db`, one per user; with `sudo`, it is the one of root. The commands are in `man hd-backup`.
 
+Every size is shown in bytes, from 1024 bytes on followed by the size in the largest binary unit it reaches, from KiB to EiB, rounded up, so a carrier it seems to fit on has room for it: `432237691780 bytes (403 GiB)` in a sentence, `432237691780 (403 GiB)` in the columns of `list-tarballs`, and `1023 bytes` below 1024 bytes. Rounding up to 1024 of a unit gives 1 of the next one: 1048575 bytes is `1 MiB`.
+
 The database has version 9, which records whether a tarball is encrypted. A database of version 8 is migrated the first time this `hd-backup` opens it; its tarballs are marked as not encrypted.
 
 ### Encryption on tape
@@ -124,7 +126,12 @@ A hard drive for `hd-backup` is a ZFS pool of its own, made with `hd-backup-prep
 sudo hd-backup-prep /dev/disk/by-id/<drive> <pool>
 ```
 
-It shows the drive, its size and the pool, and asks before it changes anything. It removes the ZFS labels, the signatures and the partition table, zeroes the first 100 MiB, and creates the pool with native encryption (`aes-256-gcm`, with a passphrase that `zpool` asks for), `zstd` compression and a record size of 4 MiB, mounted at `/mnt/<pool>`, and with `cachefile=none`, so it is not in `/etc/zfs/zpool.cache`. The dataset `<pool>/reserved` reserves a tenth of the drive, to keep part of it free. The mountpoint is given to the user who ran `sudo`, or to `--owner <user>`, so that user can write the backups. Use the name of the pool as the label of the carrier.
+It shows the drive, its size and the pool, and asks before it changes anything. The sizes are in bytes, followed by the size in the largest binary unit they reach, rounded up:
+```
+Size:        4000787030016 bytes (4 TiB)
+Reservation: 400078703001 bytes (373 GiB), 10% of the drive
+```
+ It removes the ZFS labels, the signatures and the partition table, zeroes the first 100 MiB, and creates the pool with native encryption (`aes-256-gcm`, with a passphrase that `zpool` asks for), `zstd` compression and a record size of 4 MiB, mounted at `/mnt/<pool>`, and with `cachefile=none`, so it is not in `/etc/zfs/zpool.cache`. The dataset `<pool>/reserved` reserves a tenth of the drive, to keep part of it free. The mountpoint is given to the user who ran `sudo`, or to `--owner <user>`, so that user can write the backups. Use the name of the pool as the label of the carrier.
 
 After that, the drive is connected and disconnected with:
 ```
@@ -210,7 +217,7 @@ The NVRAM goes to `/var/lib/libvirt/qemu/nvram/<name>_VARS.fd`, with the name of
 Removing the package stops the timer and keeps the list of VMs and the backups. Purging it also removes the key `hd-backup` of `/etc/hyprdebian/config.json`. The backups and the snapshot of the last backup of each disk stay.
 
 ## Tests
-The tests are in `packages/hd-backup/tests`. The tests of `hd-backup` cover the scan, the write, the estimate of the tarball sizes when a carrier runs full, the sizes of the age stream on tape and every command, on a database in memory or a temporary one, and write and restore backups end to end with `tar`, with stubs in place of the tape drive. `age` is replaced by `tests/fake-age`, which writes the layout of an age stream without encryption, and fails with `-d` where `age` does: on a chunk that was cut off and on data after the stream. One test writes and restores a tape with the real `age`, in a pseudo terminal that types the passphrase; it is skipped when `age` is not installed. In the tests of the drive tools, the commands they run are replaced by mocks; in the tests of the VM tools, `virsh`, `zfs` and `zstd` are replaced by `tests/fake-command`, which logs its calls and keeps the snapshots, the datasets and the defined VMs in a temporary folder, so they run as a normal user, without libvirt or ZFS. The tests of `blockwrite` build it first, in the container of `make deb`, and run it on this computer, writing to a temporary file and to `/dev/null`, a character device like the device of a tape drive:
+The tests are in `packages/hd-backup/tests`. The tests of `hd-backup` cover how a size is shown, the scan, the write, the estimate of the tarball sizes when a carrier runs full, the sizes of the age stream on tape and every command, on a database in memory or a temporary one, and write and restore backups end to end with `tar`, with stubs in place of the tape drive. `age` is replaced by `tests/fake-age`, which writes the layout of an age stream without encryption, and fails with `-d` where `age` does: on a chunk that was cut off and on data after the stream. One test writes and restores a tape with the real `age`, in a pseudo terminal that types the passphrase; it is skipped when `age` is not installed. In the tests of the drive tools, the commands they run are replaced by mocks; in the tests of the VM tools, `virsh`, `zfs` and `zstd` are replaced by `tests/fake-command`, which logs its calls and keeps the snapshots, the datasets and the defined VMs in a temporary folder, so they run as a normal user, without libvirt or ZFS. The tests of `blockwrite` build it first, in the container of `make deb`, and run it on this computer, writing to a temporary file and to `/dev/null`, a character device like the device of a tape drive:
 ```
 cd packages/hd-backup
 make test
@@ -228,6 +235,7 @@ make test
 | `/usr/sbin/hd-backup-vm` | Backs up a VM. |
 | `/usr/sbin/hd-backup-vms` | Backs up the VMs in the configuration. |
 | `/usr/sbin/hd-restore-vm` | Restores a VM. |
+| `/usr/lib/hd-backup/hd_backup_size.py` | How `hd-backup`, `hd-backup-prep` and `hd-restore-vm` show a size. |
 | `/usr/lib/systemd/system/hd-backup-vms.service` | Runs `hd-backup-vms` as root. |
 | `/usr/lib/systemd/system/hd-backup-vms.timer` | Runs the service every night at 3:30; not enabled by the package. |
 | `/etc/hyprdebian/config.json` | The VMs to back up, in the key `hd-backup`. |

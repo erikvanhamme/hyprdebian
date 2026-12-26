@@ -18,6 +18,15 @@ Everything on the drive is lost.
 It shows the drive, its size, the pool and the mountpoint, and asks before it
 changes anything.
 Run it as root.
+The sizes are in bytes, followed by the size in the largest binary unit they
+reach, rounded up:
+.PP
+.RS
+.nf
+Size:        4000787030016 bytes (4 TiB)
+Reservation: 400078703001 bytes (373 GiB), 10% of the drive
+.fi
+.RE
 .PP
 It removes the ZFS labels, the signatures and the partition table of the
 drive, zeroes its first 100 MiB and has the kernel and udev read it again.

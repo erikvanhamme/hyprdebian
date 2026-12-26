@@ -18,6 +18,11 @@ import stat
 import subprocess
 import sys
 
+sys.dont_write_bytecode = True
+# The code the commands of hd-backup share. Appended, so the tests can put the copy of the checkout first.
+sys.path.append("/usr/lib/hd-backup")
+from hd_backup_size import format_size
+
 MOUNT_DIR = "/mnt"
 # The share of the drive that <pool>/reserved keeps free, in percent.
 RESERVED_PERCENT = 10
@@ -136,11 +141,11 @@ def prep(device, pool, owner):
     mountpoint = os.path.join(MOUNT_DIR, pool)
 
     print(f"Device:      {device}")
-    print(f"Size:        {size} bytes")
+    print(f"Size:        {format_size(size, 'bytes')}")
     print(f"Pool:        {pool}")
     print(f"Mountpoint:  {mountpoint}")
     print(f"Owner:       {owner}")
-    print(f"Reservation: {reservation} bytes, {RESERVED_PERCENT}% of the drive")
+    print(f"Reservation: {format_size(reservation, 'bytes')}, {RESERVED_PERCENT}% of the drive")
 
     if not confirm(device, pool):
         print("Nothing was changed.")

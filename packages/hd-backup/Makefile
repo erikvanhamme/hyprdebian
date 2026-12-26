@@ -20,6 +20,11 @@
 #                                             hd-backup of
 #                                             /etc/hyprdebian/config.json
 #                 /usr/sbin/hd-restore-vm     restores a VM
+#                 /usr/lib/hd-backup/hd_backup_size.py
+#                                             lib/hd_backup_size.py, how
+#                                             hd-backup, hd-backup-prep
+#                                             and hd-restore-vm show a
+#                                             size
 #                 /usr/lib/systemd/system/hd-backup-vms.service
 #                                             runs hd-backup-vms as root
 #                 /usr/lib/systemd/system/hd-backup-vms.timer
@@ -64,6 +69,9 @@ USER_COMMANDS := hd-backup
 ADMIN_COMMANDS := hd-backup-prep hd-backup-load hd-backup-unload hd-backup-vm hd-backup-vms \
 	hd-restore-vm
 UNITS := hd-backup-vms.service hd-backup-vms.timer
+# The code the commands share.
+LIB_DIR := /usr/lib/$(DEB_NAME)
+LIB := lib/hd_backup_size.py
 BLOCKWRITE := $(BUILD)/blockwrite
 # The Depends of blockwrite, from dpkg-shlibdeps in the container.
 BLOCKWRITE_DEPENDS := $(BUILD)/blockwrite.depends
@@ -127,12 +135,13 @@ endif
 
 # The package is built from a staged root in build/deb. dpkg-deb makes all
 # files owned by root.
-$(DEB): version.json $(USER_COMMANDS) $(BLOCKWRITE) $(ADMIN_COMMANDS) $(UNITS) deb/control $(SCRIPTS) $(MANPAGES) | $(BUILD)
+$(DEB): version.json $(USER_COMMANDS) $(BLOCKWRITE) $(ADMIN_COMMANDS) $(LIB) $(UNITS) deb/control $(SCRIPTS) $(MANPAGES) | $(BUILD)
 	rm -rf $(STAGE)
-	install -d $(STAGE)/DEBIAN $(STAGE)/usr/bin $(STAGE)/usr/sbin $(STAGE)$(UNIT_DIR)
+	install -d $(STAGE)/DEBIAN $(STAGE)/usr/bin $(STAGE)/usr/sbin $(STAGE)$(LIB_DIR) $(STAGE)$(UNIT_DIR)
 	install -m 0755 $(USER_COMMANDS) $(STAGE)/usr/bin/
 	install -s -m 0755 $(BLOCKWRITE) $(STAGE)/usr/bin/
 	install -m 0755 $(ADMIN_COMMANDS) $(STAGE)/usr/sbin/
+	install -m 0644 $(LIB) $(STAGE)$(LIB_DIR)/
 	install -m 0644 $(UNITS) $(STAGE)$(UNIT_DIR)/
 	for page in $(MANPAGES); do \
 		dir=$(STAGE)/usr/share/man/man$${page##*.}; \
