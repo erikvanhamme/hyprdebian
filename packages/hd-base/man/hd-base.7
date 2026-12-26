@@ -338,6 +338,16 @@ and
 .B rpcbind.service
 on the first installation; a unit that the admin unmasks again stays
 unmasked on upgrades, and a purge unmasks them.
+It masks the timers of
+.BR systemd-sysupdate (8),
+.B systemd-sysupdate-reboot.timer
+and
+.BR systemd-sysupdate-update.timer ,
+in the same way, on the first installation and on an upgrade from a version
+before 2.35, as HyprDebian has no transfer definitions for them; on that
+upgrade it also stops them, before it masks them, and clears the failed
+state of the timers and of
+.BR systemd-sysupdate-reboot.service .
 An upgrade from a version before 1.1 unmasks
 .B systemd-preset-all.service
 and

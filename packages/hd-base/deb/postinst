@@ -14,6 +14,14 @@ upgrades. deb-systemd-helper remembers that it masked them, so the postrm of a p
 can unmask them again. Versions before UNMASKED_SINCE also masked the units in UNMASKED; an
 upgrade from such a version unmasks them.
 
+The units in SYSUPDATE_MASKED, the timers of systemd-sysupdate, are masked in the same way on the
+first installation, or on an upgrade from a version before SYSUPDATE_MASKED_SINCE, which did not
+mask them. HyprDebian has no transfer definitions for systemd-sysupdate, so the reboot timer fails
+every night on the systems that have systemd-container, such as the VM hosts. On that upgrade, when
+systemd runs, the postinst also stops the timers, before it masks them, as a timer that is masked
+while it runs fails on the next reload, and clears the failed state of SYSUPDATE_FAILED and of the
+timers, so the system has no failed unit without a reboot.
+
 The resolved config of hd-base turns off the stub resolver on 127.0.0.53, which the link that
 systemd-resolved makes points at. The link is replaced with one to the file with the name servers
 themselves. An /etc/resolv.conf that is not that link is left alone. Only a running
@@ -129,6 +137,17 @@ UNMASKED = [
 ]
 UNMASKED_SINCE = "1.1"
 
+# The timers of systemd-sysupdate of systemd-container, which HyprDebian does not use: hd-up
+# upgrades the system and hd-manager schedules the reboots. systemd-sysupdate.timer is an alias
+# of the update timer. The first version of hd-base that masks them, and the service of the reboot
+# timer, which fails without transfer definitions.
+SYSUPDATE_MASKED = [
+    "systemd-sysupdate-reboot.timer",
+    "systemd-sysupdate-update.timer",
+]
+SYSUPDATE_MASKED_SINCE = "2.35"
+SYSUPDATE_FAILED = "systemd-sysupdate-reboot.service"
+
 MOTD = "/etc/motd"
 UNAME = "/etc/update-motd.d/10-uname"
 UNAME_DIVERTED = UNAME + ".base-files"
@@ -191,6 +210,31 @@ def mask_units():
     for unit in MASKED:
         subprocess.run(["deb-systemd-helper", "mask", unit], check=True)
         print(f"Masked {unit}.")
+
+
+def mask_sysupdate():
+    """Masks the timers of systemd-sysupdate. When systemd runs, it stops the ones that are active
+    first, as a timer that is masked while it runs fails on the reload, and afterwards clears the
+    failed state of the timers and of the service of the reboot timer."""
+    running = not os.environ.get("DPKG_ROOT") and os.path.isdir("/run/systemd/system")
+    if running:
+        for unit in SYSUPDATE_MASKED:
+            if subprocess.run(["systemctl", "--quiet", "is-active", unit]).returncode != 0:
+                continue
+            if subprocess.run(["systemctl", "stop", unit]).returncode == 0:
+                print(f"Stopped {unit}.")
+            else:
+                print(f"Cannot stop {unit}.")
+    for unit in SYSUPDATE_MASKED:
+        subprocess.run(["deb-systemd-helper", "mask", unit], check=True)
+        print(f"Masked {unit}.")
+    if not running:
+        return
+    subprocess.run(["systemctl", "--system", "daemon-reload"], check=True)
+    for unit in SYSUPDATE_MASKED + [SYSUPDATE_FAILED]:
+        if subprocess.run(["systemctl", "--quiet", "is-failed", unit]).returncode == 0:
+            subprocess.run(["systemctl", "reset-failed", unit], check=True)
+            print(f"Cleared the failed state of {unit}.")
 
 
 def unmask_units():
@@ -420,6 +464,8 @@ def main():
     if previous == "" or older_than(previous, MASKED_SINCE):
         mask_units()
         empty_motd()
+    if previous == "" or older_than(previous, SYSUPDATE_MASKED_SINCE):
+        mask_sysupdate()
     if previous != "" and older_than(previous, UNMASKED_SINCE):
         unmask_units()
     if previous != "" and older_than(previous, SOURCES_SINCE):

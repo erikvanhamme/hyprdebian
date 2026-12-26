@@ -65,7 +65,8 @@ if [ -f "$ESTATE_ROOT" ]; then
 fi
 
 if [ -x /usr/bin/deb-systemd-helper ]; then
-    for unit in systemd-firstboot.service rpcbind.socket rpcbind.service; do
+    for unit in systemd-firstboot.service rpcbind.socket rpcbind.service \
+        systemd-sysupdate-reboot.timer systemd-sysupdate-update.timer; do
         deb-systemd-helper unmask "$unit" > /dev/null || true
     done
     for unit in $UNITS; do
