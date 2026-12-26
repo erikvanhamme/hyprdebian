@@ -1,3 +1,8 @@
+# Names the user and the system in the password prompt, so that a password asked over ssh, of a
+# system in a loop over the estate, shows which system it is for. sudo uses it in place of the
+# prompt of PAM, "Password: ".
+Defaults passprompt="[sudo] password for %p@%h: "
+
 # Lets the users in the group sudo see the state of the firewall without a password. Only these
 # exact command lines: sudo matches the arguments as they are written here.
 %sudo ALL=(root) NOPASSWD: /usr/sbin/ufw status, /usr/sbin/ufw status verbose, /usr/sbin/ufw status numbered

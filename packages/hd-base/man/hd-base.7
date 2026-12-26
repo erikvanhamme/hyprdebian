@@ -121,7 +121,13 @@ interface and the syntax.
 It also sets up the system:
 .TP
 .I /etc/sudoers.d/hd-base
-Lets the users in the group
+Names the user and the system in the password prompt of
+.BR sudo (8),
+.RB \(dq "[sudo] password for rsq@metabunker:" \(dq,
+so a password asked over ssh shows which system it is for, also in a
+loop over the estate such as
+.BR "hd\-manager push\-keys all" .
+It also lets the users in the group
 .B sudo
 run
 .BR "ufw status" ,

@@ -143,7 +143,7 @@
 #                 /etc/...                    the files in etc/, at the
 #                                             same path, 0755 when they are
 #                                             executable, 0440 for the
-#                                             sudoers rule of ufw status
+#                                             sudoers rules
 #                                             and 0644 for the others,
 #                                             conffiles: the files
 #                                             new users get in /etc/skel,

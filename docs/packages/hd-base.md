@@ -393,7 +393,7 @@ New users get these files in their home directory, from `/etc/skel`. They are co
 ## System settings
 | File | What it does |
 | --- | --- |
-| `/etc/sudoers.d/hd-base` | Lets the users in the group `sudo` run `ufw status`, `ufw status verbose` and `ufw status numbered` with sudo without a password, so they can see the state of the firewall. Only these command lines: sudo asks for the password for any other arguments of `ufw`. |
+| `/etc/sudoers.d/hd-base` | Names the user and the system in the password prompt of sudo, `[sudo] password for rsq@metabunker:`, so a password asked over ssh shows which system it is for, also in a loop over the estate such as `hd-manager push-keys all`. It also lets the users in the group `sudo` run `ufw status`, `ufw status verbose` and `ufw status numbered` with sudo without a password, so they can see the state of the firewall. Only these command lines: sudo asks for the password for any other arguments of `ufw`. |
 | `/etc/profile.d/local-bin-path.sh` | Adds `~/.local/bin` to the `PATH` of login shells, when that folder exists. |
 | `/etc/apt/preferences.d/00-block-unwanted` | Keeps apt from installing `ifupdown`, as systemd-networkd runs the network, `os-prober` and `turnstile`. |
 | `/etc/apt/apt.conf.d/50hyprdebian-languages` | Keeps apt from downloading the translations of the package descriptions, some 40 MB in `/var/lib/apt/lists`. That includes the English one, so `apt show` has no long descriptions. |
@@ -455,7 +455,7 @@ Services are enabled on their installation as on Debian: a package that comes wi
 | `/etc/hyprdebian/version.json` | The version of HyprDebian, `version.json` of the root of this repository, which is also the version of hd-base. The banners show it. A conffile. |
 | `/etc/issue` | The login banner, written by `hd-issue`. The one of base-files is diverted to `/etc/issue.debian`. |
 | `/etc/skel/.bash_aliases`, `/etc/skel/.config/nano/nanorc` | The files new users get, conffiles. |
-| `/etc/sudoers.d/hd-base` | Lets the group `sudo` run `ufw status` without a password, a conffile with mode 0440. |
+| `/etc/sudoers.d/hd-base` | The password prompt of sudo with the user and the system, and lets the group `sudo` run `ufw status` without a password, a conffile with mode 0440. |
 | `/etc/profile.d/local-bin-path.sh` | Adds `~/.local/bin` to the `PATH`, a conffile. |
 | `/etc/apt/preferences.d/00-block-unwanted` | The packages apt never installs, a conffile. |
 | `/etc/apt/apt.conf.d/50hyprdebian-languages` | No translations of the package descriptions, a conffile. |
