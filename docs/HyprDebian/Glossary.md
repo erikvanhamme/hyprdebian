@@ -170,6 +170,16 @@ _Avoid_: Update (which in apt only refreshes the package lists)
 The command that restarts a managed system, whether or not it needs it, once no upgrade, backup or restore runs on it. A restart of the system after the time of the job, whoever asked for it, counts as that reboot.
 _Avoid_: Restart (for the command)
 
+### Storage
+
+**Data pool**:
+A ZFS pool of a physical system, besides its rpool and bpool, that stays attached and holds data of the system, such as the disks of its VMs or its backups of VMs. Every data pool is encrypted, and is unlocked at boot by its pool key, without a question. A backup drive is not a data pool.
+_Avoid_: Extra pool, additional pool, storage pool
+
+**Pool key**:
+The key of a data pool: 64 hex characters, kept on the encrypted rpool of its system, so it can be printed and backed up. Whoever can read the rpool can read the data pool.
+_Avoid_: Key file (for the key itself), passphrase (of a data pool)
+
 ### Backups
 
 **Backup folder**:
