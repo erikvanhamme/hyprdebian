@@ -6,7 +6,7 @@
 #include <errno.h>
 
 #define BLOCK_SIZE (4 * 1024 * 1024) // 4 MiB = 4,194,304 bytes
-#define ALIGNMENT  4096              // 4 KiB alignment for O_DIRECT
+#define ALIGNMENT  4096              // 4 KiB alignment of the buffer
 
 // Bytes written to the device in full blocks. hd-backup reads this from the
 // report on stderr, to know how much of the archive is on the carrier when the
@@ -18,9 +18,9 @@ static void report_total(void) {
 }
 
 // Write one full block in a single write() call.
-// On tape every write() becomes one record, and with O_DIRECT the rest of a
-// partial write would start on an unaligned address, so a short write is an
-// error and is never continued.
+// On tape every write() becomes one record, so the rest of a partial write
+// would become a record of its own: a short write is an error and is never
+// continued.
 static int write_block(int out_fd, const char *buffer, const char *what) {
     while (1) {
         ssize_t bytes_written = write(out_fd, buffer, BLOCK_SIZE);
@@ -53,10 +53,11 @@ int main(int argc, char *argv[]) {
 
     const char *device_path = argv[1];
 
-    // Open target device node directly with O_WRONLY
+    // No O_DIRECT: the st driver of a tape drive refuses it with EINVAL, and it
+    // writes every write() as one record without it.
     int out_fd = open(device_path, O_WRONLY);
     if (out_fd < 0) {
-        perror("Failed to open device node with O_WRONLY");
+        perror("Failed to open device node");
         return EXIT_FAILURE;
     }
 

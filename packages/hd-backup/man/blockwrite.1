@@ -10,8 +10,7 @@ reads a stream from its standard input and writes it to
 .I device
 in blocks of exactly 4 MiB, one
 .BR write (2)
-per block, with
-.BR O_DIRECT .
+per block.
 On tape, every block becomes one record of the drive.
 The last block is filled up with zeros.
 .PP
@@ -28,8 +27,8 @@ adds no zeros:
 .B age \-d
 refuses data after the end of the stream.
 .PP
-A short write is an error and is never continued, as the rest of the block
-would start on an address that is not aligned.
+A short write is an error and is never continued, as on tape the rest of the
+block would become a record of its own.
 When the tape runs full, the write fails with
 .BR "No space left on device" .
 .PP

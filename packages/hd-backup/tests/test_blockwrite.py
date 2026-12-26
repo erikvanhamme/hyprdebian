@@ -14,15 +14,10 @@ PROGRAM = os.environ.get('BLOCKWRITE')
 @unittest.skipIf(not PROGRAM, 'BLOCKWRITE is not set; run the tests with make test')
 class TestBlockwrite(unittest.TestCase):
     def setUp(self):
-        # blockwrite opens its target with O_DIRECT, which tmpfs (often /tmp) does not support.
-        # /var/tmp is usually on disk.
-        self.device_dir = tempfile.mkdtemp(prefix='hd-backup-test-', dir='/var/tmp')
+        self.device_dir = tempfile.mkdtemp(prefix='hd-backup-test-')
         self.addCleanup(shutil.rmtree, self.device_dir, ignore_errors=True)
         self.device = os.path.join(self.device_dir, 'device')
         open(self.device, 'w').close()
-        probe = self.blockwrite(b'')
-        if probe.returncode != 0:
-            self.skipTest(f'O_DIRECT does not work in /var/tmp: {probe.stderr.decode().strip()}')
 
     def blockwrite(self, data, device=None):
         return subprocess.run([PROGRAM, device or self.device], input=data, capture_output=True)
@@ -51,6 +46,12 @@ class TestBlockwrite(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(os.path.getsize(self.device), 0)
         self.assertIn(b'Total bytes written: 0', result.stderr)
+
+    def test_character_device(self):
+        # /dev/null is a character device that refuses O_DIRECT with EINVAL, as /dev/nst0 of a tape drive does.
+        result = self.blockwrite(os.urandom(BLOCK + 1), '/dev/null')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b'Total bytes written: 8388608', result.stderr)
 
     def test_missing_device_fails(self):
         result = self.blockwrite(b'x', os.path.join(self.device_dir, 'missing'))

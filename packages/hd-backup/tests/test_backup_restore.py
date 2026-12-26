@@ -7,7 +7,6 @@ import shlex
 import shutil
 import subprocess
 import tarfile
-import tempfile
 import unittest
 
 from helpers import (BLOCKWRITE, FAKE_AGE, CliTestCase, decrypt, is_root, run_in_terminal, snapshot,
@@ -454,20 +453,12 @@ class TapeEncryptionTestCase(BackupTestCase):
 @unittest.skipIf(not BLOCKWRITE, 'BLOCKWRITE is not set; run the tests with make test')
 class TestTapeWithBlockwrite(TapeEncryptionTestCase):
     # The real blockwrite fills up the last block with zeros, which age -d refuses after the stream. The stream ends at
-    # the end of a block, so there are none. It writes with O_DIRECT, which does not work on tmpfs, so the device is a
-    # file in /var/tmp.
+    # the end of a block, so there are none.
 
     def setUp(self):
         super().setUp()
-        device_dir = tempfile.mkdtemp(prefix='hd-backup-test-', dir='/var/tmp')
-        self.addCleanup(shutil.rmtree, device_dir, ignore_errors=True)
-        self.device = os.path.join(device_dir, 'tape')
-        write_file(self.device)
         os.symlink(BLOCKWRITE, os.path.join(self.bin, 'blockwrite'))
         os.symlink(FAKE_AGE, os.path.join(self.bin, 'age'))
-        probe = subprocess.run([BLOCKWRITE, self.device], input=b'', capture_output=True)
-        if probe.returncode != 0:
-            self.skipTest(f'O_DIRECT does not work in /var/tmp: {probe.stderr.decode().strip()}')
 
     def test_write_and_restore(self):
         self.run_cli('write-tape', 'bk', self.device, path_prefix=self.bin)
