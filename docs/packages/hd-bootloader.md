@@ -25,15 +25,15 @@ This builds `build/hd-bootloader-gfx_<version>_amd64.deb` and `build/hd-bootload
 
 | Package | Depends on |
 | --- | --- |
-| `hd-bootloader-gfx` | `python3`, `python3-pil`, `systemd-ukify`, `systemd-boot-efi`, `fontconfig`, `hd-base`, `hd-desktop` |
-| `hd-bootloader-txt` | `python3`, `systemd-ukify`, `systemd-boot-efi`, `hd-base` |
+| `hd-bootloader-gfx` | `python3`, `python3-pil`, `systemd-ukify`, `systemd-boot-efi`, `kmod`, `fontconfig`, `hd-base`, `hd-desktop` |
+| `hd-bootloader-txt` | `python3`, `systemd-ukify`, `systemd-boot-efi`, `kmod`, `hd-base` |
 
 Both recommend `dkms`. Install one of them with:
 ```
 sudo apt install ./build/hd-bootloader-gfx_<version>_amd64.deb
 ```
 
-`make test` runs the tests in `tests/`, compiled in a container of `hd-build:trixie`: `test_table.cpp` checks how the bootloader reads the tables of `assets.efi`, also one that `table.py` wrote, and `test_inflate.cpp` how it inflates the compressed images, also one that `png2bin.py` compressed as the graphical frontend does. They run on the computer itself and need only `python3` and the C library.
+`make test` runs the tests in `tests/`, compiled in a container of `hd-build:trixie`: `test_table.cpp` checks how the bootloader reads the tables of `assets.efi`, also one that `table.py` wrote, and `test_inflate.cpp` how it inflates the compressed images, also one that `png2bin.py` compressed as the graphical frontend does. They run on the computer itself and need only `python3` and the C library. `test_update_bootloader.py` then checks `update-bootloader.py`: the names of the UKIs, and the check of the keys of the ZFS module on modules that it signs with `openssl` as `sign-file` does, which needs `openssl` and `modinfo` (kmod) and is skipped without them.
 
 For development, `make esp` writes the bootloader and the UKIs of the kernels in `/boot` to `build/esp/` with the defaults of `deb/gfx/defaults.json`, and `make image` makes `build/esp.img`, a FAT32 image to boot in QEMU. `make esp ESP_PACKAGE=txt` uses the text frontend.
 
@@ -65,6 +65,7 @@ packages/hd-bootloader/tests/test_table.cpp
 packages/hd-bootloader/tests/pack_table.py
 packages/hd-bootloader/tests/test_inflate.cpp
 packages/hd-bootloader/tests/pack_image.py
+packages/hd-bootloader/tests/test_update_bootloader.py
 packages/hd-bootloader/deb/postinst
 packages/hd-bootloader/deb/copyright
 packages/hd-bootloader/deb/gfx/control
@@ -160,9 +161,11 @@ hd-bootloader-update [options]
 | --- | --- |
 | `EFI/BOOT/BOOTX64.EFI` | The bootloader of the frontend of the installed package. |
 | `EFI/BOOT/assets.efi` | The settings, the menu rows, the DKMS MOK when there is one and the assets of the frontend, as sections of a PE image that the bootloader loads with LoadImage, so the firmware checks its signature under Secure Boot. The UKIs of all rows are in one section, and so are the labels: assets.efi has the same number of sections whatever the number of kernels, as the firmware of a Dell laptop refused it under Secure Boot with 31. The images of the graphical frontend are compressed with deflate, which the bootloader inflates with [tinf](https://github.com/jibsen/tinf), so assets.efi stays below 2 MB with 4 kernels, where it was 11.7 MB. |
-| `EFI/Linux/HyprDebian-Kernel-x.y.z.efi` | Multi-profile UKIs of the four kernels installed last in `/boot` with a ZFS module, the one installed last on top of the menu, with a normal and a ZFS recovery profile; `HyprDebian-Kernel-x.y.z-<build>.efi` for a kernel of [hd-kernel](hd-kernel.md), with the build as in its release, such as `hdvm1a2b3c`. A kernel without a ZFS module in `/lib/modules/<version>`, built in or as `zfs.ko` in any directory below it, cannot mount the root and gets no UKI, but see [The way back](#the-way-back). |
+| `EFI/Linux/HyprDebian-Kernel-x.y.z.efi` | Multi-profile UKIs of the four kernels installed last in `/boot` with a ZFS module, the one installed last on top of the menu, with a normal and a ZFS recovery profile; `HyprDebian-Kernel-x.y.z-<build>.efi` for a kernel of [hd-kernel](hd-kernel.md), with the build part of its release, everything between `+debNN-` and `-amd64`: `hdvm-6adb5f-7a6e` for `6.12.122+deb13-hdvm-6adb5f-7a6e-amd64`, or `hdvm6adb5f` for a release of the old form, `6.12.122+deb13-hdvm6adb5f-amd64`. A kernel without a ZFS module in `/lib/modules/<version>`, built in or as `zfs.ko` in any directory below it, cannot mount the root and gets no UKI, but see [The way back](#the-way-back). |
 
 The files are written in an order that leaves a bootable ESP when it is interrupted: first the UKIs, then `assets.efi` and `BOOTX64.EFI`, and only then are the UKIs of older kernels removed. A file whose contents would not change is not rewritten.
+
+Before it writes a UKI it checks the keys of the ZFS module, see [The keys of the ZFS module](#the-keys-of-the-zfs-module).
 
 | Option | Meaning |
 | --- | --- |
@@ -170,11 +173,19 @@ The files are written in an order that leaves a bootable ESP when it is interrup
 | `--config <file>` | Read the settings from the JSON object in the file instead of the key `hd-bootloader`. |
 | `--boot-dir <dir>` | Where the kernels are; `/boot` by default. |
 | `--modules-dir <dir>` | Where the modules of the kernels are, to find their ZFS module; `/lib/modules` by default. |
+| `--dpkg-info <dir>` | Where the file lists of dpkg of the installed packages are, to find the modules of a kernel and of its ZFS module for the check of their keys; `/var/lib/dpkg/info` by default. |
 | `--mok <file>` | The certificate of the DKMS MOK, DER or PEM; `/var/lib/dkms/mok.pub` by default. The kernel of Debian needs it to load the ZFS module that DKMS builds under Secure Boot. Without the file, `assets.efi` gets no MOK. |
 | `--db-key <file>`, `--db-cert <file>` | The Secure Boot db key and its PEM certificate; `/etc/hyprdebian/secboot/db.key` and `db.crt` by default. |
 | `--bootloader-dir <dir>`, `--assets-stub <file>` | Where the compiled bootloaders and the assets stub are; `/usr/lib/hd-bootloader` by default. |
 
 Run it as root.
+
+## The keys of the ZFS module
+Under Secure Boot the kernel loads only modules signed with its own key, and an initrd whose `zfs.ko` is signed with another key stops with `Failed to load ZFS modules.` So before it writes the UKI of a kernel of [hd-kernel](hd-kernel.md), one whose ZFS module comes from the package `zfs-modules-<release>`, `hd-bootloader-update` compares the key that `spl.ko` and `zfs.ko` of that package are signed with, the `sig_key` that `modinfo` shows, with that of a module of `linux-image-<release>`, by the file lists of dpkg. Every build of hd-kernel has a release of its own, so apt cannot pair the kernel of one build with the ZFS module of another; the check catches a pair that came some other way (ADR 0014).
+
+When the keys differ, the UKI of that kernel is not written: a UKI of it already on the ESP stays as it is, in its place in the menu, and everything else is written. Then `hd-bootloader-update` fails with a message that names the release and the keys, so the apt run that called it fails, before a reboot into a system that does not boot. The ZFS module of DKMS for the kernel of Debian is signed with the DKMS MOK on purpose, and is not checked.
+
+`apt install --reinstall` of the `linux-image-<release>` and `zfs-modules-<release>` of the same build puts the pair together again; the postinst of `zfs-modules` then writes the UKI.
 
 ## The way back
 Every build of a kernel of [hd-kernel](hd-kernel.md) has a UKI of its own, so a new build or another kind of kernel does not replace the UKI of the one that runs, as long as it is one of the four installed last.

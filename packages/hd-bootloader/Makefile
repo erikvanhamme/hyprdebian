@@ -70,7 +70,9 @@
 #               test_table also on a table that tests/pack_table.py writes
 #               with table.py, test_inflate on an image that
 #               tests/pack_image.py writes with png2bin.py, as the graphical
-#               frontend does
+#               frontend does; then the unittest tests of update-bootloader.py
+#               in tests/test_*.py: the names of the UKIs and the check of the
+#               keys of the ZFS modules, which needs openssl and modinfo
 #   make test-binaries
 #               compile the tests without running them, without a
 #               container; make test runs it in the container
@@ -199,6 +201,7 @@ test: | $(BUILD)/tests
 	$(PYTHON) tests/pack_image.py $(TEST_IMAGE)
 	$(BUILD)/tests/test_table $(TEST_TABLE)
 	$(BUILD)/tests/test_inflate $(TEST_IMAGE)
+	$(PYTHON) -m unittest discover -s tests -p 'test_*.py'
 
 else
 

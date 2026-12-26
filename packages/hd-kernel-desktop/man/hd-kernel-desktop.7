@@ -1,4 +1,4 @@
-.TH HD-KERNEL-DESKTOP 7 "November 2026" "hd-kernel-desktop" "HyprDebian"
+.TH HD-KERNEL-DESKTOP 7 "December 2026" "hd-kernel-desktop" "HyprDebian"
 .SH NAME
 hd-kernel-desktop \- the HyprDebian kernel for desktops and laptops
 .SH DESCRIPTION
@@ -67,17 +67,32 @@ sudo apt install linux-headers-$(uname -r)
 .RE
 .PP
 The release is
-.IB x.y.z +debNN-hddesktop id -amd64\fR,
+.IB x.y.z +debNN-hddesktop- id - key -amd64\fR,
 such as
-.BR 7.2.12+deb14-hddesktop1a2b3c-amd64 ,
+.BR 6.12.122+deb13-hddesktop-6adb5f-7a6e-amd64 ,
 where
-.I id
-comes from the versions of
+.IR id ,
+the input id, comes from the versions of
 .BR linux ,
 .B zfs-linux
 and
-.BR hd-kernel-desktop .
-A new build has a new release, so it installs next to the kernel that runs.
+.B hd-kernel-desktop
+and the files the packages are made of, and
+.I key
+is the first four hex digits of the key that the build signs the modules
+with, as
+.BR modinfo (8)
+shows it in
+.BR sig_key .
+Every build makes a new key, so every build has a release of its own, also
+two builds of the same sources: it installs next to the kernel that runs, and
+apt never pairs the kernel of one build with the ZFS module of another.
+The version of
+.B hd-kernel-desktop
+ends in
+.BI +b YYYYMMDDHHMM\fR,
+the UTC time of the build, so of two builds of the same sources the newer one
+is installed.
 .PP
 Every build signs the modules of the kernel and the ZFS module with a key it
 makes for the build and then throws away; the kernel trusts that key and no

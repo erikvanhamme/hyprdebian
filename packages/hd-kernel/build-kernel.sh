@@ -21,23 +21,29 @@
 #   linux-headers-<release>_<version>_amd64.deb   the headers of the kernel, for DKMS, which
 #                                                 nothing depends on
 #
-# PACKAGE is one of those four. The release is <x.y.z>+debNN-<TAG><id>-amd64: debNN as in the
-# release of the kernel of Debian, with its .N when it has one, such as deb13.1, TAG hd for
-# hd-kernel, hdvm for hd-kernel-vm, hdserver for hd-kernel-server and hddesktop for
-# hd-kernel-desktop, and <id> six hex digits of a sha256 of everything the packages are made of:
-# the versions of linux, zfs-linux and PACKAGE, this script, the patches of HyprDebian that the
-# sources get, the shared layer of the Dockerfile of the build image, in /Dockerfile, the templates
-# of zfs-modules, of the parts of the maintainer scripts of linux-image and of the postinst of
-# PACKAGE, the control file, the man page and the keep list of PACKAGE, and in the mode test the
-# modules in /lsmod. Every build signs the modules with a key of its own, so a build of anything
-# else also gets another release: it installs next to the kernel that runs, whose modules stay
-# signed with the key it trusts.
+# PACKAGE is one of those four. The release is <x.y.z>+debNN-<TAG>-<id>-<key>-amd64, such as
+# 6.12.122+deb13-hdvm-6adb5f-7a6e-amd64 (ADR 0014): debNN as in the release of the kernel of
+# Debian, with its .N when it has one, such as deb13.1; TAG hd for hd-kernel, hdvm for
+# hd-kernel-vm, hdserver for hd-kernel-server and hddesktop for hd-kernel-desktop, with test after
+# it in the mode test; <id>, the input id, six hex digits of a sha256 of everything the packages
+# are made of: the versions of linux, zfs-linux and PACKAGE, this script, the patches of HyprDebian
+# that the sources get, the shared layer of the Dockerfile of the build image, in /Dockerfile, the
+# templates of zfs-modules, of the parts of the maintainer scripts of linux-image and of the
+# postinst of PACKAGE, the control file, the man page and the keep list of PACKAGE, and in the mode
+# test the modules in /lsmod; and <key> the first four hex digits, lower case, of the key
+# identifier of the module signing key of the build, as modinfo shows it in sig_key: the serial
+# of its certificate. Every build signs the modules with a key of its own, so every build gets a
+# release of its own, also two builds of the same sources: it installs next to the kernel that
+# runs, whose modules stay signed with the key it trusts, and apt can never pair the kernel of one
+# build with the ZFS module of another. The version of PACKAGE ends in +b<UTC time of the build>,
+# YYYYMMDDHHMM, so of two builds of the same sources apt installs the newer.
 #
 # A build only builds when it has to. Once it knows the versions, those of the fallback below
-# too, and so the release: when /out already has the four packages of the release, it stops
-# there: they only get there at the end of a build that went through. A make clean removes them,
-# and with them the reason to skip. Otherwise, when /cache has them, it copies them from there.
-# Only then does it build, and first removes the packages of other releases from /out.
+# too, and so the input id: when /out already has the packages of a build of that id, it stops
+# there. /out/build-id says which: the input id, the release and the four packages, written
+# only at the end of a build that went through. A make clean removes them, and with them the
+# reason to skip. Otherwise, when /cache has a build of the id, it copies its packages from
+# there. Only then does it build, and first removes the packages of other builds from /out.
 #
 # A suite whose linux is newer than its zfs-linux supports, the Linux-Maximum of the META of ZFS
 # with the patches of Debian, builds the newest linux that Debian uploaded to the suite and that
@@ -81,8 +87,9 @@
 # The config is that of Debian, with these changes:
 #   - with KEEP, the keep list of PACKAGE, only the modules it keeps (make localmodconfig)
 #   - the kernel trusts no keys of Debian, and every module, zfs.ko too, is signed with a key that
-#     the build makes in certs/signing_key.pem and removes once zfs.ko is signed
-#   - the kernel release ends in the suffix above, set as CONFIG_LOCALVERSION
+#     the build makes in certs/signing_key.pem and certs/signing_key.x509 before it sets the
+#     release, and removes once zfs.ko is signed
+#   - the kernel release ends in the suffix above, set as CONFIG_LOCALVERSION once the key is made
 #   - FAT, VFAT and the code page 437 and ASCII tables, the defaults of the mount of the ESP, are
 #     built in (ESP_OPTIONS), so the ESP mounts without a module of the root, also with a kernel
 #     whose modules a rollback of the root removed. They are built in before make localmodconfig,
@@ -129,11 +136,12 @@
 #           hashes neither the directory of the build nor the paths below /work, so a new
 #           version of linux, whose sources and trees have the same paths, compiles from it what
 #           it did not change
-#   /out    the packages, kept for the next build, which skips the build when they are those of
-#           its release
-#   /cache  only with HD_KERNEL_CACHE in the Makefile: the packages of earlier builds, in
-#           <PACKAGE>/<suite>/<release>; a build of a release that is there copies its packages
-#           instead
+#   /out    the packages and their build-id, kept for the next build, which skips the build
+#           when they are of its input id
+#   /cache  only with HD_KERNEL_CACHE in the Makefile: the packages of the last build of each
+#           package and suite, with its build-id, in <PACKAGE>/<suite>/<id>; a build of an input
+#           id that is there copies its packages instead, with the release and the build time of
+#           the build it copies
 #   /lsmod  only in the mode test: the modules, as lsmod prints them
 #
 # HD_VERSION is the version of PACKAGE, SUITE the suite, JOBS the number of jobs, TREE the
@@ -533,58 +541,66 @@ fi
 ID="$(printf '%s %s %s\n%s\n' "${KERNEL_VERSION}" "${ZFS_VERSION}" "${HD_VERSION}" "${inputs}" \
   | sha256sum | cut -c1-6)"
 if [[ "${MODE}" == "test" ]]; then
-  ID="test${ID}"
+  TAG="${TAG}test"
 fi
-LOCALVERSION_SUFFIX="${DEBNN}-${TAG}${ID}-amd64"
-RELEASE="${UPSTREAM}${LOCALVERSION_SUFFIX}"
 KERNEL_DEB_VERSION="${KERNEL_VERSION}+hd${HD_VERSION}"
 ZFS_DEB_VERSION="${ZFS_VERSION}+hd${HD_VERSION}"
-# PACKAGE goes up with each of the three versions, so it pulls in every new build.
-META_DEB_VERSION="${KERNEL_VERSION}+hd${HD_VERSION}+zfs${ZFS_VERSION//-/.}"
 # The sources, and the directory of this build with its kernel tree. Their paths do not change
 # with the versions.
 KERNEL_DIR=/work/src/linux
 ZFS_DIR=/work/src/zfs-linux
 BUILD_DIR="/work/${TREE}"
 OBJ_DIR="${BUILD_DIR}/linux"
-PACKAGES=(
-  "linux-image-${RELEASE}_${KERNEL_DEB_VERSION}_amd64.deb"
-  "linux-headers-${RELEASE}_${KERNEL_DEB_VERSION}_amd64.deb"
-  "zfs-modules-${RELEASE}_${ZFS_DEB_VERSION}_amd64.deb"
-  "${PACKAGE}_${META_DEB_VERSION}_amd64.deb"
-)
 CACHE="/cache/${PACKAGE}/${SUITE}"
+# What a directory of packages has besides them: the input id, the release and the packages of
+# the build, see the top.
+BUILD_ID=build-id
 
-echo "--> ${PACKAGE} of ${SUITE}: linux ${KERNEL_VERSION}, zfs-linux ${ZFS_VERSION}, release ${RELEASE}"
+echo "--> ${PACKAGE} of ${SUITE}: linux ${KERNEL_VERSION}, zfs-linux ${ZFS_VERSION}, input id ${ID}"
 
-# True when the directory $1 has the four packages of the release.
-has_packages() {
-  local package
-  for package in "${PACKAGES[@]}"; do
-    if [[ ! -f "$1/${package}" ]]; then
-      return 1
-    fi
-  done
-  return 0
+# Prints the release of the build of the input id in the directory $1, from its build-id; fails
+# when there is none, or when one of its packages is missing.
+built_release() {
+  local key value release="" found=""
+  if [[ ! -f "$1/${BUILD_ID}" ]]; then
+    return 1
+  fi
+  while read -r key value; do
+    case "${key}" in
+      id) found="${value}" ;;
+      release) release="${value}" ;;
+      package)
+        if [[ ! -f "$1/${value}" ]]; then
+          return 1
+        fi
+        ;;
+    esac
+  done < "$1/${BUILD_ID}"
+  if [[ "${found}" != "${ID}" || -z "${release}" ]]; then
+    return 1
+  fi
+  echo "${release}"
 }
 
-if has_packages /out; then
-  echo "--> The packages of ${RELEASE} are built already."
+if release="$(built_release /out)"; then
+  echo "--> The packages of ${ID} are built already, release ${release}."
   exit 0
 fi
 
-if [[ -d /cache ]] && has_packages "${CACHE}/${RELEASE}"; then
-  echo "--> Copying the packages of ${RELEASE} from the cache..."
-  rm -f /out/*.deb
-  for package in "${PACKAGES[@]}"; do
-    install -m 0644 "${CACHE}/${RELEASE}/${package}" /out/
+if [[ -d /cache ]] && release="$(built_release "${CACHE}/${ID}")"; then
+  echo "--> Copying the packages of ${ID}, release ${release}, from the cache..."
+  rm -f /out/*.deb "/out/${BUILD_ID}"
+  for package in $(sed -n 's/^package //p' "${CACHE}/${ID}/${BUILD_ID}"); do
+    install -m 0644 "${CACHE}/${ID}/${package}" /out/
   done
+  # The build-id last, as at the end of a build.
+  install -m 0644 "${CACHE}/${ID}/${BUILD_ID}" /out/
   exit 0
 fi
 
 mkdir -p "${BUILD_DIR}"
 
-rm -f /out/*.deb
+rm -f /out/*.deb "/out/${BUILD_ID}"
 
 get_source linux "${KERNEL_VERSION}"
 
@@ -665,7 +681,7 @@ fi
   --set-str SYSTEM_REVOCATION_KEYS "" \
   -e MODULE_SIG -e MODULE_SIG_ALL \
   --set-str MODULE_SIG_KEY "certs/signing_key.pem" \
-  --set-str LOCALVERSION "${LOCALVERSION_SUFFIX}" \
+  --set-str LOCALVERSION "" \
   -d LOCALVERSION_AUTO
 kmake olddefconfig
 
@@ -686,18 +702,43 @@ if [[ -n "${missing}" ]]; then
   exit 1
 fi
 
-# A new key for every build: the key of a build that failed before it was removed is removed now,
-# so the build makes another.
-rm -f certs/signing_key.pem certs/signing_key.x509
-
-echo "--> Building the kernel..."
-# make bindeb-pkg puts the packages next to the kernel tree, in the directory of the build.
-rm -f "${BUILD_DIR}"/*.deb "${BUILD_DIR}"/*.buildinfo "${BUILD_DIR}"/*.changes
 export CCACHE_DIR=/ccache CCACHE_MAXSIZE="${CCACHE_SIZE}" CCACHE_NOHASHDIR=true CCACHE_BASEDIR=/work
 # The statistics at the end are those of this build.
 ccache --zero-stats > /dev/null
 export DEBFULLNAME="${MAINTAINER_NAME}" DEBEMAIL="${MAINTAINER_EMAIL}"
 export KBUILD_BUILD_USER=hyprdebian KBUILD_BUILD_HOST="${PACKAGE}"
+
+# A new key for every build, made before the release is set, as the release has its identifier:
+# the key of an earlier build, or of a build that failed before it was removed, is removed now,
+# and make of the directory certs makes certs/signing_key.pem and certs/signing_key.x509 as the
+# build of the kernel would, by the rules of the kernel, so that build keeps them.
+echo "--> Making the module signing key of this build..."
+rm -f certs/signing_key.pem certs/signing_key.x509
+kmake -j"${JOBS}" CC="ccache gcc" certs/
+# The identifier of the key that modinfo shows in sig_key, by which the kernel finds the key of a
+# signature: the serial of the certificate, as sign-file puts the issuer and serial in it.
+KEY_ID="$(openssl x509 -inform DER -in certs/signing_key.x509 -noout -serial | sed 's/^serial=//')"
+KEY="$(tr 'A-F' 'a-f' <<< "${KEY_ID:0:4}")"
+if [[ ! "${KEY}" =~ ^[0-9a-f]{4}$ ]]; then
+  echo "The serial of certs/signing_key.x509 is not hex: ${KEY_ID}" >&2
+  exit 1
+fi
+
+LOCALVERSION_SUFFIX="${DEBNN}-${TAG}-${ID}-${KEY}-amd64"
+RELEASE="${UPSTREAM}${LOCALVERSION_SUFFIX}"
+# The time of the build, which the version of PACKAGE ends in, so the newest build of the same
+# sources wins.
+BUILD_TIME="$(date -u +%Y%m%d%H%M)"
+# PACKAGE goes up with each of the three versions, so it pulls in every new build, and with the
+# time of the build, so it pulls in the newest build of the same versions.
+META_DEB_VERSION="${KERNEL_VERSION}+hd${HD_VERSION}+zfs${ZFS_VERSION//-/.}+b${BUILD_TIME}"
+echo "--> Release ${RELEASE}, ${PACKAGE} ${META_DEB_VERSION}"
+"${KERNEL_DIR}/scripts/config" --file .config --set-str LOCALVERSION "${LOCALVERSION_SUFFIX}"
+kmake olddefconfig
+
+echo "--> Building the kernel..."
+# make bindeb-pkg puts the packages next to the kernel tree, in the directory of the build.
+rm -f "${BUILD_DIR}"/*.deb "${BUILD_DIR}"/*.buildinfo "${BUILD_DIR}"/*.changes
 # Not the package of the debug info, linux-image-<release>-dbg, which goes nowhere: it takes an
 # objcopy of every module, one after the other, and a compression of gigabytes.
 export DEB_BUILD_PROFILES="pkg.linux-upstream.nokerneldbg"
@@ -820,6 +861,12 @@ for module in "${stage}${moddir}"extra/zfs/*.ko; do
   strip --strip-debug "${module}"
   "${OBJ_DIR}/scripts/sign-file" sha256 "${OBJ_DIR}/certs/signing_key.pem" \
     "${OBJ_DIR}/certs/signing_key.x509" "${module}"
+  # The release names the key that modinfo shows, which hd-bootloader-update compares.
+  sig_key="$(modinfo -F sig_key "${module}" | tr -d ':' | tr 'A-F' 'a-f')"
+  if [[ "${sig_key:0:4}" != "${KEY}" ]]; then
+    echo "${module##*/} is signed with the key ${sig_key}, not one that starts with ${KEY}" >&2
+    exit 1
+  fi
 done
 rm -f "${OBJ_DIR}/certs/signing_key.pem"
 
@@ -847,17 +894,27 @@ dpkg-deb --root-owner-group --build "${stage}" "${meta_deb}"
 # The kernel tree is whole now.
 rm -f "${OBJ_DIR}.building"
 
-# The packages go to /out last, so a build that stops halfway leaves none there.
+# The packages go to /out last, and their build-id after them, so a build that stops halfway
+# leaves none that a later build takes for its own.
 echo "--> Copying the packages to /out..."
 install -m 0644 "${image_deb}" "${headers_deb}" "${zfs_deb}" "${meta_deb}" /out/
+{
+  echo "id ${ID}"
+  echo "release ${RELEASE}"
+  for deb in "${image_deb}" "${headers_deb}" "${zfs_deb}" "${meta_deb}"; do
+    echo "package ${deb##*/}"
+  done
+} > "${BUILD_DIR}/${BUILD_ID}"
+install -m 0644 "${BUILD_DIR}/${BUILD_ID}" /out/
 
-# Into a directory of another name first, so the cache never has a release with only some of its
-# packages.
+# Into a directory of another name first, so the cache never has a build with only some of its
+# packages. It keeps only the last build of the package and suite.
 if [[ -d /cache ]]; then
-  echo "--> Storing the packages of ${RELEASE} in the cache..."
+  echo "--> Storing the packages of ${ID}, release ${RELEASE}, in the cache..."
   rm -rf "${CACHE}.new"
-  install -d "${CACHE}.new/${RELEASE}"
-  install -m 0644 "${image_deb}" "${headers_deb}" "${zfs_deb}" "${meta_deb}" "${CACHE}.new/${RELEASE}/"
+  install -d "${CACHE}.new/${ID}"
+  install -m 0644 "${image_deb}" "${headers_deb}" "${zfs_deb}" "${meta_deb}" \
+    "${BUILD_DIR}/${BUILD_ID}" "${CACHE}.new/${ID}/"
   rm -rf "${CACHE}"
   mv "${CACHE}.new" "${CACHE}"
 fi

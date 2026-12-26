@@ -13,7 +13,7 @@ The network protocols SCTP and TIPC, which the kernel loads when any user opens 
 ## The packages
 `make deb` builds four packages for each suite, `trixie` and `unstable`, each only for the repository of its suite: `linux-image-<release>`, `zfs-modules-<release>` and `linux-headers-<release>`, as for [hd-kernel](hd-kernel.md#the-packages), and `hd-kernel-vm`, which depends on the exact versions of the kernel and its ZFS module and installs the man page `man hd-kernel-vm`.
 
-The release is `<x.y.z>+debNN-hdvm<id>-amd64`, such as `7.2.12+deb14-hdvm1a2b3c-amd64`, where `<id>` comes from the versions of `linux`, `zfs-linux` and `hd-kernel-vm`, the files that `hd-kernel` builds with, and `deb/`, `man/` and `keep-modules` of the package directory.
+The release is `<x.y.z>+debNN-hdvm-<id>-<key>-amd64`, such as `6.12.122+deb13-hdvm-6adb5f-7a6e-amd64`, as for [hd-kernel](hd-kernel.md#the-packages): the input id `<id>` comes from the versions of `linux`, `zfs-linux` and `hd-kernel-vm`, the files that `hd-kernel` builds with, and `deb/`, `man/` and `keep-modules` of the package directory, and `<key>` from the module signing key of the build, so every build has a release of its own. The version of `hd-kernel-vm` ends in the UTC time of the build, so the newest build wins.
 
 ## Switching
 In a virtual machine with `hd-base`:

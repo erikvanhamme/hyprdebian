@@ -26,18 +26,23 @@
 #                               the headers of the kernel, for DKMS,
 #                               which nothing depends on
 #               with the control files and maintainer scripts in deb/. The
-#               release is <x.y.z>+debNN-hd<id>-amd64, <id> from the versions
-#               of linux, zfs-linux and hd-kernel; the versions of the
-#               packages are those of linux and zfs-linux with +hd and the
-#               version of version.json. Raise it for every change of the
-#               packages. The release also changes with build-kernel.sh and
-#               the files in deb/ and man/, so it says what the packages are
-#               made of: a suite whose packages of that release are in
-#               build/<suite> already is not built again, until make clean
-#               removes them. That costs a container start and an apt update
-#               per suite. With HD_KERNEL_CACHE set to a directory, a suite
-#               whose release is already built there is copied from it
-#               instead of built, and every build is stored there.
+#               release is <x.y.z>+debNN-hd-<id>-<key>-amd64, such as
+#               6.12.122+deb13-hd-6adb5f-7a6e-amd64 (ADR 0014): <id>, the
+#               input id, from the versions of linux, zfs-linux and
+#               hd-kernel, build-kernel.sh and the files in deb/ and man/, so
+#               it says what the packages are made of; <key> from the module
+#               signing key that every build makes anew, so every build has a
+#               release of its own. The versions of the packages are those of
+#               linux and zfs-linux with +hd and the version of version.json,
+#               and that of hd-kernel ends in +b<UTC time of the build>, so
+#               the newest build wins. Raise version.json for every change of
+#               the packages. A suite whose packages of the same input id are
+#               in build/<suite> already, by its build-id, is not built
+#               again, until make clean removes them. That costs a container
+#               start and an apt update per suite. With HD_KERNEL_CACHE set to
+#               a directory, a suite whose input id is already built there is
+#               copied from it instead of built, and every build is stored
+#               there.
 #   make deb-<suite>
 #               build the packages of one suite
 #   make deb-path
@@ -54,7 +59,7 @@
 #               build the packages of unstable quicker, into build/test: with
 #               only the modules in LSMOD (the output of lsmod on the test vm
 #               by default, see make localmodconfig) and without debug info;
-#               the release has hdtest<id>. Only for trying out on the test
+#               the release has hdtest-<id>-<key>. Only for trying out on the test
 #               vm, never for a repository.
 #   make clean  remove build/, with the work of every kernel package when
 #               HD_KERNEL_WORK is not set

@@ -4,8 +4,8 @@
 #   PACKAGE   the package that depends on the kernel and its ZFS module; the package directory
 #             has its control file in deb/$(PACKAGE)/control and its man page in
 #             man/$(PACKAGE).7
-#   TAG       what the release of the kernel has in front of its id:
-#             <x.y.z>+debNN-$(TAG)<id>-amd64
+#   TAG       what the release of the kernel has in front of its build part:
+#             <x.y.z>+debNN-$(TAG)-<id>-<key>-amd64, see build-kernel.sh
 #   KEEP      the file of the package directory with the modules that the kernel keeps of the
 #             config of Debian, see build-kernel.sh; empty to keep them all
 #

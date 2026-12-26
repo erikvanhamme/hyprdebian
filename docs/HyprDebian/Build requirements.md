@@ -65,7 +65,7 @@ The test binaries and the tryouts are compiled in the build image of the suite o
 | `make test` of `hd-base`, its C++ tests | Unstable, for the libstdc++ of unstable (`libstdc++6`), and `libmd4c0`, which `hd-base` brings along on a HyprDebian system. |
 | `make test` of `hd-repo` | `python3`, and for the update and its signatures `gpg` (gnupg), `sqv`, `dpkg-deb` and `apt-ftparchive` (apt-utils), without which those tests are skipped. |
 | `make test` of `hd-backup` | `python3`, and `blockwrite`, compiled on trixie, runs with the libc6 of trixie or unstable. Some tests are skipped without `tar`, without `age`, without `unshare` (util-linux) and working unprivileged user namespaces, or when they run as root. |
-| `make test` of `hd-bootloader` | `python3`, only the standard library, and `test_table` and `test_inflate`, compiled on trixie, run with the libc6 of trixie or unstable. |
+| `make test` of `hd-bootloader` | `python3`, only the standard library, and `test_table` and `test_inflate`, compiled on trixie, run with the libc6 of trixie or unstable. The tests of the check of the keys of the ZFS module need `openssl` and `modinfo` (kmod), and are skipped without them. |
 | `make test` of `hd-screensavers` | Unstable, for the libstdc++ of unstable (`libstdc++6`). The tests need no Wayland or Vulkan. |
 | `make all` in `menu/` and `message/` of `hd-desktop` | Unstable, with `libwayland-client0`, `libxkbcommon0`, `libcairo2` and `librsvg2-2`, and a Wayland session to show them in. |
 | `make all` in `pipes/` and `logo/` of `hd-screensavers` | Unstable, with `libwayland-client0`, `libvulkan1` and a Vulkan driver, as `mesa-vulkan-drivers`, and a Wayland session. |

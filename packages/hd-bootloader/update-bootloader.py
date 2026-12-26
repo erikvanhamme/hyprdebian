@@ -38,8 +38,10 @@ writes, below the directory given with --esp (default: /boot/efi):
                               multi-profile UKIs (mkuki.py) of the 4 most
                               recent kernels in /boot with a ZFS module;
                               HyprDebian-Kernel-x.y.z-<build>.efi for a
-                              kernel of hd-kernel, whose release has
-                              -<build>, such as -hdvm1a2b3c
+                              kernel of hd-kernel, with the build part of
+                              its release, such as hdvm-6adb5f-7a6e of
+                              6.12.122+deb13-hdvm-6adb5f-7a6e-amd64, or
+                              hdvm6adb5f of a release of the old form
 
 The menu has a row per profile of each of those kernels, newest kernel
 first. With the labels and the file names in assets.efi, Secure Boot covers
@@ -84,6 +86,18 @@ is never built again, as a new initrd would not have the module, and its rows
 come below those of the other kernels, in the slots that they leave. Other
 HyprDebian-Kernel-*.efi files in EFI/Linux are removed.
 
+The kernel refuses a module that is not signed with its own key under
+Secure Boot, and then the initrd cannot load ZFS. So before it writes the
+UKI of a kernel of hd-kernel, one whose ZFS module comes from the package
+zfs-modules-<release>, the key that spl.ko and zfs.ko of that package are
+signed with, as modinfo shows it in sig_key, is compared with that of a
+module of linux-image-<release>, by the file lists of dpkg in --dpkg-info.
+When they differ, the UKI of that kernel is not written: a UKI of it already
+on the ESP stays as it is, in its place in the menu, everything else is
+written, and the script fails with a message that names the release and
+the keys, so the apt run that called it fails too. The ZFS module of DKMS,
+signed with the DKMS MOK, is not checked: its key differs on purpose.
+
 Config keys of every frontend:
 
     frontend        what shows the menu: graphical, or text for the text
@@ -112,8 +126,8 @@ still signed again when it does not verify with the db certificate, as after
 the keys were generated or replaced. Without the keys the files are written
 unsigned, with a message saying so.
 
-Needs systemd-ukify, and for the UKIs systemd-boot-efi. Signing needs
-sbsigntool. The graphical frontend
+Needs systemd-ukify, and for the UKIs systemd-boot-efi; modinfo of kmod
+for the check of the keys. Signing needs sbsigntool. The graphical frontend
 needs python3-pil and fontconfig.
 
 The packages hd-bootloader-gfx (graphical) and hd-bootloader-txt (text) install
@@ -307,16 +321,77 @@ def uki_name(version):
 
     HyprDebian-Kernel-x.y.z.efi for a kernel of Debian, such as
     7.2.10+deb14-amd64, and HyprDebian-Kernel-x.y.z-<build>.efi for one of
-    hd-kernel, such as HyprDebian-Kernel-7.2.10-hdvm1a2b3c.efi for
-    7.2.10+deb14-hdvm1a2b3c-amd64. Every build has its own name, so a new
+    hd-kernel, <build> everything between +debNN- and -amd64: such as
+    HyprDebian-Kernel-6.12.122-hdvm-6adb5f-7a6e.efi for
+    6.12.122+deb13-hdvm-6adb5f-7a6e-amd64, and for a release of the old
+    form, HyprDebian-Kernel-6.12.122-hdvm6adb5f.efi for
+    6.12.122+deb13-hdvm6adb5f-amd64. Every build has its own name, so a new
     build or another kind of kernel does not replace the UKI of the one that
     runs, and the menu tells them apart.
     """
     short = version.split("+")[0].split("-")[0]
-    build = re.search(r"-(hd[^-]*)", version)
+    build = re.search(r"-(hd.*?)(?:-amd64)?$", version)
     if build:
         return f"{UKI_PREFIX}{short}-{build.group(1)}.efi"
     return f"{UKI_PREFIX}{short}.efi"
+
+
+def modinfo():
+    """The path of modinfo, also when PATH does not have the sbin directories."""
+    found = shutil.which("modinfo") or shutil.which("modinfo", path="/usr/sbin:/sbin")
+    if found is None:
+        sys.exit("modinfo is missing; install kmod to check the keys of the ZFS modules")
+    return found
+
+
+def sig_key(module):
+    """The identifier of the key that the module file is signed with, as modinfo shows it; "" when unsigned."""
+    result = subprocess.run([modinfo(), "-F", "sig_key", module], capture_output=True, text=True)
+    if result.returncode != 0:
+        sys.exit(f"{module}: modinfo cannot read it: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def package_modules(dpkg_info, package):
+    """The modules, *.ko and compressed ones, in the file list of the installed package; None when it has none."""
+    listing = dpkg_info / f"{package}.list"
+    if not listing.is_file():
+        return None
+    return [Path(line) for line in listing.read_text().splitlines() if re.search(r"\.ko(\.[a-z]+)?$", line)]
+
+
+def key_mismatch(version, dpkg_info):
+    """Why the UKI of the kernel version must not be written, or None when it may.
+
+    Only a kernel of hd-kernel is checked, whose spl.ko and zfs.ko come from
+    the package zfs-modules-<version>: they must be signed with the key of the
+    modules of linux-image-<version>, or the kernel refuses them under Secure
+    Boot. A ZFS module of DKMS is signed with the DKMS MOK on purpose.
+    """
+    zfs = package_modules(dpkg_info, f"zfs-modules-{version}")
+    if zfs is None:
+        return None
+    zfs = [module for module in zfs if module.name.split(".")[0] in ("spl", "zfs")]
+    own = None
+    for module in package_modules(dpkg_info, f"linux-image-{version}") or []:
+        if module.is_file():
+            own = sig_key(module)
+            if own:
+                break
+    if not own:
+        return f"{version}: no module of linux-image-{version} is signed, to compare the ZFS module with"
+    wrong = []
+    for module in zfs:
+        key = sig_key(module)
+        if key != own:
+            wrong.append(f"{module.name} with {key or 'no key'}")
+    if not wrong:
+        return None
+    return (
+        f"{version}: the ZFS module of zfs-modules-{version} is signed with another key than the "
+        f"kernel: {', '.join(wrong)}, the modules of linux-image-{version} with {own}; under Secure "
+        "Boot the kernel does not load it"
+    )
 
 
 def same_efi(a, b):
@@ -381,11 +456,13 @@ def written(signing):
     return "unsigned" if signing is None else "signed"
 
 
-def build_ukis(config, frontend, esp, kernels, signing):
+def build_ukis(config, frontend, esp, kernels, signing, refused):
     """Writes the UKIs of the kernels that changed, signed if signing. Returns their file names, newest first.
 
     The arguments that the frontend adds to the command lines come before
-    those of extra, so that extra can override them.
+    those of extra, so that extra can override them. A kernel in refused
+    gets no UKI: the one on the ESP, if any, stays as it is, signed again
+    as in keep_ukis when it does not verify with the db key.
     """
     linux = esp / "EFI" / "Linux"
     linux.mkdir(parents=True, exist_ok=True)
@@ -402,8 +479,18 @@ def build_ukis(config, frontend, esp, kernels, signing):
     names = []
     for version, vmlinuz, initrd in kernels:
         name = uki_name(version)
-        names.append(name)
         target = linux / name
+        if version in refused:
+            if target.is_file():
+                if signing is not None and not signed_with(target, signing):
+                    sign(target, signing)
+                    print(f"Signed {target}", flush=True)
+                print(f"Keeping {target} as it is: the UKI of {version} is not written", flush=True)
+                names.append(name)
+            else:
+                print(f"No UKI of {version}", flush=True)
+            continue
+        names.append(name)
         temporary = linux / f".{name}.tmp"
         try:
             subprocess.run(
@@ -599,6 +686,13 @@ def main():
         default=Path("/etc/hyprdebian/secboot/db.crt"),
         help="PEM certificate of the db key (default: /etc/hyprdebian/secboot/db.crt)",
     )
+    parser.add_argument(
+        "--dpkg-info",
+        type=Path,
+        default=Path("/var/lib/dpkg/info"),
+        help="where the file lists of the installed packages are, to compare the keys of the modules "
+        "(default: /var/lib/dpkg/info)",
+    )
     args = parser.parse_args()
 
     config, frontend = load_config(args.config)
@@ -621,10 +715,18 @@ def main():
     kernels = find_kernels(args.boot_dir, args.modules_dir)
     if not kernels:
         sys.exit(f"no kernels with an initrd and a ZFS module found in {args.boot_dir}")
-    uki_names = build_ukis(config, frontend, args.esp, kernels, signing)
+    refused = {}
+    for version, _, _ in kernels:
+        problem = key_mismatch(version, args.dpkg_info)
+        if problem is not None:
+            print(problem, file=sys.stderr, flush=True)
+            refused[version] = problem
+    uki_names = build_ukis(config, frontend, args.esp, kernels, signing, refused)
     # The module in a kept UKI is signed with the DKMS MOK.
     if mok:
         uki_names += keep_ukis(args.esp, args.boot_dir, args.modules_dir, uki_names, signing)
+    if not uki_names:
+        sys.exit("no UKI to put in the menu; the ESP is left as it is")
     rows = menu_rows(uki_names)
 
     # 2. The assets: the config, the menu rows, the DKMS MOK when there is
@@ -654,6 +756,10 @@ def main():
         if path.exists():
             path.unlink()
             print(f"Removed {path}", flush=True)
+
+    if refused:
+        sys.exit(f"Not written, as the ZFS module is signed with another key than its kernel: the UKI of "
+                 f"{', '.join(refused)}")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-.TH HD-BOOTLOADER-UPDATE 8 "October 2026" "hd-bootloader" "HyprDebian"
+.TH HD-BOOTLOADER-UPDATE 8 "December 2026" "hd-bootloader" "HyprDebian"
 .SH NAME
 hd-bootloader-update \- write the hyprdebian bootloader and its UKIs to an EFI system partition
 .SH SYNOPSIS
@@ -30,8 +30,17 @@ with a ZFS module, with a normal and a ZFS recovery profile;
 .I HyprDebian\-Kernel\-x.y.z\-build.efi
 for a kernel of
 .BR hd-kernel (7),
-with the build as in its release, such as
-.BR hdvm1a2b3c .
+with the build part of its release, everything between
+.BI + debNN \-
+and
+.BR \-amd64 :
+.B hdvm\-6adb5f\-7a6e
+for
+.BR 6.12.122+deb13\-hdvm\-6adb5f\-7a6e\-amd64 ,
+or
+.B hdvm6adb5f
+for a release of the old form,
+.BR 6.12.122+deb13\-hdvm6adb5f\-amd64 .
 A kernel without a ZFS module in
 .IR /lib/modules/ version,
 built in or as
@@ -41,6 +50,28 @@ When the ESP already has a UKI of such a kernel, it stays as it is, as long as t
 .I /boot
 and there is a DKMS MOK: its initrd holds the ZFS module.
 Its rows come below those of the other kernels, in the slots that they leave.
+.PP
+Before it writes the UKI of a kernel of
+.BR hd-kernel (7),
+one whose ZFS module comes from the package
+.BI zfs\-modules\- release\fR,
+it compares the key that
+.I spl.ko
+and
+.I zfs.ko
+of that package are signed with, the
+.B sig_key
+of
+.BR modinfo (8),
+with that of a module of
+.BI linux\-image\- release\fR,
+by the file lists of dpkg.
+Under Secure Boot the kernel refuses a module signed with another key, and the initrd then cannot load ZFS.
+When the keys differ, it writes no UKI of that kernel: a UKI of it already on the ESP stays as it is, in its
+place in the menu.
+It writes everything else, and then fails with a message that names the release and the keys, so the apt run
+that called it fails too.
+The ZFS module of DKMS, signed with the DKMS MOK, is not checked.
 .PP
 See
 .BR hd-bootloader (7)
@@ -93,6 +124,12 @@ Where the modules of the kernels are, to find their ZFS module;
 .I /lib/modules
 by default.
 .TP
+.BI \-\-dpkg\-info " dir"
+Where the file lists of dpkg of the installed packages are, to find the modules of a kernel and of its ZFS
+module for the check of their keys;
+.I /var/lib/dpkg/info
+by default.
+.TP
 .BI \-\-mok " file"
 The certificate of the DKMS MOK, DER or PEM;
 .I /var/lib/dkms/mok.pub
@@ -124,7 +161,8 @@ by default.
 .BR \-h ", " \-\-help
 Show the help and exit.
 .SH EXIT STATUS
-0 when the ESP was written, not 0 on an error.
+0 when the ESP was written, not 0 on an error, and when a kernel got no UKI as its ZFS module is signed
+with another key than the kernel.
 .SH EXAMPLES
 Update the ESP in
 .IR /boot/efi :
@@ -142,6 +180,7 @@ hd-bootloader-update \-\-esp /boot/efi2
 .SH SEE ALSO
 .BR hd-bootloader (7),
 .BR hd-secboot (7),
+.BR modinfo (8),
 .BR ukify (1),
 .BR sbsign (1)
 .SH AUTHOR

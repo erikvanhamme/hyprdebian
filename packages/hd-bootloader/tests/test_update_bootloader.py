@@ -1,0 +1,226 @@
+# Tests for update-bootloader.py, hd-bootloader-update: the names of the UKIs, and the check that
+# the ZFS module of a kernel of hd-kernel is signed with the key of the kernel, on modules that
+# the tests make and sign with openssl as sign-file does. The check needs openssl and modinfo of
+# kmod, and is skipped without them.
+
+import importlib.machinery
+import importlib.util
+import os
+import shutil
+import struct
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parent.parent / "update-bootloader.py"
+
+
+def load_update_bootloader():
+    # update-bootloader.py has a - in its name, so the loader is given explicitly.
+    loader = importlib.machinery.SourceFileLoader("update_bootloader", str(SCRIPT))
+    spec = importlib.util.spec_from_loader("update_bootloader", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+ub = load_update_bootloader()
+
+HAS_TOOLS = shutil.which("openssl") is not None and (
+    shutil.which("modinfo") or shutil.which("modinfo", path="/usr/sbin:/sbin")) is not None
+
+
+def elf(modinfo):
+    """A small ELF64 relocatable file with a .modinfo section, which modinfo reads as a module."""
+    shstrtab = b"\0.modinfo\0.shstrtab\0"
+    modinfo_offset = 64
+    shstrtab_offset = modinfo_offset + len(modinfo)
+    headers_offset = (shstrtab_offset + len(shstrtab) + 7) & ~7
+    data = b"\x7fELF" + bytes([2, 1, 1, 0]) + bytes(8)
+    data += struct.pack("<HHIQQQIHHHHHH", 1, 62, 1, 0, 0, headers_offset, 0, 64, 0, 0, 64, 3, 2)
+    data += modinfo + shstrtab
+    data += bytes(headers_offset - len(data))
+
+    def header(name, kind, offset, size):
+        return struct.pack("<IIQQQQIIQQ", name, kind, 2 if kind == 1 else 0, 0, offset, size, 0, 0, 1, 0)
+
+    return data + bytes(64) + header(1, 1, modinfo_offset, len(modinfo)) + header(10, 3, shstrtab_offset, len(shstrtab))
+
+
+class Key:
+    """A key and certificate made with openssl, as the build of a kernel makes them."""
+
+    def __init__(self, directory, name):
+        self.key = directory / f"{name}.key"
+        self.cert = directory / f"{name}.crt"
+        subprocess.run(["openssl", "req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", self.key,
+                        "-out", self.cert, "-subj", f"/CN={name}", "-days", "1"], check=True, capture_output=True)
+        serial = subprocess.run(["openssl", "x509", "-in", self.cert, "-noout", "-serial"], check=True,
+                                capture_output=True, text=True).stdout.strip().removeprefix("serial=")
+        # As modinfo shows it in sig_key.
+        self.sig_key = ":".join(serial[i:i + 2] for i in range(0, len(serial), 2))
+
+    def sign(self, path):
+        """Appends a signature to the module path as sign-file does: by the issuer and serial."""
+        signature = subprocess.run(
+            ["openssl", "cms", "-sign", "-binary", "-noattr", "-nocerts", "-outform", "DER", "-md", "sha256",
+             "-signer", self.cert, "-inkey", self.key, "-in", path], check=True, capture_output=True).stdout
+        # struct module_signature: algo, hash, id_type (2, PKCS#7), signer_len, key_id_len, pad, sig_len.
+        trailer = struct.pack(">BBBBB3xI", 0, 0, 2, 0, 0, len(signature)) + b"~Module signature appended~\n"
+        with open(path, "ab") as f:
+            f.write(signature + trailer)
+
+
+def make_module(path, key=None):
+    """Writes a module to path, signed with key unless it is None."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(elf(f"license=GPL\0name={path.name.split('.')[0]}\0".encode()))
+    if key is not None:
+        key.sign(path)
+
+
+def write_list(dpkg_info, package, paths):
+    """Writes the file list of dpkg of the package, with its directories, as dpkg does."""
+    dpkg_info.mkdir(parents=True, exist_ok=True)
+    lines = ["/."]
+    for path in paths:
+        lines.append(str(path.parent))
+        lines.append(str(path))
+    (dpkg_info / f"{package}.list").write_text("\n".join(lines) + "\n")
+
+
+class TestUkiName(unittest.TestCase):
+    def test_new_release(self):
+        self.assertEqual(ub.uki_name("6.12.122+deb13-hdvm-6adb5f-7a6e-amd64"),
+                         "HyprDebian-Kernel-6.12.122-hdvm-6adb5f-7a6e.efi")
+        self.assertEqual(ub.uki_name("7.3.10+deb14.1-hddesktop-058e50-0a1b-amd64"),
+                         "HyprDebian-Kernel-7.3.10-hddesktop-058e50-0a1b.efi")
+
+    def test_two_builds_of_one_release_differ(self):
+        self.assertNotEqual(ub.uki_name("6.12.122+deb13-hdvm-6adb5f-7a6e-amd64"),
+                            ub.uki_name("6.12.122+deb13-hdvm-6adb5f-771f-amd64"))
+
+    def test_old_release(self):
+        self.assertEqual(ub.uki_name("6.12.122+deb13-hdvm6adb5f-amd64"), "HyprDebian-Kernel-6.12.122-hdvm6adb5f.efi")
+        self.assertEqual(ub.uki_name("7.2.12+deb14-hdtest1a2b3c-amd64"), "HyprDebian-Kernel-7.2.12-hdtest1a2b3c.efi")
+
+    def test_kernel_of_debian(self):
+        self.assertEqual(ub.uki_name("6.12.43+deb13-amd64"), "HyprDebian-Kernel-6.12.43.efi")
+        self.assertEqual(ub.uki_name("6.12.43+deb13-cloud-amd64"), "HyprDebian-Kernel-6.12.43.efi")
+
+
+@unittest.skipUnless(HAS_TOOLS, "needs openssl and modinfo")
+class TestKeyMismatch(unittest.TestCase):
+    RELEASE = "6.12.122+deb13-hdvm-6adb5f-7a6e-amd64"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.keys = tempfile.TemporaryDirectory()
+        cls.server = Key(Path(cls.keys.name), "server")
+        cls.local = Key(Path(cls.keys.name), "local")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.keys.cleanup()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.dpkg_info = self.root / "dpkg-info"
+        self.moddir = self.root / "lib" / "modules" / self.RELEASE
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def install_kernel(self, key):
+        """The kernel package of RELEASE, with modules signed with key."""
+        modules = [self.moddir / "kernel" / "fs" / "fat" / "msdos.ko.xz",
+                   self.moddir / "kernel" / "net" / "tun.ko"]
+        # The first is not there, as when a module of the list is missing: the next one counts.
+        make_module(modules[1], key)
+        write_list(self.dpkg_info, f"linux-image-{self.RELEASE}", modules)
+
+    def install_zfs(self, spl_key, zfs_key):
+        modules = [self.moddir / "extra" / "zfs" / "spl.ko", self.moddir / "extra" / "zfs" / "zfs.ko"]
+        make_module(modules[0], spl_key)
+        make_module(modules[1], zfs_key)
+        write_list(self.dpkg_info, f"zfs-modules-{self.RELEASE}", modules)
+
+    def test_same_key(self):
+        self.install_kernel(self.server)
+        self.install_zfs(self.server, self.server)
+        self.assertIsNone(ub.key_mismatch(self.RELEASE, self.dpkg_info))
+
+    def test_zfs_module_of_another_build(self):
+        self.install_kernel(self.server)
+        self.install_zfs(self.local, self.local)
+        problem = ub.key_mismatch(self.RELEASE, self.dpkg_info)
+        self.assertIsNotNone(problem)
+        self.assertIn(self.RELEASE, problem)
+        self.assertIn(f"spl.ko with {self.local.sig_key}", problem)
+        self.assertIn(f"zfs.ko with {self.local.sig_key}", problem)
+        self.assertIn(f"linux-image-{self.RELEASE} with {self.server.sig_key}", problem)
+
+    def test_one_module_of_another_build(self):
+        self.install_kernel(self.server)
+        self.install_zfs(self.server, self.local)
+        problem = ub.key_mismatch(self.RELEASE, self.dpkg_info)
+        self.assertIn(f"zfs.ko with {self.local.sig_key}", problem)
+        self.assertNotIn("spl.ko", problem)
+
+    def test_unsigned_zfs_module(self):
+        self.install_kernel(self.server)
+        self.install_zfs(None, None)
+        self.assertIn("zfs.ko with no key", ub.key_mismatch(self.RELEASE, self.dpkg_info))
+
+    def test_kernel_without_signed_modules(self):
+        self.install_kernel(None)
+        self.install_zfs(self.server, self.server)
+        self.assertIn("no module", ub.key_mismatch(self.RELEASE, self.dpkg_info))
+
+    def test_kernel_of_debian_with_dkms(self):
+        # The kernel of Debian is signed by Debian, the ZFS module of DKMS with the MOK, and there is
+        # no package zfs-modules-<release>.
+        release = "6.12.43+deb13-amd64"
+        moddir = self.root / "lib" / "modules" / release
+        own = moddir / "kernel" / "net" / "tun.ko"
+        make_module(own, self.server)
+        write_list(self.dpkg_info, f"linux-image-{release}", [own])
+        make_module(moddir / "updates" / "dkms" / "zfs.ko", self.local)
+        make_module(moddir / "updates" / "dkms" / "spl.ko", self.local)
+        self.assertIsNone(ub.key_mismatch(release, self.dpkg_info))
+
+
+class TestRefusedKernel(unittest.TestCase):
+    """build_ukis writes no UKI of a kernel whose ZFS module is signed with another key."""
+
+    RELEASE = "6.12.122+deb13-hdvm-6adb5f-7a6e-amd64"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.esp = Path(self.tmp.name) / "esp"
+        self.config = {"cmdline": {"root": "ZFS=rpool/hyprdebian", "quiet": True, "splash": True, "extra": []}}
+        self.frontend = type("Frontend", (), {"cmdline": staticmethod(lambda config: [])})
+        self.kernels = [(self.RELEASE, Path("/nonexistent/vmlinuz"), Path("/nonexistent/initrd"))]
+        self.refused = {self.RELEASE: "signed with another key"}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_no_uki_without_an_old_one(self):
+        names = ub.build_ukis(self.config, self.frontend, self.esp, self.kernels, None, self.refused)
+        self.assertEqual(names, [])
+        self.assertEqual(list((self.esp / "EFI" / "Linux").iterdir()), [])
+
+    def test_old_uki_stays(self):
+        uki = self.esp / "EFI" / "Linux" / ub.uki_name(self.RELEASE)
+        uki.parent.mkdir(parents=True)
+        uki.write_bytes(b"the old UKI")
+        names = ub.build_ukis(self.config, self.frontend, self.esp, self.kernels, None, self.refused)
+        self.assertEqual(names, [uki.name])
+        self.assertEqual(uki.read_bytes(), b"the old UKI")
+
+
+if __name__ == "__main__":
+    unittest.main()

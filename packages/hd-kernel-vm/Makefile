@@ -17,10 +17,13 @@
 #               the headers of the kernel, for DKMS, which nothing depends
 #               on
 #
-# with the control file in deb/. The release is <x.y.z>+debNN-hdvm<id>-amd64,
-# <id> from the versions of linux, zfs-linux and hd-kernel-vm, the files that
-# hd-kernel builds with, and the files in deb/ and man/ and keep-modules here.
-# Raise version.json for every change of the packages.
+# with the control file in deb/. The release is
+# <x.y.z>+debNN-hdvm-<id>-<key>-amd64, such as
+# 6.12.122+deb13-hdvm-6adb5f-7a6e-amd64: <id> from the versions of linux,
+# zfs-linux and hd-kernel-vm, the files that hd-kernel builds with, and the
+# files in deb/ and man/ and keep-modules here; <key> from the module signing
+# key of the build, so every build has a release of its own. Raise
+# version.json for every change of the packages.
 
 PACKAGE := hd-kernel-vm
 TAG := hdvm
