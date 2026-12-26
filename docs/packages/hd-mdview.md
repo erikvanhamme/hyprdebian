@@ -10,11 +10,11 @@ It reads `FILE`, or standard input when there is none or it is `-`, renders it o
 `hd-base` comes with the man page `man hd-mdview`.
 
 ## Building the package
-hd-mdview is part of the package `hd-base`, built from `packages/hd-base`; see [hd-base](hd-base.md#building-the-package). `make deb` compiles it with `mdview/build.sh` in a container of the build image of each suite, `hd-build:trixie` and `hd-build:unstable`, with the hardening flags of Debian, strips it and has `dpkg-shlibdeps` find its Depends, so each suite gets a binary for its own libraries. The trixie image has GCC 14, so the code stays within the C++23 that GCC 14 supports.
+hd-mdview is part of the package `hd-base`, built from `packages/hd-base`; see [hd-base](hd-base.md#building-the-package). `make deb` compiles it with `build-programs.sh` in a container of the build image of each suite, `hd-build:trixie` and `hd-build:unstable`, with the hardening flags of Debian, strips it and has `dpkg-shlibdeps` find its Depends, so each suite gets a binary for its own libraries. The trixie image has GCC 14, so the code stays within the C++23 that GCC 14 supports.
 
 The files involved are:
 ```
-packages/hd-base/mdview/build.sh
+packages/hd-base/build-programs.sh
 packages/hd-base/mdview/src/main.cpp
 packages/hd-base/mdview/src/settings.cpp
 packages/hd-base/mdview/src/document.cpp

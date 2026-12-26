@@ -1,7 +1,11 @@
 # Tests for the check of the recovery password in the initrd: the script hd-recovery of init-top,
-# run with the sh and the mkpasswd of BusyBox, with stubs of reboot, stty and sleep, and for the
-# initramfs-tools hook of hd-base, which copies the hash into the initrd. The paths in the scripts
-# are replaced by paths in a temporary directory. The hashes come from hd-harden, as on a system.
+# run with the sh of BusyBox and hd-recovery-check, with stubs of reboot, stty and sleep, and for the
+# initramfs-tools hook of hd-base, which copies the hash and hd-recovery-check into the initrd. The
+# paths in the scripts are replaced by paths in a temporary directory. The hashes come from
+# hd-harden, as on a system. hd-recovery-check is the one of unstable, which make test compiles into
+# build/unstable/programs first; the tests that need it are skipped without it, those of hd-recovery
+# also without busybox. tests/test_recovery_check.py tests hd-recovery-check itself, and the check of
+# the hook at build time, in the build image of each suite.
 
 import importlib.machinery
 import importlib.util
@@ -16,10 +20,14 @@ HD_RECOVERY = os.path.join(HERE, '..', 'initramfs', 'hd-recovery')
 HOOK = os.path.join(HERE, '..', 'initramfs', 'hd-base')
 HD_HARDEN = os.path.join(HERE, '..', 'hd-harden')
 BUSYBOX = shutil.which('busybox')
+CHECKER = os.path.join(HERE, '..', 'build', 'unstable', 'programs', 'hd-recovery-check')
+HAS_CHECKER = os.access(CHECKER, os.X_OK)
 
 PASSWORD = 'right horse'
 CMDLINE = 'initrd=\\EFI\\x root=ZFS=rpool/hyprdebian ro panic=0 quiet splash'
 STUB = '#!/bin/sh\necho "$(basename "$0")${*:+ $*}" >> "$STUB_DIR/log"\n'
+# A checker that cannot check, as one that fails in the initrd.
+BROKEN_CHECKER = '#!/bin/sh\ncat > /dev/null\nexit 2\n'
 
 
 def load_hd_harden():
@@ -46,6 +54,7 @@ def script(path, replacements):
 
 
 @unittest.skipUnless(BUSYBOX, 'needs busybox')
+@unittest.skipUnless(HAS_CHECKER, 'needs build/unstable/programs/hd-recovery-check')
 class TestRecoveryCheck(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
@@ -57,8 +66,8 @@ class TestRecoveryCheck(unittest.TestCase):
             with open(path, 'w', encoding='utf-8') as f:
                 f.write(STUB)
             os.chmod(path, 0o755)
-        # BusyBox takes the applet from the name it is run by.
-        os.symlink(BUSYBOX, os.path.join(self.bin, 'mkpasswd'))
+        self.checker = os.path.join(self.dir, 'hd-recovery-check')
+        shutil.copy(CHECKER, self.checker)
         self.cmdline = os.path.join(self.dir, 'cmdline')
         self.password_file = os.path.join(self.dir, 'recovery-password')
         self.param_conf = os.path.join(self.dir, 'param.conf')
@@ -66,7 +75,8 @@ class TestRecoveryCheck(unittest.TestCase):
         with open(self.script, 'w', encoding='utf-8') as f:
             f.write(script(HD_RECOVERY, {'CMDLINE': self.cmdline,
                                          'PASSWORD_FILE': self.password_file,
-                                         'PARAM_CONF': self.param_conf}))
+                                         'PARAM_CONF': self.param_conf,
+                                         'CHECKER': self.checker}))
 
     def run_check(self, typed, recovery=True, hashed=HASH):
         with open(self.cmdline, 'w', encoding='utf-8') as f:
@@ -149,11 +159,33 @@ class TestRecoveryCheck(unittest.TestCase):
         self.assertNotIn('Recovery password', self.output)
 
     def test_empty_hash_file(self):
+        # The checker cannot check against a file without a hash.
         self.run_check(f'{PASSWORD}\n\n\n', hashed='')
         self.assert_no_shell()
+        self.assertEqual(self.output.count('The recovery password cannot be checked.'), 1)
+        self.assertEqual(self.output.count('Wrong recovery password.'), 2)
+        self.assertEqual(self.log()[-1], 'reboot -f')
+
+    def test_checker_cannot_check(self):
+        with open(self.checker, 'w', encoding='utf-8') as f:
+            f.write(BROKEN_CHECKER)
+        self.run_check(f'{PASSWORD}\n{PASSWORD}\n{PASSWORD}\n')
+        self.assert_no_shell()
+        self.assertEqual(self.output.count('The recovery password cannot be checked.'), 3)
+        self.assertNotIn('Wrong', self.output)
+        self.assertIn('3 wrong recovery passwords. Rebooting.', self.output)
+        self.assertEqual(self.log()[-1], 'reboot -f')
+
+    def test_checker_missing(self):
+        os.remove(self.checker)
+        self.run_check(f'{PASSWORD}\nwrong\n{PASSWORD}\n')
+        self.assert_no_shell()
+        self.assertEqual(self.output.count('The recovery password cannot be checked.'), 3)
+        self.assertNotIn('Wrong', self.output)
         self.assertEqual(self.log()[-1], 'reboot -f')
 
 
+@unittest.skipUnless(HAS_CHECKER, 'needs build/unstable/programs/hd-recovery-check')
 class TestHook(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
@@ -161,11 +193,14 @@ class TestHook(unittest.TestCase):
         self.destdir = os.path.join(self.dir, 'initramfs')
         os.mkdir(self.destdir)
         self.password_file = os.path.join(self.dir, 'recovery-password')
+        self.checker = os.path.abspath(CHECKER)
         functions = os.path.join(self.dir, 'hook-functions')
         with open(functions, 'w', encoding='utf-8') as f:
-            f.write('copy_file() { return 0; }\n')
+            # copy_exec copies the binary to the same path in the initramfs, without libraries.
+            f.write('copy_file() { return 0; }\n'
+                    'copy_exec() { mkdir -p "$DESTDIR$(dirname "$1")" && cp "$1" "$DESTDIR$1"; }\n')
         self.hook = os.path.join(self.dir, 'hd-base')
-        text = script(HOOK, {'PASSWORD_FILE': self.password_file})
+        text = script(HOOK, {'PASSWORD_FILE': self.password_file, 'CHECKER': self.checker})
         text = text.replace('. /usr/share/initramfs-tools/hook-functions', f'. {functions}')
         with open(self.hook, 'w', encoding='utf-8') as f:
             f.write(text)
@@ -180,17 +215,22 @@ class TestHook(unittest.TestCase):
     def copied(self):
         return self.destdir + self.password_file
 
-    def test_copies_the_hash(self):
+    def copied_checker(self):
+        return self.destdir + self.checker
+
+    def test_copies_the_hash_and_the_checker(self):
         result = self.run_hook(HASH + '\n')
         self.assertEqual(result.returncode, 0, result.stderr)
         with open(self.copied(), encoding='utf-8') as f:
             self.assertEqual(f.read(), HASH + '\n')
         self.assertEqual(os.stat(self.copied()).st_mode & 0o777, 0o600)
+        self.assertTrue(os.access(self.copied_checker(), os.X_OK))
 
     def test_no_password(self):
         result = self.run_hook(None)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(os.path.exists(self.copied()))
+        self.assertFalse(os.path.exists(self.copied_checker()))
 
     def test_no_yescrypt_hash(self):
         for hashed in ('', 'right horse\n', '$6$salt$hash\n', '$y$\n', HASH + '\nmore\n',
@@ -199,6 +239,7 @@ class TestHook(unittest.TestCase):
             self.assertEqual(result.returncode, 1, hashed)
             self.assertIn('holds no yescrypt hash', result.stderr)
             self.assertFalse(os.path.exists(self.copied()))
+            self.assertFalse(os.path.exists(self.copied_checker()))
 
 
 if __name__ == '__main__':

@@ -9,8 +9,10 @@
 #
 # Without a recovery password in the initrd, it opens the shell without a question. With one, the
 # hash that hd-harden --recpwd writes and the initramfs-tools hook of hd-base copies in, it asks for
-# the password and checks it with the mkpasswd of BusyBox. With the right one it opens the shell;
-# after TRIES wrong ones it says so and reboots, without a shell. Anything that goes wrong in here
+# the password and checks it with hd-recovery-check, which the hook copies in with it, with crypt(3)
+# of libxcrypt, as hd-harden made the hash. With the right one it opens the shell; after TRIES wrong
+# ones it says so and reboots, without a shell. A try that the checker cannot check, as when it
+# exits 2 or is missing, says so and counts as a wrong one. Anything else that goes wrong in here
 # opens no shell either: the boot goes on as in the normal row.
 #
 # The shell is the one of initramfs-tools: init reads /conf/param.conf after every script, so
@@ -34,6 +36,7 @@ esac
 
 CMDLINE=/proc/cmdline
 PASSWORD_FILE=/etc/hyprdebian/hd-base/recovery-password
+CHECKER=/usr/lib/hd-base/hd-recovery-check
 PARAM_CONF=/conf/param.conf
 TRIES=3
 
@@ -55,14 +58,20 @@ read_password() {
     return $result
 }
 
-# Whether password hashes to the hash in the file.
-password_is_right() {
-    if [ -z "$password" ] || [ -z "$hash" ]; then
-        return 1
+# Checks password against the hash in the file, into the variable check: right, wrong, or error
+# when the checker cannot check it.
+check_password() {
+    if [ -z "$password" ]; then
+        check=wrong
+        return
     fi
     # printf is a builtin, so the password is on no command line.
-    computed=$(printf '%s\n' "$password" | mkpasswd -P 0 -S "$hash" 2> /dev/null)
-    [ -n "$computed" ] && [ "$computed" = "$hash" ]
+    printf '%s\n' "$password" | "$CHECKER" "$PASSWORD_FILE" 2> /dev/null
+    case $? in
+        0) check=right ;;
+        1) check=wrong ;;
+        *) check=error ;;
+    esac
 }
 
 recovery=n
@@ -79,20 +88,24 @@ if [ ! -e "$PASSWORD_FILE" ]; then
     open_shell
 fi
 
-hash=
-read -r hash < "$PASSWORD_FILE"
-
 echo
 echo "The shell of this recovery row needs the recovery password."
 tries=0
 while [ "$tries" -lt "$TRIES" ]; do
     tries=$((tries + 1))
-    if read_password && password_is_right; then
-        password=
-        open_shell
+    check=wrong
+    if read_password; then
+        check_password
     fi
     password=
-    echo "Wrong recovery password."
+    if [ "$check" = right ]; then
+        open_shell
+    fi
+    if [ "$check" = error ]; then
+        echo "The recovery password cannot be checked."
+    else
+        echo "Wrong recovery password."
+    fi
 done
 
 echo "$TRIES wrong recovery passwords. Rebooting."

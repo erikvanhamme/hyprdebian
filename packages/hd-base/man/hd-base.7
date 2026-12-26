@@ -750,6 +750,14 @@ not files of the package.
 The command that undoes an upgrade, and the hook that puts it and the hash
 of the recovery password in every initrd.
 .TP
+.I /usr/lib/hd\-base/hd\-recovery\-check
+Checks the recovery password against its hash, with
+.BR crypt (3)
+of libxcrypt, in the initrd; the hook puts it there with the hash, and runs
+it against a test hash when it builds the initrd.
+Nobody runs it by hand; see
+.BR hd-harden (8).
+.TP
 .I /usr/share/initramfs\-tools/scripts/init\-top/hd\-recovery
 Asks for the recovery password before the shell of the recovery rows of the
 boot menu; see

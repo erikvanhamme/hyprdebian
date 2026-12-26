@@ -38,7 +38,8 @@ def on_installer(command, stdin=None):
     """Runs a command on the installer system and returns the CompletedProcess, with the output as
     text."""
     try:
-        return subprocess.run(["ssh", "-o", "ConnectTimeout=5", INSTALLER, command], input=stdin,
+        return subprocess.run(["ssh", *testvm.INSTALLER_SSH_OPTIONS, "-o", "ConnectTimeout=5", INSTALLER,
+                                command], input=stdin,
                               capture_output=True, text=True, timeout=60)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(command, 255, "", "timed out")

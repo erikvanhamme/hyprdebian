@@ -193,6 +193,13 @@ why. Compare with and without recommends with `apt-get -s install [-o APT::Insta
 
 ## Pitfalls
 
+- `virsh reset` right after a change to the ESP, such as a new UKI, can lose it: the ESP is vfat
+  and not written back yet. Run `sudo sync` on `test` first.
+- To reach a recovery row: `virsh reset`, then `KEY_DOWN` every 0.25 s for 10 s, which stops the
+  timeout of the boot menu on the recovery row, then `KEY_ENTER`. The console of the initrd can only
+  be screenshotted with the vm defined without 3D acceleration (`virtio-vga`, no `egl-headless`);
+  keep its XML and define it again afterwards.
+
 - Measure with `apt-get -s`: `apt-get install --assume-no` does not ask, and so installs, when a
   package needs nothing else.
 - `pkill -f '<pattern>'` over ssh also matches the shell that runs it; use `pkill -x <name>`, a

@@ -31,6 +31,10 @@ NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 # session on the test system.
 WAITS = ["installer", "test", "session"]
 WAIT_SECONDS = {"installer": 180, "test": 180, "session": 300}
+# The installer system is reached by its plain name, with its key in the known_hosts of the user. A
+# host that is in an estate has an ssh config that makes a plain name a name of the estate, whose
+# hosts it trusts only with a host certificate, which the installer system does not have.
+INSTALLER_SSH_OPTIONS = ["-o", "CanonicalizeHostname=no"]
 # Every installation gives the test system a new host key.
 TEST_SSH_OPTIONS = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                     "-o", "LogLevel=ERROR"]
@@ -203,7 +207,8 @@ def ready(what):
     answers hyprctl."""
     quick = ["-o", "ConnectTimeout=3"]
     if what == "installer":
-        result = subprocess.run(["ssh", "-o", "BatchMode=yes", *quick, HOSTS["installer"], "true"],
+        result = subprocess.run(["ssh", *INSTALLER_SSH_OPTIONS, "-o", "BatchMode=yes", *quick,
+                                 HOSTS["installer"], "true"],
                                 capture_output=True)
         return result.returncode == 0
     if what == "test":

@@ -54,10 +54,11 @@ RUN apt-get update \
         clang lld gnu-efi wget unzip tar util-linux docker-cli docker-buildx \
     && rm -rf /var/lib/apt/lists/*
 
-# hd-mdview of hd-base, which is compiled for both suites, links to md4c.
+# The programs of hd-base, which are compiled for both suites: hd-mdview links to md4c, and
+# hd-recovery-check to libcrypt, whose -dev package the libc6-dev of unstable no longer brings.
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        libmd4c-dev \
+        libmd4c-dev libcrypt-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # The live ISO of livecd/build.sh: live-build and what it runs, the boot loaders of the ISO, and
@@ -105,10 +106,11 @@ RUN apt-get update \
         libmpg123-dev libsndfile1-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# hd-mdview of hd-base, which is compiled for both suites, links to md4c.
+# The programs of hd-base, which are compiled for both suites: hd-mdview links to md4c, and
+# hd-recovery-check to libcrypt, whose -dev package the libc6-dev of unstable no longer brings.
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        libmd4c-dev \
+        libmd4c-dev libcrypt-dev \
     && rm -rf /var/lib/apt/lists/*
 
 FROM ${SUITE}

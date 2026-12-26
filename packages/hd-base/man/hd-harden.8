@@ -364,9 +364,14 @@ Running it again replaces the password.
 The hash lies on the ESPs, which are not encrypted, so whoever has the drive
 can try passwords against it.
 Cost 11 takes 1 GiB of memory for each try, about half a second in libxcrypt
-on a desktop and about a second in the
-.B mkpasswd
-of BusyBox that checks it in the initrd.
+on a desktop, also in the initrd, where
+.I /usr/lib/hd\-base/hd\-recovery\-check
+checks it with
+.BR crypt (3)
+of the same libxcrypt.
+The initramfs hook of hd-base puts that checker in the initrd with the hash,
+and runs that copy against a test hash when it builds the initrd: when the
+checker cannot tell a right password from a wrong one, the build fails.
 A hash written by an older
 .B hd\-harden
 keeps the default cost until the password is set again.
@@ -374,6 +379,9 @@ keeps the default cost until the password is set again.
 With a recovery password, a recovery row asks for it; the right one opens
 the shell, and after 3 wrong ones it says so and reboots, without a shell.
 Without one, the recovery row opens the shell without a question.
+A try that the checker cannot check says
+.B The recovery password cannot be checked.
+and counts as a wrong one.
 It works the same on encrypted and unencrypted pools, and with Secure Boot
 on or off.
 On an encrypted pool,

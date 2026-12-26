@@ -1,21 +1,46 @@
 #!/bin/sh
 # initramfs-tools hook of hd-base: puts hd-rollback in the initramfs, for the BusyBox shell of the
 # recovery rows of the boot menu, and the hash of the recovery password, which the script hd-recovery
-# of init-top asks for before it opens that shell. The zfs commands that hd-rollback runs come with
-# the hook of zfs-initramfs, the others are of BusyBox, as is the mkpasswd of hd-recovery.
+# of init-top asks for before it opens that shell, with hd-recovery-check, which checks the password
+# against it with crypt(3) of libxcrypt. The zfs commands that hd-rollback runs come with the hook
+# of zfs-initramfs, the others are of BusyBox.
 #
 # The hash is in /etc/hyprdebian/hd-base/recovery-password, written by hd-harden --recpwd, and goes
-# to the same path in the initramfs, with mode 0600. Without the file, the initramfs gets none, and
-# the recovery rows open the shell without a question. A file that holds no yescrypt hash fails the
-# build, as the recovery rows could then never open the shell.
+# to the same path in the initramfs, with mode 0600, and hd-recovery-check goes to the same path as
+# on the system, with libcrypt, which copy_exec brings along. Without the file, the initramfs gets
+# neither, and the recovery rows open the shell without a question. A file that holds no yescrypt
+# hash fails the build, as the recovery rows could then never open the shell.
+#
+# With the file, the hook also runs the hd-recovery-check that went into the initramfs against
+# CHECK_HASH, a yescrypt hash of CHECK_PASSWORD at the default cost 5: the password must match and
+# a wrong one must not, or the build fails, as the recovery rows could then never open the shell, or
+# would open it for any password. The wrong one catches a checker that, as the mkpasswd of the
+# BusyBox of trixie with a yescrypt hash, exits 0 with a hash that can never match.
 set -e
 
 PREREQ="zfs"
 PASSWORD_FILE=/etc/hyprdebian/hd-base/recovery-password
+CHECKER=/usr/lib/hd-base/hd-recovery-check
+CHECK_PASSWORD='hd-base checks hd-recovery-check'
+CHECK_HASH='$y$j9T$W5xk/0drfL2swJsBm83KC1$NVzo7EnI7f.28v46u3o.bR/sM559TyyWmzvC/4m9sQ/'
 
 prereqs()
 {
     echo "$PREREQ"
+}
+
+# The exit status of the checker in the initramfs for the password, against CHECK_HASH.
+check_status() {
+    check_file=$(mktemp)
+    printf '%s\n' "$CHECK_HASH" > "$check_file"
+    # printf is a builtin, so the password is on no command line.
+    if printf '%s\n' "$1" | "$DESTDIR$CHECKER" "$check_file" 2> /dev/null; then
+        status=0
+    else
+        status=$?
+    fi
+    rm -f "$check_file"
+    echo "$status"
 }
 
 case "$1" in
@@ -49,4 +74,16 @@ if [ -e "$PASSWORD_FILE" ]; then
         exit 1
     fi
     install -D -m 0600 "$PASSWORD_FILE" "$DESTDIR$PASSWORD_FILE"
+    if ! copy_exec "$CHECKER"; then
+        echo "E: hd-base: cannot copy $CHECKER into the initramfs." >&2
+        exit 1
+    fi
+    right=$(check_status "$CHECK_PASSWORD")
+    wrong=$(check_status "${CHECK_PASSWORD}x")
+    if [ "$right" != 0 ] || [ "$wrong" != 1 ]; then
+        echo "E: hd-base: $CHECKER in the initramfs cannot check the recovery password: it" \
+            "gives $right for the right password of a test hash and $wrong for a wrong one, in" \
+            "place of 0 and 1." >&2
+        exit 1
+    fi
 fi

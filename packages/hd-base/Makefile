@@ -33,7 +33,7 @@
 #                 /usr/bin/hd-mdview          renders a markdown file for
 #                                             the terminal, compiled from
 #                                             mdview/src/ with md4c by
-#                                             mdview/build.sh, in a
+#                                             build-programs.sh, in a
 #                                             container of the build image
 #                                             of the suite,
 #                                             hd-build:<suite> of
@@ -78,6 +78,13 @@
 #                                             rolls the root back to a
 #                                             snapshot and writes the ESPs,
 #                                             in the shell of the initrd
+#                 /usr/lib/hd-base/hd-recovery-check
+#                                             checks the recovery password
+#                                             against its hash with
+#                                             crypt(3) of libxcrypt, in the
+#                                             initrd, compiled from
+#                                             recovery-check/src/ with
+#                                             hd-mdview
 #                 /usr/lib/hd-base/hd-enrol-system
 #                                             the system's half of an
 #                                             enrolment, which hd-manager
@@ -91,9 +98,10 @@
 #                                             host CA of ssh
 #                 /usr/share/initramfs-tools/hooks/hd-base
 #                                             initramfs/hd-base, which
-#                                             puts it and the hash of the
-#                                             recovery password in every
-#                                             initrd
+#                                             puts it, and the hash of the
+#                                             recovery password and
+#                                             hd-recovery-check when there
+#                                             is one, in every initrd
 #                 /usr/share/initramfs-tools/scripts/init-top/hd-recovery
 #                                             initramfs/hd-recovery, which
 #                                             asks for the recovery
@@ -171,7 +179,8 @@
 #                 /usr/share/man/man*/*.gz    the man pages in man/
 #               with the control file deb/control, whose Depends are the
 #               packages of the base system and the libraries of hd-mdview
-#               that dpkg-shlibdeps finds in the container, the maintainer
+#               and hd-recovery-check that dpkg-shlibdeps finds in the
+#               container, the maintainer
 #               scripts
 #               deb/postinst, which masks the units HyprDebian does not use,
 #               points /etc/resolv.conf at the name servers, empties
@@ -200,12 +209,19 @@
 #               <suite>:build/<suite>/<package>.deb, relative to this
 #               directory, for the Makefile in the root, which puts each
 #               only in the repository of its suite
-#   make test   run the unittest tests in tests/, which need Python,
-#               ssh-keygen and openssl, and busybox for those of the recovery
-#               password, which are skipped without it; those of
+#   make test   compile the programs of each suite into build/<suite>/programs
+#               as make deb does, then run the unittest tests in tests/, which
+#               need Python, ssh-keygen and openssl; those of hd-recovery, the
+#               check of the recovery password in the initrd, also need
+#               busybox and are skipped without it, and run with the
+#               hd-recovery-check of unstable; those of
 #               hd-revocation-fetch, hd-cert-renew and hd-enrol-system run the
 #               issuer of ../hd-ca/lib on a free port of localhost, those of
-#               hd-enrol-system and hd-estate-ssh on a fake root; then compile each tests/test_*.cpp with
+#               hd-enrol-system and hd-estate-ssh on a fake root; then run
+#               tests/test_recovery_check.py in a container of hd-build:trixie
+#               and of hd-build:unstable, each with the hd-recovery-check of
+#               its own suite, which the tests skip when HD_RECOVERY_CHECK does
+#               not name it; then compile each tests/test_*.cpp with
 #               TEST_SOURCES into build/tests/, with make test-binaries in a
 #               container of hd-build:unstable, which it builds first, and
 #               run them on this computer, which needs libmd4c0 and the
@@ -231,10 +247,11 @@ SUITES := trixie unstable
 DEBS := $(foreach suite,$(SUITES),$(BUILD)/$(suite)/$(DEB_NAME)_$(DEB_VERSION)_$(ARCH).deb)
 # The staged root of the package of a suite, next to it, in the recipe of the package.
 STAGE = $(@D)/deb
-# hd-mdview, compiled by mdview/build.sh into build/<suite>/programs, with the file depends, its
-# Depends from dpkg-shlibdeps.
+# hd-mdview and hd-recovery-check, compiled by build-programs.sh into build/<suite>/programs, with
+# the file depends, their Depends from dpkg-shlibdeps.
 PROGRAMS := $(foreach suite,$(SUITES),$(BUILD)/$(suite)/programs)
-MDVIEW_SOURCES := mdview/build.sh $(wildcard mdview/src/*.cpp) $(wildcard mdview/src/*.hpp)
+PROGRAM_SOURCES := build-programs.sh $(wildcard mdview/src/*.cpp) $(wildcard mdview/src/*.hpp) \
+	$(wildcard recovery-check/src/*.cpp)
 # The files of the system, by their path below etc/ and usr/.
 ETC := $(shell find etc -type f)
 USR := $(shell find usr -type f)
@@ -248,7 +265,7 @@ BINARIES := hd-mdview
 SBIN_COMMANDS := hd-issue hd-link-repo hd-network-render \
 	hd-network-iface hd-network-bridge hd-network-domain hd-secboot hd-firmware hd-harden \
 	hd-zfs-passphrase hd-revocation-fetch hd-cert-renew
-# The command of the initrd, the script of enrolment, the writer of the ssh config of the estate, the initramfs-tools hook that puts it there, the script of init-top
+# The command of the initrd, the checker of the recovery password in the initrd, the script of enrolment, the writer of the ssh config of the estate, the initramfs-tools hook that puts it there, the script of init-top
 # that checks the recovery password, and the conf-hook that sets the umask of the initrds.
 LIB_DIR := /usr/lib/$(DEB_NAME)
 INITRAMFS_HOOK_DIR := /usr/share/initramfs-tools/hooks
@@ -297,10 +314,10 @@ deb-path:
 $(BUILD) $(BUILD)/tests:
 	mkdir -p $@
 
-# hd-mdview of each suite, compiled by mdview/build.sh in a container of the build image of the
+# The programs of each suite, compiled by build-programs.sh in a container of the build image of the
 # suite, as the user who runs make, into a temporary directory, so a build that fails leaves no
 # programs directory behind.
-$(PROGRAMS): $(BUILD)/%/programs: $(MDVIEW_SOURCES)
+$(PROGRAMS): $(BUILD)/%/programs: $(PROGRAM_SOURCES)
 	rm -rf $@ $@.tmp
 	mkdir -p $@.tmp
 	$(call build-image,$*)
@@ -308,7 +325,7 @@ $(PROGRAMS): $(BUILD)/%/programs: $(MDVIEW_SOURCES)
 		--user $$(id -u):$$(id -g) \
 		-v $(CURDIR):$(CURDIR) \
 		-w $(CURDIR), \
-		bash mdview/build.sh $@.tmp)
+		bash build-programs.sh $@.tmp)
 	mv $@.tmp $@
 
 # The package of each suite is built from a staged root in build/<suite>/deb. dpkg-deb makes all
@@ -325,6 +342,7 @@ $(DEBS): $(BUILD)/%/$(DEB_NAME)_$(DEB_VERSION)_$(ARCH).deb: $(BUILD)/%/programs 
 	install -m 0755 $(addprefix $(BUILD)/$*/programs/,$(BINARIES)) $(STAGE)/usr/bin/
 	install -m 0755 $(SBIN_COMMANDS) $(STAGE)/usr/sbin/
 	install -m 0755 hd-rollback hd-enrol-system hd-estate-ssh $(STAGE)$(LIB_DIR)/
+	install -m 0755 $(BUILD)/$*/programs/hd-recovery-check $(STAGE)$(LIB_DIR)/
 	install -m 0755 initramfs/hd-base $(STAGE)$(INITRAMFS_HOOK_DIR)/hd-base
 	install -m 0755 initramfs/hd-recovery $(STAGE)$(INITRAMFS_SCRIPT_DIR)/hd-recovery
 	install -m 0644 initramfs/hd-base-umask $(STAGE)$(INITRAMFS_CONF_DIR)/hd-base
@@ -363,12 +381,23 @@ $(BUILD)/tests/%: tests/%.cpp $(TEST_SOURCES) $(wildcard mdview/src/*.hpp) | $(B
 
 test-binaries: $(TEST_BINARIES)
 
-# The Python tests write no bytecode, so they leave nothing behind in tests/. The container of the
-# C++ tests has this directory at the same path, buildenv/ for the include above and the version
+# The Python tests write no bytecode, so they leave nothing behind in tests/. Those of hd-recovery
+# on this computer take the hd-recovery-check of unstable from build/unstable/programs; those of
+# hd-recovery-check itself run in a container of the build image of each suite, with the
+# hd-recovery-check of that suite, as the user who runs make. The container of the C++ tests has this directory at the same path, buildenv/ for the include above and the version
 # file, and compiles as the user who runs make, so the binaries in build/tests/ are theirs. They
 # run in this directory, where they find their fixtures.
-test:
+test: $(PROGRAMS)
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s tests -p 'test_*.py'
+	for suite in $(SUITES); do \
+		$(call in-build,$$suite, \
+			--user $$(id -u):$$(id -g) \
+			-v $(CURDIR):$(CURDIR) \
+			-w $(CURDIR) \
+			-e PYTHONDONTWRITEBYTECODE=1 \
+			-e HD_RECOVERY_CHECK=$(CURDIR)/$(BUILD)/$$suite/programs/hd-recovery-check, \
+			python3 -m unittest discover -s tests -p test_recovery_check.py) || exit 1; \
+	done
 	$(call build-image,$(TEST_SUITE))
 	$(call in-build,$(TEST_SUITE), \
 		--user $$(id -u):$$(id -g) \

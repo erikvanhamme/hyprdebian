@@ -23,6 +23,8 @@ import subprocess
 import sys
 import tempfile
 
+import testvm
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SUITES = ["trixie", "unstable"]
 DEFAULT_HOST = "test-installer"
@@ -107,14 +109,15 @@ def copy_command(host, repo):
     owned by root."""
     unpack = (f"sudo rm -rf {REPO_DIR} && sudo mkdir -p {REPO_DIR} && "
               f"sudo tar -C {REPO_DIR} --no-same-owner -xf -")
-    return f"tar -C {shlex.quote(repo)} -cf - . | ssh {shlex.quote(host)} {shlex.quote(unpack)}"
+    ssh = shlex.join(["ssh", *testvm.INSTALLER_SSH_OPTIONS, host])
+    return f"tar -C {shlex.quote(repo)} -cf - . | {ssh} {shlex.quote(unpack)}"
 
 
 def install_command(host, installer):
     """The command that installs hd-installer from the repository on the vm. --reinstall installs
     it also when the version is the same, as it is while it is worked on."""
     deb, suite = installer
-    return shlex.join(["ssh", host, "sudo", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install",
+    return shlex.join(["ssh", *testvm.INSTALLER_SSH_OPTIONS, host, "sudo", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install",
                        "-qq", "-y", "--reinstall", f"{REPO_DIR}/pool/{suite}/{deb}"])
 
 

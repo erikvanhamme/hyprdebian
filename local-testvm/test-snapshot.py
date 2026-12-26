@@ -41,7 +41,8 @@ zpool import -f -N {POOL}
 mkdir -p {STATE_DIR} /tmp/hd-test-esp
 {script}
 """
-    result = subprocess.run(["ssh", INSTALLER, "sudo bash -c " + shlex.quote(wrapped)])
+    result = subprocess.run(["ssh", *testvm.INSTALLER_SSH_OPTIONS, INSTALLER,
+                             "sudo bash -c " + shlex.quote(wrapped)])
     if result.returncode != 0:
         sys.exit("Error: the work on the installer system failed.")
 

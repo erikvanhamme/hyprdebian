@@ -135,8 +135,8 @@ YESCRYPT = b"$y$"
 SETTING_SIZE = 256
 # The cost of the yescrypt hash of the recovery password, which lies on the unencrypted ESP in
 # every initrd: 11, the highest of libxcrypt, in place of its default 5. It takes 1 GiB of memory
-# and about half a second in libxcrypt on a desktop, and about a second in the mkpasswd of BusyBox
-# that checks it in the initrd.
+# and about half a second in libxcrypt on a desktop, also in the initrd, where hd-recovery-check
+# of hd-base checks it with the same libxcrypt.
 RECOVERY_COST = 11
 # The fewest characters of a recovery password.
 RECOVERY_MIN_LENGTH = 16

@@ -5,8 +5,8 @@
 # networks from networkctl, the services that --ufw limits, among them the ports of hd-dashboard
 # and hd-ca, the rules of ufw that let them in from anywhere, the networks of --network, the options that
 # --all takes, and --recpwd: the password of at least 16 characters it asks for, the hash with
-# cost 11 it writes, which the mkpasswd of BusyBox in the initrd must accept, and the rebuild of
-# the initrds.
+# cost 11 it writes, which hd-recovery-check in the initrd must accept, the one of unstable that
+# make test compiles into build/unstable/programs, and the rebuild of the initrds.
 
 import argparse
 import importlib.machinery
@@ -16,7 +16,6 @@ import contextlib
 import io
 import os
 import pwd
-import shutil
 import socket
 import subprocess
 import tempfile
@@ -26,6 +25,8 @@ import unittest
 from unittest import mock
 
 HD_HARDEN = os.path.join(os.path.dirname(__file__), '..', 'hd-harden')
+RECOVERY_CHECK = os.path.join(os.path.dirname(__file__), '..', 'build', 'unstable', 'programs',
+                              'hd-recovery-check')
 
 
 def load_hd_harden():
@@ -968,22 +969,24 @@ class TestRecoveryPassword(unittest.TestCase):
         # 0 is the default cost of libxcrypt, 5: N of 2^14 blocks, written as 9.
         self.assertTrue(harden.yescrypt('same', 0).startswith('$y$j9T$'))
 
-    @unittest.skipUnless(shutil.which('busybox'), 'needs busybox')
-    def test_busybox_accepts_the_hash(self):
-        # The check in the initrd hashes the password with the hash as salt, with the mkpasswd of
-        # BusyBox, and compares.
+    @unittest.skipUnless(os.access(RECOVERY_CHECK, os.X_OK),
+                         'needs build/unstable/programs/hd-recovery-check')
+    def test_checker_accepts_the_hash(self):
+        # The check in the initrd is hd-recovery-check, which hashes the password with the hash as
+        # setting, with crypt(3) of libxcrypt, and compares.
         # The cost of the recovery password once, as it takes 1 GiB and a second; the characters
         # with the default cost.
         cases = [(SIXTEEN, harden.RECOVERY_COST)] + [
             (password, 0) for password in (' spaces around ', 'quote\'s and \\', 'été')]
         for password, cost in cases:
             hashed = harden.yescrypt(password, cost)
-            for typed, same in ((password, True), (password + 'x', False)):
-                result = subprocess.run(['busybox', 'mkpasswd', '-P', '0', '-S', hashed],
-                                        input=(typed + '\n').encode(), capture_output=True,
-                                        check=True)
-                self.assertEqual(result.stdout.decode().strip() == hashed, same, typed)
-
+            with tempfile.NamedTemporaryFile('w', encoding='ascii') as f:
+                f.write(hashed + '\n')
+                f.flush()
+                for typed, status in ((password, 0), (password + 'x', 1)):
+                    result = subprocess.run([RECOVERY_CHECK, f.name],
+                                            input=(typed + '\n').encode(), capture_output=True)
+                    self.assertEqual(result.returncode, status, typed)
 
 if __name__ == '__main__':
     unittest.main()
