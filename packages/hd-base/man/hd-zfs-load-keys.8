@@ -1,0 +1,90 @@
+.TH HD-ZFS-LOAD-KEYS 8 "December 2026" "hd-base" "HyprDebian"
+.SH NAME
+hd-zfs-load-keys \- load the pool keys of the data pools at boot
+.SH SYNOPSIS
+.B /usr/lib/hd-base/hd-zfs-load-keys
+.SH DESCRIPTION
+.B hd-zfs-load-keys
+loads the keys of the encrypted data pools of a system at boot, so their
+datasets are mounted and their zvols appear without a question; only the
+passphrase of the rpool is typed.
+It is not run by hand:
+.B hd-zfs-load-keys.service
+runs it after the pools are imported
+.RB ( zfs-import.target )
+and before
+.B zfs-mount.service
+mounts the datasets and
+.B zfs-volume-wait.service
+waits for the zvols.
+Debian masks
+.BR zfs-load-key.service ,
+and
+.B zfs-mount.service
+mounts without loading keys, so without it a data pool stays locked after a
+boot.
+.PP
+A data pool is encrypted at its root dataset, with
+.BR encryption=aes-256-gcm ,
+.B keyformat=hex
+and
+.BR keylocation=file:///etc/zfs/keys/ \fIpool\fR .key ,
+and its pool key, 64 hex characters, is the file
+.IR /etc/zfs/keys/<pool>.key
+on the encrypted rpool.
+.PP
+It loads, with
+.BR "zfs load-key" ,
+the key of every encryption root whose
+.B keylocation
+is a file in
+.I /etc/zfs/keys
+and whose key is not loaded yet.
+Encryption roots whose key is asked for, such as the rpool, whose key is in a
+file elsewhere, or whose key is loaded already, are left alone.
+A key that cannot be loaded, as its file is missing or holds another key, is
+reported with its encryption root; the other keys are still loaded and the
+boot goes on, but the unit fails, so the system has a failed unit.
+Load such a key by hand once it is fixed, with
+.B zfs load-key
+.I pool
+and
+.BR "zfs mount \-a" .
+.PP
+A pool that is imported by hand after the boot gets its key with
+.B zpool import \-l
+or
+.BR "zfs load-key" .
+.SH FILES
+.TP
+.I /etc/zfs/keys
+The folder of the pool keys, 0750 root:sudo, made by
+.I /usr/lib/tmpfiles.d/hd-base.conf
+at boot and by the postinst of hd-base.
+.TP
+.I /etc/zfs/keys/<pool>.key
+The pool key of
+.IR pool ,
+0440 root:sudo, so a member of the group
+.B sudo
+reads it without
+.BR sudo ,
+as the owner's
+.BR hd-backup (1)
+does to back it up.
+.TP
+.I /usr/lib/systemd/system/hd-zfs-load-keys.service
+The unit that runs it, wanted by
+.BR zfs.target ,
+and enabled by the postinst of hd-base.
+.SH EXIT STATUS
+0 when every key it should load is loaded, or there is none; 1 when a key cannot
+be loaded or the datasets cannot be listed.
+.SH SEE ALSO
+.BR hd-base (7),
+.BR hd-zfs-passphrase (8),
+.BR zfs-load-key (8),
+.BR zfs-mount (8),
+.BR systemd-tmpfiles (8)
+.SH AUTHOR
+Erik Van Hamme <erik.vanhamme@gmail.com>

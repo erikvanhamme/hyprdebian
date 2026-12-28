@@ -4,12 +4,13 @@ The security requirements of HyprDebian from 2.0 on: the threat model, the rules
 
 The spec was written in the security effort of 2.0, whose tickets made the decisions; a "ticket NN" in the text names the ticket a decision came from. The tickets themselves are not kept.
 
-The terms are those of the [Glossary](../HyprDebian/Glossary.md): estate, estate domain, Estate CA, issuer, machine certificate, enrolment, role, cut-off, offline vault, firmware key pin, managed system, dashboard, manager, manager key, agent, report, job. The keys K01–K31 and the HTTP channels H1–H9 are those of the [Key inventory of 1.x](Key%20inventory%20of%201.x.md) the effort started from; [§17](#17-what-happens-to-each-key-and-channel) says what became of each of them.
+The terms are those of the [Glossary](../HyprDebian/Glossary.md): estate, estate domain, Estate CA, issuer, machine certificate, enrolment, role, cut-off, offline vault, firmware key pin, managed system, dashboard, manager, manager key, agent, report, job. The keys K01–K31 and the HTTP channels H1–H9 are those of the [Key inventory of 1.x](Key%20inventory%20of%201.x.md) the effort started from; [§17](#17-what-happens-to-each-key-and-channel) says what became of each of them. K32, the pool keys, was added there with [§21](#21-data-pools).
 
 Each requirement has an ID and is marked:
 
 - **[2.0]**: to build for 2.0.
 - **[done]**: built in 1.x already, by the ticket named; it stays valid in 2.0.
+- **[2.36]**: added after 2.0 with [ADR 0015](../adr/0015-data-pools-encrypted-at-the-root.md), and built in 2.36.
 
 ## Contents
 
@@ -33,6 +34,7 @@ Each requirement has an ID and is marked:
 18. [Decisions made with the spec](#18-decisions-made-with-the-spec)
 19. [Packages touched](#19-packages-touched)
 20. [ADRs](#20-adrs)
+21. [Data pools](#21-data-pools)
 
 ## 1. Scope
 
@@ -44,10 +46,10 @@ HyprDebian 2.0 is the current dev branch plus this security work. It replaces tr
 
 Out of scope, from the map:
 
-- Unattended unlock of encrypted pools (TPM2, network unlock): the ZFS passphrase stays typed at the console.
+- Unattended unlock of encrypted pools (TPM2, network unlock): the passphrase of the rpool stays typed at the console. The data pools unlock with their pool keys from the rpool once it is open (STOR-3).
 - Remote unlock over IPMI or a BMC; the BMC NIC stays off.
 - An anti-evil-maid check with the TPM (for example a TOTP sealed to PCR 7).
-- Central storage of passwords: ZFS passphrases, BIOS passwords and recovery passwords are never collected in one place. The sealed copy of the vault passphrase (VLT-6) is the one deliberate exception.
+- Central storage of passwords: ZFS passphrases, BIOS passwords and recovery passwords are never collected in one place. The sealed copy of the vault passphrase (VLT-6) is the one deliberate exception. The printed pool keys next to the paper copy of the vault (STOR-4) are keys, not passwords, and each is of use only with a drive of its pool.
 - Online or cloud services for keys or certificates.
 - A restricted diagnostic role for helpers (ticket 09, wontfix): a helper runs as the owner.
 
@@ -65,7 +67,7 @@ The private keys that let their holder run code as root on other systems: the re
 | b | A stolen or lost laptop | Encrypted rpool, as now; a cut-off (§12) ends its certificates within an hour; its FIDO2 key handles are useless without the token, and a lost token is one `revoke-key` | Whatever the laptop held in plaintext while unlocked |
 | c | One compromised estate machine, whose damage must not spread | Keys made on their machine and never shared (ADR 0006); no estate-wide Secure Boot keys (§15); the upload key reaches only a forced command, out of reach of the signing user (§10); a cut-off removes the machine from every other system's trust | A VM host holds its VMs: root on `vmhost` holds `ca`, `repo`, `repo-dev`, `build` and `dash` (accepted, see ACC-3) |
 | d | A helper (an AI agent running as the owner) that is wrong or misled | One touch of the owner's FIDO2 key per new ssh connection (SSH-6); the owner-only tier of the skill; the prompts of Claude Code | A reflex touch, and the 2-minute `ControlMaster` window (SSH-11) |
-| e | Physical tampering with a host | BIOS passwords, Secure Boot with per-machine keys, encrypted rpools (as now); the firmware key pin on the dashboard (§15) | The pin sees tampering only after the fact, and cannot warn before the rpool passphrase is typed (BOOT-7) |
+| e | Physical tampering with a host, or a drive taken out of it or leaving the house | BIOS passwords, Secure Boot with per-machine keys, encrypted rpools (as now) and data pools, with their pool keys on the rpool (§21); the firmware key pin on the dashboard (§15) | The pin sees tampering only after the fact, and cannot warn before the rpool passphrase is typed (BOOT-7); a drive that held plaintext before its pool was encrypted, until it is wiped (STOR-5) |
 
 State-level attackers are out of scope.
 
@@ -74,12 +76,13 @@ State-level attackers are out of scope.
 - **ACC-1** Root on a running machine can sign boot images with its db key, for good (ticket 03). Secure Boot guards against offline tampering only.
 - **ACC-2** The live ISO keeps its ssh login `user`/`live` and host keys made at each boot (ticket 13).
 - **ACC-3** A VM host is the trust boundary of its VMs. Once every VM runs on `vmhost`, root on `vmhost` holds the issuer, the repository keys' subkeys, the upload key and the dashboard. Compromise of `vmhost` follows the issuer-compromise path (CA-12).
-- **ACC-4** The issuer's online keys have no passphrase; they are protected at rest only by the encrypted rpool of `vmhost` (ticket 05).
+- **ACC-4** The issuer's online keys have no passphrase; they are protected at rest only by the encryption of the VM host: its rpool, or the data pool that holds the disk of `ca` (ticket 05, STOR-1).
 - **ACC-5** A compromised dashboard can blind the owner, hold back jobs and reports, and read every report (ticket 24, AUD-7).
 - **ACC-6** Firefox would accept a public certificate for an estate name; the dashboard pages only read (ticket 10).
 - **ACC-7** Packages can be downloaded by any machine on the LAN, a cut-off one included: the repository has no client certificates (REV-9).
 - **ACC-8** A loss of both vault places, home and work, at once (ticket 24).
 - **ACC-9** Running sessions and `ControlMaster`s of a revoked ssh *client* to a cut-off host are not ended (REV-8).
+- **ACC-10** A process of a member of the group `sudo` reads the pool keys without a password, as group permissions need no `sudo`, so the owner's `hd-backup` backs them up (STOR-2, STOR-4). A pool key is of use only together with a drive of its pool.
 
 ## 3. Rules
 
@@ -356,7 +359,7 @@ One command for a new install and a 1.x machine alike; `--address` when DNS does
 Built in 1.x from the decisions of the security effort; listed here as they belong to the same requirements.
 
 - **BAK-1** [done, ticket 18] `hd-backup write-tape` always encrypts: `tar | age -p | mbuffer | blockwrite` (`age-encryption.org/v1`, scrypt passphrase); nothing about the passphrase is stored; the database marks encrypted tarballs.
-- **BAK-2** [done, ticket 16] `hd-backup-vm` and `hd-restore-vm` stay as they are: plain streams, protected by the passphrase of the backup drive's pool and, on tape, by BAK-1. The VMs get no encryption of their own. ADR 0004 stands.
+- **BAK-2** [2.36] The VM backup streams of `hd-backup-vm` are plain streams in a folder on a data pool, which is encrypted (STOR-1), and the folder is never shared over the network; on tape, BAK-1 encrypts them. The VMs get no encryption of their own, and `hd-restore-vm` stays as it is. ADR 0004 stands (ticket 16).
 - **HOME-1** [done, ticket 19] The installer makes new homes 0700; running homes are left to the owner and never reported. `hd-agent.service` has `ProtectHome=read-only`.
 - **DASH-1** [done, tickets 20–23] Sequence numbers from the clock and no `/sequence` (20); a malformed report cannot break the pages (21); request timeouts, a connection deadline and a cap (22); the agent reads a reply of limited size (23). Ticket 11 still lists `/sequence` among the open reads: it is gone. Ticket 22's deadline must cover the TLS handshake (EST-8).
 
@@ -384,9 +387,11 @@ Built in 1.x from the decisions of the security effort; listed here as they belo
 | K24 `manager_keys` | hand list, pushed at enrolment and by `push-keys` (ENR-12) |
 | K25 agent tokens | gone: the machine certificate (EST-1) |
 | K26 libvirt secrets, K30 Wi-Fi PSKs, K31 test vm password | as now |
-| K27, K28 VM disks and backup streams | as now (BAK-2) |
+| K27 VM disks and NVRAM | on the encrypted rpool or an encrypted data pool of the VM host (STOR-1, ACC-4) |
+| K28 VM backup streams | plain streams in a folder on an encrypted data pool, not shared (BAK-2) |
 | K29 tape backups | encrypted (BAK-1, done) |
 | New: X.509 root, intermediate, ssh CA keys | §5, §6 |
+| New: K32 pool keys | on the rpool, `0440 root:sudo`, backed up and printed (STOR-2, STOR-4) |
 | New: machine, server, host and user certificates | §7 |
 | H1 agent → dashboard | TLS 1.3, mTLS for reports (EST-1, EST-5) |
 | H2 manager → dashboard | TLS 1.3 (EST-7) |
@@ -444,3 +449,18 @@ Written in `docs/adr/` with this spec and accepted by the owner:
 - [0010](../adr/0010-cut-offs-are-permanent.md): revocation lists that never expire, ssh keys revoked by public key, and cut-offs undone only by enrolling again with new keys (tickets 06, 12).
 - [0011](../adr/0011-issuance-log-is-the-source-of-truth.md): the issuance log on `ca`, not the dashboard, says which systems are in the estate (ticket 24).
 - [0012](../adr/0012-copies-of-the-offline-vault.md): the copies of the offline vault, and the sealed passphrase as the one exception to no central storage of passwords (ticket 24).
+
+Written after 2.0:
+
+- [0015](../adr/0015-data-pools-encrypted-at-the-root.md): every data pool is encrypted at the pool root, with a pool key of 64 hex characters on the rpool that hd-base loads at boot; a plaintext pool is emptied and created again (§21).
+
+## 21. Data pools
+
+Added on 2026-12-26 with [ADR 0015](../adr/0015-data-pools-encrypted-at-the-root.md): §2 took the disks of the VMs and their backups to be on the encrypted rpool, while a VM host may keep them on other pools. A data pool is a ZFS pool of a physical system besides its rpool and bpool that stays attached, such as one with the disks of the VMs or their backups; a backup drive of `hd-backup-prep` is not one (K11). The tasks are in [Procedures and tasks](../Procedures/Procedures%20and%20tasks.md#data-pools).
+
+- **STOR-1** [2.36] Every data pool is encrypted, with the pool as its encryption root: `encryption=aes-256-gcm`, `keyformat=hex`, `keylocation=file:///etc/zfs/keys/<pool>.key`, inherited by every dataset in it. A pool that is not encrypted is emptied, created again encrypted and filled again; it is not encrypted dataset by dataset.
+- **STOR-2** [2.36] The pool key is 64 hex characters from the random source of the kernel, in `/etc/zfs/keys/<pool>.key` on the encrypted rpool, `0440 root:sudo`; the folder is `0750 root:sudo`, made by hd-base (ACC-10).
+- **STOR-3** [2.36] The pool keys load at boot without a question, after the pools are imported and before their datasets are mounted and libvirt starts: `hd-zfs-load-keys.service` of hd-base, before `zfs-mount.service` and `zfs-volume-wait.service`, and the drop-in of hd-qemu-kvm, which starts libvirtd after it and after `zfs-volumes.target`. A key that cannot be loaded fails the unit, naming its pool, so the host is red; the other keys load and the boot goes on.
+- **STOR-4** [2.36] Each pool key is in the owner's `hd-backup`, the folder `/etc/zfs/keys` in a fileset backed up without `sudo` to a carrier, and printed on paper, on a sheet of its own kept next to the paper copy of the offline vault. The procedures of the vault do not change.
+- **STOR-5** [2.36] A disk that once held plaintext data is wiped before it leaves the house; an SSD is discarded before its pool is created again encrypted, as creating it again does not erase the old blocks.
+

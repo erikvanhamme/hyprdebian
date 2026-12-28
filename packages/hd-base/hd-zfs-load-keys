@@ -1,0 +1,121 @@
+#!/usr/bin/python3
+"""Loads the pool keys of the data pools at boot.
+
+The package hd-base installs this as /usr/lib/hd-base/hd-zfs-load-keys, which
+hd-zfs-load-keys.service runs after the pools are imported and before their datasets are mounted
+and their zvols are waited for. It is not run by hand.
+
+A data pool is encrypted at its root, with its pool key in /etc/zfs/keys/<pool>.key (ADR 0015).
+Debian masks zfs-load-key.service, and zfs-mount.service mounts without loading keys, so without
+this a data pool stays locked after a boot.
+
+It loads the key of every encryption root whose keylocation is a file in KEYS_DIR and whose key is
+not loaded yet, with zfs load-key. Encryption roots whose key is asked for, such as the rpool, whose
+key is in a file elsewhere, or whose key is loaded already, are left alone. A key that cannot be
+loaded, as its file is missing or holds another key, is reported with the encryption root it
+belongs to, and the others are still loaded; the exit status is then 1, so the unit fails and the
+host turns red, while the boot goes on.
+"""
+
+import argparse
+import os
+import subprocess
+import sys
+
+# The folder of the pool keys, on the rpool.
+KEYS_DIR = "/etc/zfs/keys"
+FILE_PREFIX = "file://"
+
+
+class Stop(Exception):
+    """An error that ends the command, with the message to print."""
+
+
+def run(args):
+    """Runs a command, and returns its CompletedProcess, with the output as text."""
+    return subprocess.run(args, capture_output=True, text=True)
+
+
+def key_file(keylocation, keys_dir=KEYS_DIR):
+    """Returns the path of the key file when the keylocation is a file in keys_dir, else None. A
+    path that leaves the folder, with .. in it, is not in it."""
+    if not keylocation.startswith(FILE_PREFIX):
+        return None
+    path = keylocation[len(FILE_PREFIX):]
+    if not path.startswith("/"):
+        return None
+    if os.path.dirname(os.path.normpath(path)) != keys_dir:
+        return None
+    return path
+
+
+def locked_roots(runner=run, keys_dir=KEYS_DIR):
+    """Returns the encryption roots with their key in keys_dir that is not loaded yet, as a list of
+    (root, key file), in the order of zfs list. Raises Stop when the datasets cannot be listed."""
+    result = runner(["zfs", "list", "-H", "-t", "filesystem,volume",
+                     "-o", "name,encryptionroot,keylocation,keystatus"])
+    if result.returncode != 0:
+        raise Stop(f"cannot list the datasets: {result.stderr.strip()}")
+    roots = []
+    for line in result.stdout.splitlines():
+        fields = line.split("\t")
+        if len(fields) != 4:
+            continue
+        name, root, keylocation, keystatus = fields
+        if name != root or keystatus != "unavailable":
+            continue
+        path = key_file(keylocation, keys_dir)
+        if path is None:
+            continue
+        roots.append((root, path))
+    return roots
+
+
+def load_key(root, path, runner=run):
+    """Loads the key of the encryption root from its file. Returns None when it is loaded, else why
+    it is not."""
+    if not os.path.isfile(path):
+        return f"its key file {path} is missing"
+    result = runner(["zfs", "load-key", root])
+    if result.returncode != 0:
+        return result.stderr.strip() or f"zfs load-key exited with {result.returncode}"
+    return None
+
+
+def load_keys(runner=run, keys_dir=KEYS_DIR, out=None, err=None):
+    """Loads every key in keys_dir that is not loaded yet, and returns the encryption roots whose
+    key could not be loaded. It reports to out and err, stdout and stderr when they are None."""
+    if out is None:
+        out = sys.stdout
+    if err is None:
+        err = sys.stderr
+    failed = []
+    for root, path in locked_roots(runner, keys_dir):
+        problem = load_key(root, path, runner)
+        if problem is None:
+            print(f"Loaded the key of {root} from {path}.", file=out)
+        else:
+            print(f"hd-zfs-load-keys: cannot load the key of {root}: {problem}", file=err)
+            failed.append(root)
+    return failed
+
+
+def main(argv=None, runner=run, keys_dir=KEYS_DIR):
+    parser = argparse.ArgumentParser(
+        prog="hd-zfs-load-keys",
+        description=f"Load the keys of the ZFS encryption roots whose key is a file in {keys_dir}.")
+    parser.parse_args(argv)
+
+    try:
+        failed = load_keys(runner, keys_dir)
+    except Stop as error:
+        print(f"hd-zfs-load-keys: {error}", file=sys.stderr)
+        return 1
+    if failed:
+        print(f"hd-zfs-load-keys: still locked: {', '.join(failed)}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -19,3 +19,14 @@ A task is a small piece of work that more than one procedure can use, in the ord
   - [First manager joins the estate](First%20manager%20joins%20the%20estate.md)
   - [Installing and enrolling a new system](Installing%20and%20enrolling%20a%20new%20system.md), for `vmhost`
 - [Installing and enrolling a new system](Installing%20and%20enrolling%20a%20new%20system.md)
+- [Encrypt a data pool](Encrypt%20a%20data%20pool.md)
+
+## Data pools
+Every data pool is encrypted at its root, with a pool key on the rpool ([ADR 0015](../adr/0015-data-pools-encrypted-at-the-root.md)). The tasks of the data pools:
+- [Make a pool key](Tasks/Make%20a%20pool%20key.md)
+- [Print the pool key](Tasks/Print%20the%20pool%20key.md)
+- [Back up the pool keys](Tasks/Back%20up%20the%20pool%20keys.md)
+- [Create a data pool](Tasks/Create%20a%20data%20pool.md)
+- [Recreate a pool encrypted](Tasks/Recreate%20a%20pool%20encrypted.md)
+
+A new data pool takes the first four, in that order. A data pool that is not encrypted yet takes the procedure [Encrypt a data pool](Encrypt%20a%20data%20pool.md), which ends with the last.

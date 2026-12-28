@@ -85,6 +85,8 @@ the system's half of an enrolment, which
 copies to the system and runs there,
 .BR hd-estate-ssh (8),
 which writes the ssh config of the estate,
+.BR hd-zfs-load-keys (8),
+which loads the pool keys of the data pools at boot,
 .BR hd-mdview (1),
 which shows a markdown file readably in the terminal, and
 the files
@@ -210,6 +212,20 @@ every Tuesday at 04:30, or after the next boot when the system was off then,
 except on battery power; see
 .BR hd-up (1).
 The timer is enabled on its first installation.
+.TP
+.I /usr/lib/systemd/system/hd\-zfs\-load\-keys.service
+Loads the pool keys of the data pools from
+.I /etc/zfs/keys
+at boot, after the pools are imported and before their datasets are mounted
+and their zvols are waited for, with
+.BR hd-zfs-load-keys (8),
+so only the passphrase of the rpool is typed.
+Every data pool, a ZFS pool besides the rpool and the bpool that stays
+attached, is encrypted at its root with a pool key of 64 hex characters in
+.IR /etc/zfs/keys/<pool>.key ,
+0440 root:sudo; the folder is 0750 root:sudo.
+A key that cannot be loaded fails the unit; the boot goes on.
+The unit is enabled on the installation that brings it, and not started then.
 .TP
 .I /usr/lib/systemd/system/hd\-revocation\-fetch.timer
 .TQ
@@ -751,6 +767,16 @@ The certificates of the system and the result of their last renewal.
 Write the ssh config of the estate when its anchors change; see
 .BR hd-estate-ssh (8).
 .TP
+.I /usr/lib/hd\-base/hd\-zfs\-load\-keys
+.TQ
+.I /usr/lib/systemd/system/hd\-zfs\-load\-keys.service
+Load the pool keys of the data pools at boot; see
+.BR hd-zfs-load-keys (8).
+.TP
+.I /etc/zfs/keys
+The pool keys of the data pools, readable by the group
+.BR sudo .
+.TP
 .I /etc/ssh/sshd_config.d/05\-hd\-host\-certificate.conf
 .TQ
 .I /etc/ssh/ssh_config.d/20\-hd\-estate.conf
@@ -861,7 +887,10 @@ until it can take it exclusively, and keeps it until the system goes down.
 .I /usr/lib/tmpfiles.d/hd\-base.conf
 Makes
 .I /run/hd\-work.lock
-at boot; the installation of the package makes it too.
+and
+.IR /etc/zfs/keys ,
+0750 root:sudo,
+at boot; the installation of the package makes them too.
 .SH SEE ALSO
 .BR hd-up (1),
 .BR hd-reboot-check (1),
@@ -878,6 +907,7 @@ at boot; the installation of the package makes it too.
 .BR hd-cert-renew (8),
 .BR hd-enrol-system (8),
 .BR hd-estate-ssh (8),
+.BR hd-zfs-load-keys (8),
 .BR hd-config (7),
 .BR hd-network (7),
 .BR hd-secboot (7),

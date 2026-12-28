@@ -6,10 +6,11 @@ Makes the zvol of a VM of the estate on a VM host, defines the VM and starts it 
 - Another computer with `virt-manager` for the console of the VM, such as the build computer, that reaches the VM host over ssh.
 
 ## Steps
-1. On the VM host, make the zvol of the VM:
+1. On the VM host, make the zvol of the VM, on the pool you pick, here the rpool:
    ```
    sudo zfs create -p -V <size> rpool/vmdk/<name>
    ```
+   **Warning:** put it on an encrypted pool, the rpool or a data pool ([Pool keys](../../packages/hd-base.md#pool-keys)). On a pool that is not encrypted, the disk of the VM, with every key in it, is plaintext on the drives of that pool. `zfs get -H -o value encryption <pool>` gives `aes-256-gcm` for an encrypted pool and `off` for one that is not.
 2. Run the provisioning tool:
    ```
    python3 /var/lib/libvirt/images/hyprdebian/vm/provision-vm.py

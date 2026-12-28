@@ -5,7 +5,8 @@ the login banner in /etc/issue, generates the Secure Boot keys, removes the file
 out on HyprDebian from the packages installed before, takes the group write permission off the
 conffiles of older versions, and enables the timers that scrub and trim the ZFS pools, upgrade
 the system every week, and fetch the revocation lists and renew the certificates of the Estate
-CA, and the path unit that writes the ssh config of the estate. It also makes the lock file of the
+CA, the path unit that writes the ssh config of the estate, and the unit that loads the pool keys
+of the data pools at boot. It also makes the lock file of the
 work lock, moves the Debian sources to https once, and writes the ssh config of the estate.
 
 The units are masked on the first installation only, or on an upgrade from a version before
@@ -68,6 +69,10 @@ the admin gave them over upgrades. The unmask undoes the mask of a removal, see 
 services of the last two do nothing until the estate root is installed, so they run on every
 system and start their work once enrolment or hd-ca init installs the anchors.
 
+hd-zfs-load-keys.service, in BOOT_UNITS, gets the same steps, but is not started: it runs at boot,
+before the datasets are mounted, and its folder /etc/zfs/keys is made from TMPFILES. A pool that
+is imported after the boot gets its key with zfs load-key, by hand.
+
 hd-estate-ssh.path gets the same steps. It runs hd-estate-ssh whenever the host CA, the host KRL or
 the host certificate changes. The postinst also runs hd-estate-ssh on every installation and
 upgrade, so a system enrolled under 1.x gets the ssh config of the estate with the upgrade to 2.x,
@@ -88,9 +93,10 @@ a version before INITRDS_SINCE activates the trigger hd-base-initrds of hd-base 
 rebuilds the initrds of all kernels once dpkg is done with the packages. A first installation does
 not need it: the kernels come after it or get their initrd from the other trigger.
 
-systemd-tmpfiles makes the lock file of the work lock at boot, from TMPFILES; the postinst runs it
-on every installation and upgrade, so the lock is there without a reboot. It leaves a lock file
-that exists in place, so work that holds the lock keeps it.
+systemd-tmpfiles makes the lock file of the work lock and the folder of the pool keys, /etc/zfs/keys,
+0750 root:sudo, at boot, from TMPFILES; the postinst runs it on every installation and upgrade, so
+they are there without a reboot. It leaves a lock file that exists in place, so work that holds the
+lock keeps it, and sets the mode and owner of the folder, but not those of the keys in it.
 
 Versions before DOMAIN_SINCE had no estate domain in the settings of hd-network. An upgrade from
 such a version fills the field domain of the key hd-network of /etc/hyprdebian/config.json once,
@@ -184,6 +190,8 @@ INITRDS_TRIGGER = "hd-base-initrds"
 UNITS = ["hd-zfs-scrub.timer", "hd-zfs-trim.timer", "hd-up.timer", "hd-revocation-fetch.timer",
          "hd-cert-renew.timer", "hd-estate-ssh.path"]
 ESTATE_SSH = "/usr/lib/hd-base/hd-estate-ssh"
+# The units of hd-base that run at boot only, which are enabled like UNITS but not started.
+BOOT_UNITS = ["hd-zfs-load-keys.service"]
 
 # The first version of hd-base with the estate domain in the settings of hd-network, the config
 # that holds them, and the command that sets it.
@@ -198,7 +206,7 @@ DEBIAN_SOURCES = "/etc/apt/sources.list.d/debian.sources"
 DEBIAN_URIS = ["http://deb.debian.org/", "http://security.debian.org/"]
 HTTPS_SINCE = "1.146"
 
-# The tmpfiles.d file of the work lock, which holds the path of the lock file.
+# The tmpfiles.d file of the work lock and of the folder of the pool keys.
 TMPFILES = "hd-base.conf"
 
 RESOLV_CONF = "/etc/resolv.conf"
@@ -435,7 +443,7 @@ def fix_modes():
 
 
 def enable_units():
-    for unit in UNITS:
+    for unit in UNITS + BOOT_UNITS:
         subprocess.run(["deb-systemd-helper", "unmask", unit], stdout=subprocess.DEVNULL)
         if subprocess.run(["deb-systemd-helper", "--quiet", "was-enabled", unit]).returncode == 0:
             subprocess.run(["deb-systemd-helper", "enable", unit], stdout=subprocess.DEVNULL)

@@ -8,7 +8,8 @@ Installing the package:
 - installs `/etc/skel/.config/libvirt/libvirt.conf`, so `virsh` and `virt-manager` of new users connect to `qemu:///system`;
 - diverts `/etc/libvirt/libvirtd.conf`, `/etc/libvirt/secret.conf` and `/etc/default/libvirt-guests` of libvirt and writes its own in their place: libvirtd does not listen on TCP or TLS, secrets are stored without encryption, and a reboot of the host shuts the running guests down, after which libvirtd starts the ones with autostart again, so it reboots them too;
 - masks `libvirtd-tcp.socket`, `libvirtd-tls.socket` and the drop-in `libvirtd.service.d/10-secret.conf` of libvirt, which hands libvirtd an encryption key for the secrets;
-- loads `br_netfilter` and keeps the traffic over bridges out of iptables, so ufw does not filter the traffic of the virtual machines.
+- loads `br_netfilter` and keeps the traffic over bridges out of iptables, so ufw does not filter the traffic of the virtual machines;
+- starts `libvirtd` and `libvirt-guests` once the zvols are there, those of the encrypted data pools too; see [Zvols at boot](#zvols-at-boot).
 
 It does not add anyone to the groups `libvirt` and `kvm`. To manage the virtual machines of `qemu:///system` without sudo, add your user to them and log in again, and copy `libvirt.conf` of `/etc/skel` to an existing home directory:
 ```
@@ -27,7 +28,7 @@ cd packages/hd-qemu-kvm
 make deb
 ```
 
-This builds `build/hd-qemu-kvm_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `python3-debconf`, `debconf`, `hd-base`, `qemu-system-x86`, `qemu-system-modules-spice`, `qemu-system-modules-opengl`, `qemu-utils`, `ovmf`, `libvirt-daemon-system`, `libvirt-clients`, `bridge-utils` and `netcat-openbsd`. Install it with:
+This builds `build/hd-qemu-kvm_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `python3-debconf`, `debconf`, `hd-base` 2.36 or later, which loads the pool keys at boot, `qemu-system-x86`, `qemu-system-modules-spice`, `qemu-system-modules-opengl`, `qemu-utils`, `ovmf`, `libvirt-daemon-system`, `libvirt-clients`, `bridge-utils` and `netcat-openbsd`. Install it with:
 ```
 sudo apt install ./build/hd-qemu-kvm_<version>_all.deb
 ```
@@ -38,6 +39,7 @@ packages/hd-qemu-kvm/Makefile
 packages/hd-qemu-kvm/version.json
 packages/hd-qemu-kvm/br_netfilter.conf
 packages/hd-qemu-kvm/50-bridge-netfilter.conf
+packages/hd-qemu-kvm/systemd/hd-qemu-kvm-zvols.conf
 packages/hd-qemu-kvm/libvirt/libvirtd.conf
 packages/hd-qemu-kvm/libvirt/secret.conf
 packages/hd-qemu-kvm/libvirt/libvirt-guests
@@ -76,6 +78,11 @@ libvirt ships `/etc/libvirt/libvirtd.conf`, `/etc/libvirt/secret.conf` and `/etc
 
 `/etc/default/libvirt-guests` has `libvirt-guests.service` shut the running guests down when the host shuts down or reboots, one after the other, waiting up to 300 seconds for each (`ON_SHUTDOWN=shutdown`, `SHUTDOWN_TIMEOUT=300`), and start none at the next boot (`ON_BOOT=ignore`). libvirtd starts the guests that have autostart (`virsh autostart <name>`), also after a power loss, so a reboot of the host also reboots them, into a new kernel after an upgrade with `hd-up`. Guests without autostart stay off. libvirt-guests does not start them as well, as it would only tell on the console that each of them is already active.
 
+## Zvols at boot
+The disks of the virtual machines are zvols, on the rpool or on a data pool. Every data pool is encrypted, with its pool key on the rpool, and `hd-zfs-load-keys.service` of hd-base loads the keys at boot, see [Pool keys](hd-base.md#pool-keys); the zvols of a data pool only appear in `/dev/zvol` once its key is loaded. The drop-in `hd-qemu-kvm-zvols.conf` of `libvirtd.service` and `libvirt-guests.service` starts them after `hd-zfs-load-keys.service` and after `zfs-volumes.target`, which it pulls in, and which is reached once `zvol_wait` of zfsutils-linux has seen the links of every zvol whose key is loaded. So libvirtd starts the virtual machines with autostart when their disks are there. When a key cannot be loaded, libvirtd starts all the same, and a virtual machine on that pool does not start, as its disk is missing.
+
+Put the zvol of a virtual machine on an encrypted pool, the rpool or a data pool, see [Provision a VM](../Procedures/Tasks/Provision%20a%20VM.md).
+
 ## Files
 | Path | Purpose |
 | --- | --- |
@@ -86,6 +93,7 @@ libvirt ships `/etc/libvirt/libvirtd.conf`, `/etc/libvirt/secret.conf` and `/etc
 | `/etc/skel/.config/libvirt/libvirt.conf` | Connects `virsh` and `virt-manager` to `qemu:///system`, a conffile. |
 | `/etc/systemd/system/libvirtd-tcp.socket`, `libvirtd-tls.socket` | Links to `/dev/null`, which mask the sockets. |
 | `/etc/systemd/system/libvirtd.service.d/10-secret.conf` | A link to `/dev/null`, which masks the drop-in of libvirt. |
+| `/usr/lib/systemd/system/libvirtd.service.d/hd-qemu-kvm-zvols.conf`, `/usr/lib/systemd/system/libvirt-guests.service.d/hd-qemu-kvm-zvols.conf` | Start libvirtd and libvirt-guests once the pool keys are loaded and the zvols are there. |
 | `/usr/lib/modules-load.d/br_netfilter.conf` | Loads `br_netfilter` at the boot. |
 | `/usr/lib/sysctl.d/50-bridge-netfilter.conf` | Keeps the traffic over bridges out of the firewall. |
 | `/usr/share/hd-qemu-kvm/` | The configs that are written to `/etc/libvirt` and `/etc/default`. |

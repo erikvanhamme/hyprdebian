@@ -1,0 +1,29 @@
+# Loads the pool keys of the data pools at boot, from /etc/zfs/keys on the rpool, after the pools
+# are imported and before their datasets are mounted and their zvols are waited for (ADR 0015).
+# Debian masks zfs-load-key.service, and zfs-mount.service mounts without loading keys. A key that
+# cannot be loaded fails the unit, naming its pool; the other keys are loaded and the boot goes on.
+# Installed by hd-base.
+[Unit]
+Description=Load the Keys of the ZFS Data Pools
+Documentation=man:hd-zfs-load-keys(8)
+DefaultDependencies=no
+After=zfs-import.target zfs-load-module.service
+Before=zfs-mount.service zfs-volume-wait.service
+ConditionPathIsDirectory=/sys/module/zfs
+
+# Runs as root: zfs load-key needs /dev/zfs. It runs before the local file systems are mounted, so
+# it has no file system namespace of its own, as zfs-mount.service has none.
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/hd-base/hd-zfs-load-keys
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=zfs.target

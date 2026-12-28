@@ -1,7 +1,7 @@
 ## Introduction
 The package `hd-base` depends on the packages that every hyprdebian system has, so that they are installed with it and stay installed. Besides the settings below, a package it pulls in is set up the way that package does it.
 
-It installs `hd-up`, which upgrades the system after a ZFS snapshot, by hand and every week, `hd-rollback`, which undoes an upgrade from the recovery rows of the boot menu, `hd-reboot-check`, which tells whether a reboot is needed, as after a new kernel, `hd-reboot` and `hd-poweroff`, which reboot and power off the system on a desktop and without one, `hd-issue`, which writes the login banner, `hd-link-repo`, which switches the HyprDebian repository and suite of apt and copies the repository key with scp, `hd-firmware`, which finds and installs the firmware packages that the hardware needs, `hd-harden`, which hardens the SSH server and the `~/.ssh` of the users, the kernel, the home directories and the firewall and sets the recovery password, `hd-zfs-passphrase`, which changes the passphrase of an encrypted ZFS pool, `hd-revocation-fetch` and `hd-cert-renew`, which fetch the revocation lists and renew the certificates of the Estate CA on a system in an estate, see [Estate anchors and timers](#estate-anchors-and-timers), `hd-enrol-system`, the system's half of an enrolment, which `hd-manager enrol` copies to the system and runs there, see [Enrolment](#enrolment), the files that new users get in their home directory, from `/etc/skel`, with `hd-sync-skel`, which brings them into an existing home directory, and a few settings of the system. The files of the package are in `etc/` and `usr/` in this repository, at the path they are installed to; those in `etc/` are conffiles.
+It installs `hd-up`, which upgrades the system after a ZFS snapshot, by hand and every week, `hd-rollback`, which undoes an upgrade from the recovery rows of the boot menu, `hd-reboot-check`, which tells whether a reboot is needed, as after a new kernel, `hd-reboot` and `hd-poweroff`, which reboot and power off the system on a desktop and without one, `hd-issue`, which writes the login banner, `hd-link-repo`, which switches the HyprDebian repository and suite of apt and copies the repository key with scp, `hd-firmware`, which finds and installs the firmware packages that the hardware needs, `hd-harden`, which hardens the SSH server and the `~/.ssh` of the users, the kernel, the home directories and the firewall and sets the recovery password, `hd-zfs-passphrase`, which changes the passphrase of an encrypted ZFS pool, `hd-zfs-load-keys`, which loads the pool keys of the data pools at boot, see [Pool keys](#pool-keys), `hd-revocation-fetch` and `hd-cert-renew`, which fetch the revocation lists and renew the certificates of the Estate CA on a system in an estate, see [Estate anchors and timers](#estate-anchors-and-timers), `hd-enrol-system`, the system's half of an enrolment, which `hd-manager enrol` copies to the system and runs there, see [Enrolment](#enrolment), the files that new users get in their home directory, from `/etc/skel`, with `hd-sync-skel`, which brings them into an existing home directory, and a few settings of the system. The files of the package are in `etc/` and `usr/` in this repository, at the path they are installed to; those in `etc/` are conffiles.
 
 It also holds the parts that every hyprdebian system shares, each with a page of its own:
 - [hd-config](hd-config.md): the hyprdebian configuration in `/etc/hyprdebian/config.json`, where hyprdebian packages keep their settings, and that of each user in `~/.config/hyprdebian/config.json`, with `hd-config-update` and `hd-config-remove`;
@@ -13,7 +13,7 @@ These were the packages `hd-config`, `hd-network` and `hd-secboot` before. `hd-b
 
 When a package becomes part of every hyprdebian system, it is added to the `Depends` of `hd-base`, to its man page and to this page.
 
-The package comes with man pages: `man hd-base` describes the package, `man hd-up`, `man hd-reboot-check`, `man hd-reboot` (also `man hd-poweroff`), `man hd-sync-skel`, `man hd-mdview`, `man hd-issue`, `man hd-link-repo`, `man hd-firmware`, `man hd-harden`, `man hd-zfs-passphrase`, `man hd-rollback`, `man hd-revocation-fetch`, `man hd-cert-renew` and `man hd-enrol-system` the commands. The man pages of the shared parts are listed on their pages.
+The package comes with man pages: `man hd-base` describes the package, `man hd-up`, `man hd-reboot-check`, `man hd-reboot` (also `man hd-poweroff`), `man hd-sync-skel`, `man hd-mdview`, `man hd-issue`, `man hd-link-repo`, `man hd-firmware`, `man hd-harden`, `man hd-zfs-passphrase`, `man hd-rollback`, `man hd-revocation-fetch`, `man hd-cert-renew`, `man hd-enrol-system` and `man hd-zfs-load-keys` the commands. The man pages of the shared parts are listed on their pages.
 
 ## Building the package
 The package is built from `packages/hd-base` in this repository:
@@ -41,6 +41,7 @@ packages/hd-base/hd-link-repo
 packages/hd-base/hd-firmware
 packages/hd-base/hd-harden
 packages/hd-base/hd-zfs-passphrase
+packages/hd-base/hd-zfs-load-keys
 packages/hd-base/hd-rollback
 packages/hd-base/hd-enrol-system
 packages/hd-base/initramfs/hd-rollback
@@ -74,6 +75,7 @@ packages/hd-base/usr/lib/systemd/system/hd-zfs-scrub.service
 packages/hd-base/usr/lib/systemd/system/hd-zfs-scrub.timer
 packages/hd-base/usr/lib/systemd/system/hd-zfs-trim.service
 packages/hd-base/usr/lib/systemd/system/hd-zfs-trim.timer
+packages/hd-base/usr/lib/systemd/system/hd-zfs-load-keys.service
 packages/hd-base/usr/lib/systemd/system/hd-up.service
 packages/hd-base/usr/lib/systemd/system/hd-up.timer
 packages/hd-base/usr/lib/systemd/zram-generator.conf.d/hyprdebian.conf
@@ -97,6 +99,7 @@ packages/hd-base/man/hd-issue.8
 packages/hd-base/man/hd-link-repo.8
 packages/hd-base/man/hd-firmware.8
 packages/hd-base/man/hd-zfs-passphrase.8
+packages/hd-base/man/hd-zfs-load-keys.8
 packages/hd-base/tests/test_firmware.py
 packages/hd-base/tests/test_issue.py
 packages/hd-base/tests/test_link_repo.py
@@ -111,11 +114,12 @@ packages/hd-base/tests/test_issuance.py
 packages/hd-base/tests/test_ca_request.py
 packages/hd-base/tests/test_enrol_system.py
 packages/hd-base/tests/test_zfs_passphrase.py
+packages/hd-base/tests/test_zfs_load_keys.py
 ```
 
 The files of the shared parts are listed on their pages: [hd-config](hd-config.md#building-the-package), [hd-network](hd-network.md#building-the-package), [hd-secboot](hd-secboot.md#building-the-package) and [hd-mdview](hd-mdview.md#building-the-package).
 
-`make test` runs the tests in `packages/hd-base/tests`, see [Firmware](#firmware), [hd-up](#hd-up), [hd-rollback](#hd-rollback), [hd-reboot-check](#hd-reboot-check), [hd-issue](#hd-issue), [hd-harden](#hd-harden), [hd-zfs-passphrase](#hd-zfs-passphrase), [Jobs](#jobs), [Work lock](#work-lock), [Enrolment](#enrolment) and [hd-secboot](hd-secboot.md#tests): first it compiles the programs of each suite, as `make deb` does, then runs the Python tests, then `tests/test_recovery_check.py` in a container of `hd-build:trixie` and of `hd-build:unstable`, each with the `hd-recovery-check` of its own suite, then the C++ tests of [hd-mdview](hd-mdview.md#building-the-package), which it compiles in a container of `hd-build:unstable`.
+`make test` runs the tests in `packages/hd-base/tests`, see [Firmware](#firmware), [hd-up](#hd-up), [hd-rollback](#hd-rollback), [hd-reboot-check](#hd-reboot-check), [hd-issue](#hd-issue), [hd-harden](#hd-harden), [hd-zfs-passphrase](#hd-zfs-passphrase), [Pool keys](#pool-keys), [Jobs](#jobs), [Work lock](#work-lock), [Enrolment](#enrolment) and [hd-secboot](hd-secboot.md#tests): first it compiles the programs of each suite, as `make deb` does, then runs the Python tests, then `tests/test_recovery_check.py` in a container of `hd-build:trixie` and of `hd-build:unstable`, each with the `hd-recovery-check` of its own suite, then the C++ tests of [hd-mdview](hd-mdview.md#building-the-package), which it compiles in a container of `hd-build:unstable`.
 
 ## Packages
 The installer starts from the minimal base of Debian, the `minbase` variant of debootstrap, so these are all the packages besides the required ones of Debian.
@@ -382,6 +386,15 @@ It asks for the current passphrase and checks it with `zfs load-key -n`, which l
 
 The tests in `packages/hd-base/tests/test_zfs_passphrase.py` run it with a fake `zfs` and check which properties it accepts, which datasets it names, the checks of the new passphrase and the commands it runs with which input.
 
+## Pool keys
+Every data pool of a system, a ZFS pool besides its rpool and bpool that stays attached, such as one with the disks of the VMs, is encrypted at its root, with a pool key on the rpool ([ADR 0015](../adr/0015-data-pools-encrypted-at-the-root.md), STOR-1 to STOR-5 of [Security](../Requirements/Security.md#21-data-pools)): the pool is created with `encryption=aes-256-gcm`, `keyformat=hex` and `keylocation=file:///etc/zfs/keys/<pool>.key`, and every dataset in it inherits that. The pool key is 64 hex characters, so it can be printed; the file is `0440 root:sudo`, in the folder `/etc/zfs/keys`, `0750 root:sudo`, so the owner's `hd-backup` backs it up without `sudo`. A backup drive of [hd-backup-prep](hd-backup.md#backup-drives) is not a data pool: its passphrase is typed. The tasks [Make a pool key](../Procedures/Tasks/Make%20a%20pool%20key.md) and [Create a data pool](../Procedures/Tasks/Create%20a%20data%20pool.md) make one, and the procedure [Encrypt a data pool](../Procedures/Encrypt%20a%20data%20pool.md) encrypts a pool that is not.
+
+Debian masks `zfs-load-key.service`, and `zfs-mount.service` runs `zfs mount -a` without `-l`, so it loads no keys. `hd-zfs-load-keys.service` runs `/usr/lib/hd-base/hd-zfs-load-keys` at boot, after `zfs-import.target` and before `zfs-mount.service` and `zfs-volume-wait.service`, so the datasets of the data pools are mounted and their zvols are there with the others; only the passphrase of the rpool is typed. It loads, with `zfs load-key`, the key of every encryption root whose `keylocation` is a file in `/etc/zfs/keys` and whose key is not loaded yet, and leaves the others alone, those whose key is asked for, such as the rpool, among them. A key that cannot be loaded, as its file is missing or holds another key, is reported with its encryption root in the journal of the unit, and the others are still loaded; the unit fails, so the host has a failed unit, and the boot goes on. A VM host starts libvirt after it, see [hd-qemu-kvm](hd-qemu-kvm.md#zvols-at-boot). `man hd-zfs-load-keys` describes it.
+
+`/usr/lib/tmpfiles.d/hd-base.conf` makes `/etc/zfs/keys` and sets its mode and owner at boot, and the postinst on an installation or upgrade; it does not touch the keys in it. The postinst enables the unit on the installation that brings it, and does not start it.
+
+The tests in `packages/hd-base/tests/test_zfs_load_keys.py` run it with a fake `zfs` and the key folder in a temporary directory, and check which encryption roots it loads, that a missing key file and a wrong key name the pool and leave the other pools to load, the exit status, the order of the unit, the folder in the tmpfiles.d file, and that the postinst enables the unit without starting it.
+
 ## Skel files
 New users get these files in their home directory, from `/etc/skel`. They are conffiles, so local changes are kept on upgrades. Versions before 1.26 also had `.gitconfig`, with delta for git.
 
@@ -415,14 +428,14 @@ The postinst of the package:
 - masks `systemd-firstboot.service`, the setup of the first boot, and `rpcbind.socket` and `rpcbind.service`, which `nfs-common` pulls in when it is installed, but which NFS version 4 does not need. It does this on the first installation, and on an upgrade from a version before 0.2, so a unit that the admin unmasks again stays unmasked on upgrades. A purge unmasks them. An upgrade from a version before 1.1 unmasks `systemd-preset-all.service` and `systemd-machine-id-commit.service`, which those versions masked as well;
 - masks `systemd-sysupdate-reboot.timer` and `systemd-sysupdate-update.timer`, the timers of `systemd-sysupdate` of `systemd-container`, which `libvirt-daemon-driver-qemu` pulls in on the VM hosts. HyprDebian has no transfer definitions for them, so the reboot timer fails every night; `hd-up` upgrades the system and `hd-manager` schedules the reboots. It does this on the first installation, and on an upgrade from a version before 2.35, so a timer that the admin unmasks again stays unmasked on upgrades. On that upgrade, when systemd runs, it also stops the timers that are active, before it masks them, as a timer that is masked while it runs fails on the next reload of systemd, and clears the failed state of the timers and of `systemd-sysupdate-reboot.service`. A purge unmasks them;
 - on an upgrade from a version before 1.11, renames the apt source `/etc/apt/sources.list.d/hyprdebian.local.sources`, the name of those versions, to `hyprdebian.sources`, unless that one already exists;
-- makes the lock file of the [work lock](#work-lock) with `systemd-tmpfiles`, on every installation and upgrade; one that exists stays as it is;
+- makes the lock file of the [work lock](#work-lock) and the folder of the [pool keys](#pool-keys), `/etc/zfs/keys`, with `systemd-tmpfiles`, on every installation and upgrade; a lock file that exists stays as it is;
 - points `/etc/resolv.conf` at `/run/systemd/resolve/resolv.conf`, the name servers themselves, in place of `stub-resolv.conf`, as there is no stub resolver. It only replaces the link that systemd-resolved made. When that file is missing, because systemd-resolved does not run, as in the chroot of the installer, it is made with the name servers of the old link, so names keep resolving until systemd-resolved starts;
 - diverts `/etc/issue` of base-files to `/etc/issue.debian` and runs `hd-issue`, see below, on every installation and upgrade. A removal of the package removes the banner of `hd-issue` and puts the one of base-files back;
 - removes the files that `hyprdebian-excludes` leaves out from the packages that were installed before hd-base, on the first installation and on an upgrade from a version before 1.26: dpkg only applies the excludes to the packages it installs after. It reads the rules of that file, and the last rule that matches a path decides, as for dpkg. Directories that are left empty go too;
 - on an upgrade from a version before 1.88, takes the write permission of the group and of others off the conffiles of hd-base. Versions before 1.85 installed the files of `etc/` with the mode of the checkout, which a umask of 002 left group-writable, and dpkg leaves a conffile whose content did not change as it is, mode and all, so a system upgraded from such a version kept them;
 - on an upgrade from a version before 1.145, fills the estate domain, the field `domain` of the key `hd-network`, once from `hostname -d`, in lower case, with `hd-network-domain`, when the field is missing and `hostname -d` gives a name. A domain that `hd-network-domain` refuses is not set, and the upgrade goes on. Later upgrades leave the field alone, also when it was cleared; see [hd-network](hd-network.md#the-estate-domain);
 - on an upgrade from a version before 1.146, moves the Debian mirrors in `/etc/apt/sources.list.d/debian.sources` from `http://` to `https://`, once: the URIs on `http://deb.debian.org/` and `http://security.debian.org/`, which the installer wrote. Other URIs and other sources, such as `hyprdebian.sources`, stay as they are, and so does a source the admin moves back to http later. apt checks the mirrors against the public CAs of `ca-certificates`;
-- enables `hd-zfs-scrub.timer`, `hd-zfs-trim.timer`, `hd-up.timer`, `hd-revocation-fetch.timer` and `hd-cert-renew.timer` on their first installation, or the upgrade that brings them, by their preset, with the steps debhelper adds for a timer, and keeps the state the admin gave them over upgrades. The prerm stops them on a removal, but leaves a running `hd-up.service` alone, as the removal may be part of its upgrade, and the postrm masks them, so a reinstall keeps their state; a purge forgets it, and takes the estate root out of the store of the system;
+- enables `hd-zfs-scrub.timer`, `hd-zfs-trim.timer`, `hd-up.timer`, `hd-revocation-fetch.timer` and `hd-cert-renew.timer` on their first installation, or the upgrade that brings them, by their preset, with the steps debhelper adds for a timer, and keeps the state the admin gave them over upgrades. The prerm stops them on a removal, but leaves a running `hd-up.service` alone, as the removal may be part of its upgrade, and the postrm masks them, so a reinstall keeps their state; a purge forgets it, and takes the estate root out of the store of the system. `hd-zfs-load-keys.service` gets the same steps, but is not started, as it runs at boot;
 - empties `/etc/motd`, on the first installation like the masks, and diverts `/etc/update-motd.d/10-uname` of base-files to `10-uname.base-files`, which run-parts skips, as the banner already shows the kernel. A removal of the package puts it back. base-files only writes `/etc/motd` when it is missing.
 
 An upgrade from a version before 1.121 also rebuilds the initrds of all kernels, with the trigger `hd-base-initrds`, once dpkg is done, so [hd-rollback](#hd-rollback) of this version is in each; the trigger `update-initramfs` only rebuilds that of the newest kernel.
@@ -445,6 +458,8 @@ Services are enabled on their installation as on Debian: a package that comes wi
 | `/usr/lib/hd-base/hd-rollback`, `/usr/share/initramfs-tools/hooks/hd-base` | Undoes an upgrade, see [hd-rollback](#hd-rollback), and the hook that puts it and the hash of the recovery password in every initrd. |
 | `/usr/lib/hd-base/hd-enrol-system` | The system's half of an enrolment, which `hd-manager enrol`, `push-keys` and `push-keyring` copy to the system, and the checks of `hd-archive-keyring`, see [Enrolment](#enrolment). |
 | `/usr/lib/hd-base/hd-estate-ssh`, `/usr/lib/systemd/system/hd-estate-ssh.*` | Writes the ssh config of the estate when its anchors change, see [The ssh config of the estate](#the-ssh-config-of-the-estate). |
+| `/usr/lib/hd-base/hd-zfs-load-keys`, `/usr/lib/systemd/system/hd-zfs-load-keys.service` | Loads the pool keys of the data pools at boot, see [Pool keys](#pool-keys). |
+| `/etc/zfs/keys` | The pool keys of the data pools, `0750 root:sudo`, each key `0440 root:sudo`; the keys are not files of the package. |
 | `/etc/ssh/sshd_config.d/05-hd-host-certificate.conf`, `/etc/ssh/sshd_config.d/06-hd-user-ca.conf`, `/etc/ssh/ssh_config.d/20-hd-estate.conf`, `/etc/ssh/ssh_known_hosts` | The ssh config of the estate, written by `hd-estate-ssh`; not files of the package. |
 | `/usr/share/initramfs-tools/scripts/init-top/hd-recovery` | Asks for the recovery password before the shell of the recovery rows, see [The recovery password](#the-recovery-password). |
 | `/usr/share/initramfs-tools/conf-hooks.d/hd-base` | Writes the initrds with mode 0600. |
@@ -474,13 +489,13 @@ Services are enabled on their installation as on Debian: a package that comes wi
 | `/usr/lib/systemd/system/getty@.service.d/issue.conf` | The login banner before each login prompt. |
 | `/usr/lib/systemd/zram-generator.conf.d/hyprdebian.conf` | The zram swap. |
 | `/usr/lib/sysctl.d/50-zram.conf` | The sysctls for the zram swap. |
-| `/usr/lib/tmpfiles.d/hd-base.conf`, `/run/hd-work.lock` | Makes the lock file of the [work lock](#work-lock), and that file. |
+| `/usr/lib/tmpfiles.d/hd-base.conf`, `/run/hd-work.lock` | Makes the lock file of the [work lock](#work-lock), and that file, and the folder of the [pool keys](#pool-keys). |
 | `/usr/lib/python3/dist-packages/hyprdebian` | The Python package `hyprdebian`, see [Jobs](#jobs) and [Work lock](#work-lock). |
 | `/usr/lib/systemd/resolved.conf.d/00-direct-uplink.conf` | The config of systemd-resolved. |
 | `/usr/bin/hd-config-*`, `/etc/hyprdebian/config.json` | The hyprdebian configuration, see [hd-config](hd-config.md#files). |
 | `/usr/sbin/hd-network-*`, `/usr/lib/hd-network`, `/usr/share/hd-network`, `/usr/lib/systemd/network/*.link` | The network configuration, see [hd-network](hd-network.md#files). |
 | `/usr/sbin/hd-secboot`, `/etc/hyprdebian/secboot` | The Secure Boot keys, see [hd-secboot](hd-secboot.md#files). |
-| `/usr/share/man/man7/hd-base.7.gz`, `/usr/share/man/man1/hd-up.1.gz`, `/usr/share/man/man1/hd-reboot-check.1.gz`, `/usr/share/man/man1/hd-reboot.1.gz`, `/usr/share/man/man1/hd-poweroff.1.gz`, `/usr/share/man/man1/hd-sync-skel.1.gz`, `/usr/share/man/man8/hd-issue.8.gz`, `/usr/share/man/man8/hd-link-repo.8.gz`, `/usr/share/man/man8/hd-firmware.8.gz`, `/usr/share/man/man8/hd-harden.8.gz`, `/usr/share/man/man8/hd-zfs-passphrase.8.gz`, `/usr/share/man/man8/hd-rollback.8.gz`, `/usr/share/man/man8/hd-revocation-fetch.8.gz`, `/usr/share/man/man8/hd-cert-renew.8.gz`, `/usr/share/man/man8/hd-enrol-system.8.gz`, `/usr/share/man/man8/hd-estate-ssh.8.gz` | The man pages. |
+| `/usr/share/man/man7/hd-base.7.gz`, `/usr/share/man/man1/hd-up.1.gz`, `/usr/share/man/man1/hd-reboot-check.1.gz`, `/usr/share/man/man1/hd-reboot.1.gz`, `/usr/share/man/man1/hd-poweroff.1.gz`, `/usr/share/man/man1/hd-sync-skel.1.gz`, `/usr/share/man/man8/hd-issue.8.gz`, `/usr/share/man/man8/hd-link-repo.8.gz`, `/usr/share/man/man8/hd-firmware.8.gz`, `/usr/share/man/man8/hd-harden.8.gz`, `/usr/share/man/man8/hd-zfs-passphrase.8.gz`, `/usr/share/man/man8/hd-rollback.8.gz`, `/usr/share/man/man8/hd-revocation-fetch.8.gz`, `/usr/share/man/man8/hd-cert-renew.8.gz`, `/usr/share/man/man8/hd-enrol-system.8.gz`, `/usr/share/man/man8/hd-estate-ssh.8.gz`, `/usr/share/man/man8/hd-zfs-load-keys.8.gz` | The man pages. |
 
 ## Jobs
 `hd-base` installs the Python package `hyprdebian` in `/usr/lib/python3/dist-packages/hyprdebian`, with the code that other hd-* packages share. Its module `hyprdebian.job` holds the format of the jobs of the estate and their signatures, see [ADR 0001](../adr/0001-jobs-signed-by-manager.md); `hd-agent`, `hd-dashboard` and `hd-manager` import it and depend on `hd-base` 1.139 or later, which brings the limit on sequence numbers ahead of the clock. A job is one command for one host, to run once, not before `not_before` and not after `expires`, with a sequence number that is the time the manager signed it, in microseconds since the Unix epoch:

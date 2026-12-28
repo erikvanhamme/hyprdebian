@@ -5,10 +5,11 @@ A HyprDebian vm is provisioned on the local computer and installed there with th
 
 ## Before provisioning
 1. Build the live ISO with `make iso`, in the root of the repository (see [Live cd](../Livecd/Overview.md)). The vm boots from `livecd/out/hyprdebian-live-amd64.iso`.
-2. Make the zvol of the vm, for example:
+2. Make the zvol of the vm, on the pool you pick, for example the rpool:
 ```
 sudo zfs create -V 64G rpool/vmdk/<name>
 ```
+**Warning:** put it on an encrypted pool, the rpool or a data pool ([Pool keys](../packages/hd-base.md#pool-keys)). On a pool that is not encrypted, the disk of the vm, with every key in it, is plaintext on the drives of that pool. `zfs get -H -o value encryption <pool>` gives `aes-256-gcm` for an encrypted pool and `off` for one that is not.
 
 ## Provisioning
 ```

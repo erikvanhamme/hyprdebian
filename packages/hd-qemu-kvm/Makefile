@@ -17,6 +17,13 @@
 #                                             masks the encryption key of the
 #                                             secrets that libvirt gives
 #                                             libvirtd
+#                 /usr/lib/systemd/system/libvirtd.service.d/hd-qemu-kvm-zvols.conf
+#                 /usr/lib/systemd/system/libvirt-guests.service.d/hd-qemu-kvm-zvols.conf
+#                                             systemd/hd-qemu-kvm-zvols.conf,
+#                                             which starts libvirtd and
+#                                             libvirt-guests after the pool
+#                                             keys are loaded and the zvols
+#                                             are there
 #                 /usr/lib/modules-load.d/br_netfilter.conf
 #                                             loads br_netfilter at the boot
 #                 /usr/lib/sysctl.d/50-bridge-netfilter.conf
@@ -54,6 +61,9 @@ UNIT_DIR := /etc/systemd/system
 LIBVIRT_CONF := /etc/skel/.config/libvirt/libvirt.conf
 # The configs of libvirt that the postinst writes.
 LIBVIRT_CONFIGS := libvirt/libvirtd.conf libvirt/secret.conf libvirt/libvirt-guests
+# The drop-in that orders libvirtd and libvirt-guests after the zvols, and the units it goes into.
+ZVOLS_DROPIN := systemd/hd-qemu-kvm-zvols.conf
+ZVOLS_UNITS := libvirtd.service libvirt-guests.service
 # The units and drop-ins that the package masks with a link to /dev/null.
 MASKS := libvirtd-tls.socket libvirtd-tcp.socket libvirtd.service.d/10-secret.conf
 # The maintainer scripts in deb/.
@@ -74,7 +84,7 @@ $(BUILD):
 # The package is built from a staged root in build/deb. dpkg-deb makes all
 # files owned by root.
 $(DEB): version.json deb$(LIBVIRT_CONF) $(LIBVIRT_CONFIGS) br_netfilter.conf \
-		50-bridge-netfilter.conf deb/control deb/templates $(SCRIPTS) $(MANPAGES) | $(BUILD)
+		50-bridge-netfilter.conf $(ZVOLS_DROPIN) deb/control deb/templates $(SCRIPTS) $(MANPAGES) | $(BUILD)
 	rm -rf $(STAGE)
 	install -d $(STAGE)/DEBIAN $(STAGE)$(SHARE_DIR) $(STAGE)/usr/lib/modules-load.d \
 		$(STAGE)/usr/lib/sysctl.d
@@ -83,6 +93,10 @@ $(DEB): version.json deb$(LIBVIRT_CONF) $(LIBVIRT_CONFIGS) br_netfilter.conf \
 	for unit in $(MASKS); do \
 		install -d $$(dirname $(STAGE)$(UNIT_DIR)/$$unit); \
 		ln -s /dev/null $(STAGE)$(UNIT_DIR)/$$unit; \
+	done
+	for unit in $(ZVOLS_UNITS); do \
+		install -D -m 0644 $(ZVOLS_DROPIN) \
+			$(STAGE)/usr/lib/systemd/system/$$unit.d/$$(basename $(ZVOLS_DROPIN)); \
 	done
 	install -m 0644 br_netfilter.conf $(STAGE)/usr/lib/modules-load.d/
 	install -m 0644 50-bridge-netfilter.conf $(STAGE)/usr/lib/sysctl.d/

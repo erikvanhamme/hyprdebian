@@ -1,6 +1,6 @@
 # Key inventory of 1.x (2026-12-12)
 
-The keys, secrets, trust anchors and plain HTTP channels of HyprDebian 1.x, as the `dev` branch had them on 2026-12-12 (head `3806270`), taken from the code, not only the docs. It is the starting point of the security work of 2.0: the requirements in [Security](Security.md) answer what it found, and [§17](Security.md#17-what-happens-to-each-key-and-channel) there says what became of each item. This page is a record of 1.x and is not updated; it does not describe a system of 2.0.
+The keys, secrets, trust anchors and plain HTTP channels of HyprDebian 1.x, as the `dev` branch had them on 2026-12-12 (head `3806270`), taken from the code, not only the docs. It is the starting point of the security work of 2.0: the requirements in [Security](Security.md) answer what it found, and [§17](Security.md#17-what-happens-to-each-key-and-channel) there says what became of each item. This page is a record of 1.x and is not updated; it does not describe a system of 2.0. The one exception came with [ADR 0015](../adr/0015-data-pools-encrypted-at-the-root.md) on 2026-12-26: K27 and K28 say where they are protected since, and K32, the pool keys, is new; each such note is marked *since 2.36*.
 
 Every item has an id (`K..`, `H..`), which [Security](Security.md) and some package pages refer to. A "ticket NN" names a ticket of the security effort of 2.0; the tickets themselves are not kept. "Root" means root on the system that holds the item; "the estate" means every system of it.
 
@@ -37,11 +37,12 @@ Where the code leaves something to the owner (a passphrase that may be empty, a 
 | K24 | `manager_keys` lists | list of ssh public keys | `/etc/hyprdebian/config.json` of every agent and the dashboard | root | `hd-agent`, `hd-dashboard` | by hand, per system | (integrity item) |
 | K25 | Agent tokens | bearer token, 256 bits | each managed system, `/etc/hyprdebian/hd-agent/token` | root 0600; sent over plain HTTP | the dashboard, as SHA-256, first report of a host name wins | never; survives a purge | send reports as that system |
 | K26 | libvirt secrets | libvirt secret | VM hosts, `/etc/libvirt/secrets` (empty on the owner's desktop) | `encrypt_data = 0`, root, rpool encryption | the VMs that use them | by hand | what the secret unlocks |
-| K27 | VM NVRAM and disks | Secure Boot variables, whole disks | VM hosts, zvols and `/var/lib/libvirt/qemu/nvram` | rpool encryption | the VMs | — | every key that the VM holds |
-| K28 | VM backup streams | plaintext ZFS streams | backup folders, owned by the backup user | none of their own | `hd-restore-vm` (trusts nothing in them) | each backup | every key that the VM holds |
+| K27 | VM NVRAM and disks | Secure Boot variables, whole disks | VM hosts, zvols and `/var/lib/libvirt/qemu/nvram` | rpool encryption; *since 2.36* that of the rpool or of an encrypted data pool (STOR-1) | the VMs | — | every key that the VM holds |
+| K28 | VM backup streams | plaintext ZFS streams | backup folders, owned by the backup user | none of their own; *since 2.36* the encryption of the data pool of the folder, which is not shared (BAK-2) | `hd-restore-vm` (trusts nothing in them) | each backup | every key that the VM holds |
 | K29 | Tape backups | plaintext tar | LTO tapes | none; the tape drive has no hardware encryption | — | — | the backed-up files |
 | K30 | Wi-Fi PSKs | passphrase | systems with wifi, iwd in `/var/lib/iwd` | root, rpool encryption | the access point | by hand | join the wifi |
 | K31 | Test vm password | password | `local-testvm/test.json`, not in git | none | the test vm | by hand | the test vm (dev only) |
+| K32 | Pool keys, *since 2.36* | 64 hex characters, ZFS `keyformat=hex` | each system with a data pool, `/etc/zfs/keys/<pool>.key`; the owner's `hd-backup`; on paper next to the paper copy of the vault | `0440 root:sudo`, rpool encryption | the data pool | none | read a drive of that pool |
 
 ## Boot and firmware
 
@@ -194,6 +195,8 @@ In `/etc/hyprdebian/config.json` under `hd-agent` and `hd-dashboard`, copied by 
 
 A VM is a full system with its own K01–K03 (in its NVRAM and zvol), K12, K14, K25 and so on. `hd-backup-vm` writes plain (`zfs send`, not `-w`) zstd streams and the NVRAM to `<dir>/<vm>`, owned by the backup user (`packages/hd-backup/hd-backup-vm:474,489`). The stream is decrypted: whoever reads the backup folder, also over NFS, has every secret of the VM. The backup folder is encrypted only if it lies on an encrypted dataset or backup drive (K11).
 
+*Since 2.36:* the zvols are on the encrypted rpool or on an encrypted data pool, and the backup folder is on an encrypted data pool and not shared ([§21 of Security](Security.md#21-data-pools)).
+
 ### K29: tape backups
 
 `hd-backup` writes a tar file of the files of a fileset to LTO tape, with no encryption in software, and the owner's tape drive has no hardware encryption (owner, 2026-12-12). No tape holds backups yet; the plan is to put the VM backups of `hd-backup-vm` (K28) on tape, so a tape will hold whole VMs, `repo` with K18 among them. Whatever goes to tape is readable by whoever holds it; a home directory there carries the owner's K15 (= K21) without a passphrase, and K23 under its passphrase.
@@ -207,6 +210,10 @@ Wifi uses iwd (`hd-installer/scripts/base.sh:365`); the owner joins networks wit
 ### K31: test vm password
 
 `local-testvm/test.json` (ignored by git) holds the password of the test user, `thetestvm`, for the tools of `local-testvm/`. Development only.
+
+### K32: pool keys (since 2.36)
+
+Not in 1.x. Every data pool is encrypted at its root with `keyformat=hex` and `keylocation=file:///etc/zfs/keys/<pool>.key`: the key is 64 hex characters on the encrypted rpool, `0440 root:sudo`, which `hd-zfs-load-keys.service` of hd-base loads at boot. The owner's `hd-backup` backs `/etc/zfs/keys` up without `sudo`, and each key is printed on a sheet kept next to the paper copy of the vault. A member of the group `sudo` reads them without a password (ACC-10). Whoever can read the rpool can read every data pool of the system; losing the rpool without the backup or the sheet loses the pool. See [§21 of Security](Security.md#21-data-pools).
 
 ## Plain HTTP and other unauthenticated channels
 

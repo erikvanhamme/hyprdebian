@@ -160,6 +160,32 @@ and
 so libvirtd only listens on its local sockets, and the drop-in
 .I libvirtd.service.d/10-secret.conf
 of libvirt, which hands libvirtd an encryption key for the secrets.
+.SH ZVOLS
+The disks of the virtual machines are zvols, on the rpool or on a data pool.
+Every data pool is encrypted, and
+.B hd-zfs-load-keys.service
+of hd-base loads its pool key at boot, see
+.BR hd-zfs-load-keys (8);
+its zvols only appear in
+.I /dev/zvol
+once the key is loaded.
+The drop-in
+.I hd\-qemu\-kvm\-zvols.conf
+of
+.B libvirtd.service
+and
+.B libvirt-guests.service
+starts them after
+.B hd-zfs-load-keys.service
+and after
+.BR zfs-volumes.target ,
+which it pulls in, and which is reached once
+.B zvol_wait
+has seen the link of every zvol whose key is loaded.
+So libvirtd starts the guests with autostart when their disks are there.
+When a key cannot be loaded, libvirtd starts all the same, and a guest on that
+pool does not start.
+Put the zvol of a guest on an encrypted pool.
 .SH FIREWALL
 .I /usr/lib/modules-load.d/br_netfilter.conf
 loads the module
@@ -205,6 +231,12 @@ The configs that are written to
 and
 .IR /etc/default .
 .TP
+.I /usr/lib/systemd/system/libvirtd.service.d/hd\-qemu\-kvm\-zvols.conf
+.TQ
+.I /usr/lib/systemd/system/libvirt\-guests.service.d/hd\-qemu\-kvm\-zvols.conf
+Start libvirtd and libvirt-guests once the pool keys are loaded and the zvols
+are there.
+.TP
 .I /usr/lib/modules-load.d/br_netfilter.conf
 .TQ
 .I /usr/lib/sysctl.d/50-bridge-netfilter.conf
@@ -213,6 +245,7 @@ Load
 and keep the traffic over bridges out of the firewall.
 .SH SEE ALSO
 .BR hd-network (7),
+.BR hd-zfs-load-keys (8),
 .BR hd-network-bridge (8),
 .BR hd-network-iface (8),
 .BR hd-network-render (8),

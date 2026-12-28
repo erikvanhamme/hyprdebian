@@ -96,6 +96,11 @@
 #                                             certificate of sshd, and
 #                                             the client config and the
 #                                             host CA of ssh
+#                 /usr/lib/hd-base/hd-zfs-load-keys
+#                                             loads the pool keys of the
+#                                             data pools from
+#                                             /etc/zfs/keys at boot, run
+#                                             by hd-zfs-load-keys.service
 #                 /usr/share/initramfs-tools/hooks/hd-base
 #                                             initramfs/hd-base, which
 #                                             puts it, and the hash of the
@@ -169,13 +174,16 @@
 #                                             renew the certificates of
 #                                             the Estate CA, the path unit
 #                                             that runs hd-estate-ssh when
-#                                             its anchors change, the zram
+#                                             its anchors change, the unit
+#                                             that loads the pool keys at
+#                                             boot, the zram
 #                                             swap, the sysctls for it,
 #                                             the resolved config, and the
 #                                             .link files that name network
 #                                             interfaces by their path, and
 #                                             the tmpfiles.d file that
-#                                             makes the work lock
+#                                             makes the work lock and
+#                                             /etc/zfs/keys
 #                 /usr/share/man/man*/*.gz    the man pages in man/
 #               with the control file deb/control, whose Depends are the
 #               packages of the base system and the libraries of hd-mdview
@@ -190,8 +198,8 @@
 #               there yet, makes the work lock, removes the files that dpkg leaves out from the
 #               packages installed before it, takes the group write
 #               permission off the conffiles on an upgrade from before 1.88 and
-#               enables the timers and hd-estate-ssh.path and runs
-#               hd-estate-ssh,
+#               enables the timers, hd-estate-ssh.path and
+#               hd-zfs-load-keys.service and runs hd-estate-ssh,
 #               deb/prerm, which stops the timers and the path unit on a
 #               removal, deb/postrm,
 #               which undoes the diversions and masks them on a
@@ -265,7 +273,7 @@ BINARIES := hd-mdview
 SBIN_COMMANDS := hd-issue hd-link-repo hd-network-render \
 	hd-network-iface hd-network-bridge hd-network-domain hd-secboot hd-firmware hd-harden \
 	hd-zfs-passphrase hd-revocation-fetch hd-cert-renew
-# The command of the initrd, the checker of the recovery password in the initrd, the script of enrolment, the writer of the ssh config of the estate, the initramfs-tools hook that puts it there, the script of init-top
+# The command of the initrd, the checker of the recovery password in the initrd, the script of enrolment, the writer of the ssh config of the estate, the loader of the pool keys, the initramfs-tools hook that puts it there, the script of init-top
 # that checks the recovery password, and the conf-hook that sets the umask of the initrds.
 LIB_DIR := /usr/lib/$(DEB_NAME)
 INITRAMFS_HOOK_DIR := /usr/share/initramfs-tools/hooks
@@ -290,7 +298,8 @@ MANPAGES := man/hd-base.7 man/hd-up.1 man/hd-reboot-check.1 man/hd-reboot.1 man/
 	man/hd-network.7 man/hd-network-render.8 man/hd-network-iface.8 man/hd-network-bridge.8 \
 	man/hd-network-domain.8 \
 	man/hd-secboot.7 man/hd-secboot.8 \
-	man/hd-revocation-fetch.8 man/hd-cert-renew.8 man/hd-enrol-system.8 man/hd-estate-ssh.8
+	man/hd-revocation-fetch.8 man/hd-cert-renew.8 man/hd-enrol-system.8 man/hd-estate-ssh.8 \
+	man/hd-zfs-load-keys.8
 
 # The C++ tests: each tests/test_<name>.cpp is a binary of its own, linked with TEST_SOURCES, the
 # sources of hd-mdview but main.cpp. They are compiled in the build image of unstable.
@@ -330,7 +339,7 @@ $(PROGRAMS): $(BUILD)/%/programs: $(PROGRAM_SOURCES)
 
 # The package of each suite is built from a staged root in build/<suite>/deb. dpkg-deb makes all
 # files owned by root.
-$(DEBS): $(BUILD)/%/$(DEB_NAME)_$(DEB_VERSION)_$(ARCH).deb: $(BUILD)/%/programs $(VERSION_FILE) $(COMMANDS) $(SBIN_COMMANDS) hd-rollback hd-enrol-system hd-estate-ssh $(INITRAMFS) $(TEMPLATES) $(NETWORK_TEMPLATES) \
+$(DEBS): $(BUILD)/%/$(DEB_NAME)_$(DEB_VERSION)_$(ARCH).deb: $(BUILD)/%/programs $(VERSION_FILE) $(COMMANDS) $(SBIN_COMMANDS) hd-rollback hd-enrol-system hd-estate-ssh hd-zfs-load-keys $(INITRAMFS) $(TEMPLATES) $(NETWORK_TEMPLATES) \
 		lib/hd_network.py $(PYTHON_LIB) $(ETC) $(USR) deb/control deb/postinst deb/prerm deb/postrm deb/triggers \
 		$(MANPAGES)
 	rm -rf $(STAGE)
@@ -341,7 +350,7 @@ $(DEBS): $(BUILD)/%/$(DEB_NAME)_$(DEB_VERSION)_$(ARCH).deb: $(BUILD)/%/programs 
 	install -m 0755 $(COMMANDS) $(STAGE)/usr/bin/
 	install -m 0755 $(addprefix $(BUILD)/$*/programs/,$(BINARIES)) $(STAGE)/usr/bin/
 	install -m 0755 $(SBIN_COMMANDS) $(STAGE)/usr/sbin/
-	install -m 0755 hd-rollback hd-enrol-system hd-estate-ssh $(STAGE)$(LIB_DIR)/
+	install -m 0755 hd-rollback hd-enrol-system hd-estate-ssh hd-zfs-load-keys $(STAGE)$(LIB_DIR)/
 	install -m 0755 $(BUILD)/$*/programs/hd-recovery-check $(STAGE)$(LIB_DIR)/
 	install -m 0755 initramfs/hd-base $(STAGE)$(INITRAMFS_HOOK_DIR)/hd-base
 	install -m 0755 initramfs/hd-recovery $(STAGE)$(INITRAMFS_SCRIPT_DIR)/hd-recovery
