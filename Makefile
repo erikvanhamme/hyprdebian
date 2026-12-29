@@ -91,7 +91,7 @@ PACKAGES := hd-repo hd-bootloader hd-dashboard hd-agent hd-manager hd-ca hd-back
 # make all. The installer installs one of them, from the live ISO.
 KERNEL_PACKAGES := hd-kernel hd-kernel-vm hd-kernel-server hd-kernel-desktop
 # The package directories with tests.
-TESTS := hd-dashboard hd-agent hd-manager hd-ca hd-backup hd-base hd-screensavers hd-bootloader hd-desktop hd-buildserver hd-repo
+TESTS := hd-dashboard hd-agent hd-manager hd-ca hd-backup hd-base hd-screensavers hd-bootloader hd-desktop hd-buildserver hd-repo hd-qemu-kvm
 # The directory with the package directories.
 SRC := packages
 OUT := build

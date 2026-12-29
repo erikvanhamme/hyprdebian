@@ -186,6 +186,27 @@ So libvirtd starts the guests with autostart when their disks are there.
 When a key cannot be loaded, libvirtd starts all the same, and a guest on that
 pool does not start.
 Put the zvol of a guest on an encrypted pool.
+.SH NFS SHARES
+A host can share datasets over NFS, with the property
+.BR sharenfs ,
+to its own guests among others.
+The drop-in
+.I hd\-qemu\-kvm\-nfs.conf
+of
+.B libvirt-guests.service
+orders it after
+.BR nfs-server.service ,
+so at shutdown systemd stops
+.B libvirt-guests
+first: the guests shut down while the shares are still served, and a guest
+unmounts them at once, instead of waiting for the stop timeout of its mount.
+The ordering does not pull
+.B nfs-server.service
+in, so on a host that serves nothing over NFS it does nothing.
+.SH COMMANDS
+.BR hd-vmctl (8)
+starts every defined virtual machine that is shut off, or shuts every running
+one down and waits for them.
 .SH FIREWALL
 .I /usr/lib/modules-load.d/br_netfilter.conf
 loads the module
@@ -237,6 +258,12 @@ and
 Start libvirtd and libvirt-guests once the pool keys are loaded and the zvols
 are there.
 .TP
+.I /usr/lib/systemd/system/libvirt\-guests.service.d/hd\-qemu\-kvm\-nfs.conf
+Shuts the guests down before the NFS server stops.
+.TP
+.I /usr/bin/hd\-vmctl
+Starts or shuts down every virtual machine.
+.TP
 .I /usr/lib/modules-load.d/br_netfilter.conf
 .TQ
 .I /usr/lib/sysctl.d/50-bridge-netfilter.conf
@@ -245,6 +272,7 @@ Load
 and keep the traffic over bridges out of the firewall.
 .SH SEE ALSO
 .BR hd-network (7),
+.BR hd-vmctl (8),
 .BR hd-zfs-load-keys (8),
 .BR hd-network-bridge (8),
 .BR hd-network-iface (8),

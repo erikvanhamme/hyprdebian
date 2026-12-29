@@ -1,0 +1,60 @@
+#!/usr/bin/python3
+# A fake virsh for the tests of hd-vmctl. It keeps the VMs in the JSON file of FAKE_VIRSH_STATE:
+#
+#     {"vms": {"<vm>": "running" | "shut off"},
+#      "stuck": ["<vm>", ...],          VMs that take a shutdown but keep running
+#      "refuse": ["<vm>", ...],         VMs whose start or shutdown fails
+#      "calls": [["<arg>", ...], ...]}  the arguments of every call, appended by this script
+#
+# It knows "-c qemu:///system" followed by list --name [--inactive], start <vm> and shutdown <vm>.
+
+import json
+import os
+import sys
+
+path = os.environ["FAKE_VIRSH_STATE"]
+with open(path, encoding="utf-8") as f:
+    state = json.load(f)
+
+args = sys.argv[1:]
+state["calls"].append(args)
+
+
+def done(code=0, out="", err=""):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(state, f)
+    sys.stdout.write(out)
+    sys.stderr.write(err)
+    sys.exit(code)
+
+
+if args[:2] != ["-c", "qemu:///system"]:
+    done(1, err="error: no connection given\n")
+
+command, rest = args[2], args[3:]
+vms = state["vms"]
+
+if command == "list" and rest == ["--name"]:
+    done(out="".join(f"{vm}\n" for vm, s in vms.items() if s == "running") + "\n")
+
+if command == "list" and rest == ["--name", "--inactive"]:
+    done(out="".join(f"{vm}\n" for vm, s in vms.items() if s == "shut off") + "\n")
+
+if command in ("start", "shutdown") and len(rest) == 1:
+    vm = rest[0]
+    if vm not in vms:
+        done(1, err=f"error: failed to get domain '{vm}'\n")
+    if vm in state["refuse"]:
+        done(1, err=f"error: Failed to {command} domain '{vm}'\n")
+    if command == "start":
+        if vms[vm] == "running":
+            done(1, err="error: Domain is already active\n")
+        vms[vm] = "running"
+        done(out=f"Domain '{vm}' started\n\n")
+    if vms[vm] != "running":
+        done(1, err="error: Requested operation is not valid: domain is not running\n")
+    if vm not in state["stuck"]:
+        vms[vm] = "shut off"
+    done(out=f"Domain '{vm}' is being shutdown\n\n")
+
+done(1, err=f"error: unknown command: {' '.join(args)}\n")

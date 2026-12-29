@@ -1,0 +1,68 @@
+.TH HD-VMCTL 8 "December 2026" "hd-qemu-kvm" "HyprDebian"
+.SH NAME
+hd-vmctl \- start or shut down every virtual machine of the host
+.SH SYNOPSIS
+.B hd-vmctl
+.B \-\-start
+.br
+.B hd-vmctl
+.B \-\-stop
+.RB [ \-\-timeout
+.IR seconds ]
+.SH DESCRIPTION
+.B hd-vmctl
+starts or shuts down every virtual machine defined in libvirt on
+.BR qemu:///system ,
+with
+.BR virsh (1).
+Run it as root, or as a member of the group
+.BR libvirt .
+.PP
+A virtual machine that fails does not stop the others; the command fails at
+the end when one did.
+.SH OPTIONS
+.TP
+.B \-\-start
+Start every defined virtual machine that is shut off, one after the other.
+Those that are running are left alone, as are those that are paused.
+.TP
+.B \-\-stop
+Shut every running virtual machine down with
+.BR "virsh shutdown" ,
+all of them at once, and wait until none of them runs.
+A guest shuts down as at a shutdown of the host: it gets the ACPI power button,
+or the shutdown command of its guest agent.
+Each one is reported when it is shut down.
+A virtual machine that is still running when the timeout runs out is reported,
+and keeps running;
+.B virsh destroy
+.I vm
+turns it off.
+.TP
+.BI \-\-timeout " seconds"
+How long
+.B \-\-stop
+waits for the virtual machines, 300 by default, as long as
+.B libvirt-guests
+waits at a shutdown of the host.
+0 shuts them down and looks once.
+Only with
+.BR \-\-stop .
+.SH EXIT STATUS
+0 when every virtual machine started or shut down, or there was none to start
+or shut down; 1 when one did not start, refused the shutdown or was still
+running at the timeout, or when virsh cannot list the virtual machines; 2 for
+wrong options.
+.SH EXAMPLES
+Shut every virtual machine down, waiting up to ten minutes, and start them
+again:
+.PP
+.RS
+.nf
+sudo hd-vmctl \-\-stop \-\-timeout 600
+sudo hd-vmctl \-\-start
+.fi
+.RE
+.SH SEE ALSO
+.BR hd-qemu-kvm (7),
+.BR virsh (1)

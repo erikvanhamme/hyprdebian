@@ -1,0 +1,163 @@
+#!/usr/bin/python3
+"""Starts or shuts down every virtual machine defined in libvirt, see hd-vmctl(8).
+
+The package hd-qemu-kvm installs this as /usr/bin/hd-vmctl. It works on qemu:///system, as root or
+as a member of the group libvirt, and runs virsh for every step.
+
+    hd-vmctl --start                 start every defined VM that is shut off
+    hd-vmctl --stop [--timeout S]    shut every running VM down, all at once, and wait for them
+
+A VM that fails to start, or that is still running when the timeout runs out, does not stop the
+others; the command fails at the end when one did.
+"""
+
+import argparse
+import subprocess
+import sys
+import time
+
+URI = "qemu:///system"
+# The seconds --stop waits for the VMs by default, as libvirt-guests of hd-qemu-kvm does.
+DEFAULT_TIMEOUT = 300
+# The seconds between two looks at the VMs that are still running.
+POLL_INTERVAL = 1
+
+
+class VirshError(Exception):
+    pass
+
+
+def virsh(*args):
+    """Runs virsh on qemu:///system and returns its output, or raises VirshError with its error."""
+    result = subprocess.run(["virsh", "-c", URI, *args], stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        message = result.stderr.strip() or f"virsh {args[0]} exited with {result.returncode}"
+        raise VirshError(message)
+
+    return result.stdout
+
+
+def names(*options):
+    """The names of the VMs that virsh list gives with the options."""
+    return [line.strip() for line in virsh("list", "--name", *options).splitlines() if line.strip()]
+
+
+def start_all():
+    """Starts every defined VM that is shut off, and returns the ones that failed."""
+    vms = names("--inactive")
+    if not vms:
+        print("No virtual machine to start.")
+        return []
+
+    failed = []
+    for vm in vms:
+        try:
+            virsh("start", vm)
+        except VirshError as error:
+            print(f"{vm} did not start: {error}", file=sys.stderr, flush=True)
+            failed.append(vm)
+            continue
+
+        print(f"{vm} started.", flush=True)
+
+    return failed
+
+
+def stop_all(timeout):
+    """Shuts every running VM down, all at once, waits up to timeout seconds for them, and returns
+    the ones that failed: those that refused the shutdown and those still running at the end."""
+    vms = names()
+    if not vms:
+        print("No virtual machine is running.")
+        return []
+
+    failed = []
+    waiting = []
+    for vm in vms:
+        try:
+            virsh("shutdown", vm)
+        except VirshError as error:
+            print(f"{vm} did not take the shutdown: {error}", file=sys.stderr, flush=True)
+            failed.append(vm)
+            continue
+
+        print(f"{vm} is shutting down.", flush=True)
+        waiting.append(vm)
+
+    deadline = time.monotonic() + timeout
+    while waiting:
+        running = set(names())
+        for vm in [vm for vm in waiting if vm not in running]:
+            print(f"{vm} is shut down.", flush=True)
+            waiting.remove(vm)
+
+        if not waiting:
+            break
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+
+        time.sleep(min(POLL_INTERVAL, remaining))
+
+    for vm in waiting:
+        print(f"{vm} is still running after {timeout} seconds.", file=sys.stderr, flush=True)
+
+    return failed + waiting
+
+
+def timeout_seconds(value):
+    """argparse type of --timeout: a whole number of seconds, 0 or more."""
+    try:
+        seconds = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a whole number of seconds: {value}")
+
+    if seconds < 0:
+        raise argparse.ArgumentTypeError(f"negative: {value}")
+
+    return seconds
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(
+        prog="hd-vmctl",
+        description="Start or shut down every virtual machine defined in libvirt.")
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--start", action="store_true",
+                        help="start every defined virtual machine that is shut off")
+    action.add_argument("--stop", action="store_true",
+                        help="shut every running virtual machine down and wait for them")
+    parser.add_argument("--timeout", type=timeout_seconds,
+                        metavar="SECONDS",
+                        help=f"how long --stop waits for the virtual machines "
+                             f"(default: {DEFAULT_TIMEOUT})")
+    args = parser.parse_args(argv)
+    if args.timeout is None:
+        args.timeout = DEFAULT_TIMEOUT
+    elif args.start:
+        parser.error("--timeout only goes with --stop")
+
+    return args
+
+
+def main(argv):
+    args = parse_args(argv)
+    try:
+        if args.start:
+            failed = start_all()
+        else:
+            failed = stop_all(args.timeout)
+    except VirshError as error:
+        print(f"hd-vmctl: {error}", file=sys.stderr)
+        return 1
+
+    if failed:
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

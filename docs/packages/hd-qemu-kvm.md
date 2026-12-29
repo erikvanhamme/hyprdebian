@@ -9,7 +9,9 @@ Installing the package:
 - diverts `/etc/libvirt/libvirtd.conf`, `/etc/libvirt/secret.conf` and `/etc/default/libvirt-guests` of libvirt and writes its own in their place: libvirtd does not listen on TCP or TLS, secrets are stored without encryption, and a reboot of the host shuts the running guests down, after which libvirtd starts the ones with autostart again, so it reboots them too;
 - masks `libvirtd-tcp.socket`, `libvirtd-tls.socket` and the drop-in `libvirtd.service.d/10-secret.conf` of libvirt, which hands libvirtd an encryption key for the secrets;
 - loads `br_netfilter` and keeps the traffic over bridges out of iptables, so ufw does not filter the traffic of the virtual machines;
-- starts `libvirtd` and `libvirt-guests` once the zvols are there, those of the encrypted data pools too; see [Zvols at boot](#zvols-at-boot).
+- starts `libvirtd` and `libvirt-guests` once the zvols are there, those of the encrypted data pools too; see [Zvols at boot](#zvols-at-boot);
+- shuts the guests down before the NFS server of the host stops; see [NFS shares at shutdown](#nfs-shares-at-shutdown);
+- installs `hd-vmctl`, which starts or shuts down every virtual machine of the host; see [Starting and stopping all virtual machines](#starting-and-stopping-all-virtual-machines).
 
 It does not add anyone to the groups `libvirt` and `kvm`. To manage the virtual machines of `qemu:///system` without sudo, add your user to them and log in again, and copy `libvirt.conf` of `/etc/skel` to an existing home directory:
 ```
@@ -37,9 +39,11 @@ The files involved are:
 ```
 packages/hd-qemu-kvm/Makefile
 packages/hd-qemu-kvm/version.json
+packages/hd-qemu-kvm/hd-vmctl
 packages/hd-qemu-kvm/br_netfilter.conf
 packages/hd-qemu-kvm/50-bridge-netfilter.conf
 packages/hd-qemu-kvm/systemd/hd-qemu-kvm-zvols.conf
+packages/hd-qemu-kvm/systemd/hd-qemu-kvm-nfs.conf
 packages/hd-qemu-kvm/libvirt/libvirtd.conf
 packages/hd-qemu-kvm/libvirt/secret.conf
 packages/hd-qemu-kvm/libvirt/libvirt-guests
@@ -49,7 +53,12 @@ packages/hd-qemu-kvm/deb/postinst
 packages/hd-qemu-kvm/deb/postrm
 packages/hd-qemu-kvm/deb/etc/skel/.config/libvirt/libvirt.conf
 packages/hd-qemu-kvm/man/hd-qemu-kvm.7
+packages/hd-qemu-kvm/man/hd-vmctl.8
+packages/hd-qemu-kvm/tests/test_vmctl.py
+packages/hd-qemu-kvm/tests/fake-virsh
 ```
+
+`make test` runs the tests of `hd-vmctl`, with a fake `virsh`.
 
 ## The bridge
 The first installation sets up `br0` on a booted system, when the network settings of `hd-network` have no `br0` yet. The wired interfaces are those with a device that are not wifi and not a port of another bridge:
@@ -83,6 +92,12 @@ The disks of the virtual machines are zvols, on the rpool or on a data pool. Eve
 
 Put the zvol of a virtual machine on an encrypted pool, the rpool or a data pool, see [Provision a VM](../Procedures/Tasks/Provision%20a%20VM.md).
 
+## NFS shares at shutdown
+A host can share datasets over NFS, with the property `sharenfs`, to its own virtual machines among others. The drop-in `hd-qemu-kvm-nfs.conf` of `libvirt-guests.service` orders it after `nfs-server.service`, so at shutdown systemd stops `libvirt-guests` first: the guests shut down while the shares are still served, and a guest unmounts them at once. Without it, both stop at the same time, the NFS server is gone within a second, and a guest with a share mounted waits for the stop timeout of its mount, 90 seconds by default, before it powers off. The ordering does not pull `nfs-server.service` in, so on a host that serves nothing over NFS it does nothing.
+
+## Starting and stopping all virtual machines
+`hd-vmctl --start` starts every defined virtual machine that is shut off, and `hd-vmctl --stop` shuts every running one down with `virsh shutdown`, all at once, and waits until none runs, 300 seconds by default or `--timeout <seconds>`. It works on `qemu:///system`, as root or as a member of the group `libvirt`. A virtual machine that does not start, refuses the shutdown or still runs at the timeout is reported and does not stop the others; the command then fails. `man hd-vmctl` describes it.
+
 ## Files
 | Path | Purpose |
 | --- | --- |
@@ -94,6 +109,8 @@ Put the zvol of a virtual machine on an encrypted pool, the rpool or a data pool
 | `/etc/systemd/system/libvirtd-tcp.socket`, `libvirtd-tls.socket` | Links to `/dev/null`, which mask the sockets. |
 | `/etc/systemd/system/libvirtd.service.d/10-secret.conf` | A link to `/dev/null`, which masks the drop-in of libvirt. |
 | `/usr/lib/systemd/system/libvirtd.service.d/hd-qemu-kvm-zvols.conf`, `/usr/lib/systemd/system/libvirt-guests.service.d/hd-qemu-kvm-zvols.conf` | Start libvirtd and libvirt-guests once the pool keys are loaded and the zvols are there. |
+| `/usr/lib/systemd/system/libvirt-guests.service.d/hd-qemu-kvm-nfs.conf` | Shuts the guests down before the NFS server stops. |
+| `/usr/bin/hd-vmctl` | Starts or shuts down every virtual machine. |
 | `/usr/lib/modules-load.d/br_netfilter.conf` | Loads `br_netfilter` at the boot. |
 | `/usr/lib/sysctl.d/50-bridge-netfilter.conf` | Keeps the traffic over bridges out of the firewall. |
 | `/usr/share/hd-qemu-kvm/` | The configs that are written to `/etc/libvirt` and `/etc/default`. |

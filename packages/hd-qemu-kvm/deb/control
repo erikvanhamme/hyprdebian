@@ -21,8 +21,9 @@ Description: HyprDebian Qemu/KVM support
  chooses ports of the bridge br0, with the network commands of hd-base.
  libvirtd only listens on its local sockets and stores secrets without
  encryption, and starts once the zvols are there, those of the encrypted data
- pools too. A reboot of the host shuts the running guests down and starts
- them again, so it reboots them too. The module br_netfilter is loaded with the traffic over bridges
+ pools too. A reboot of the host shuts the running guests down, before its
+ NFS server stops, and starts them again, so it reboots them too. hd-vmctl
+ starts or shuts down every virtual machine at once. The module br_netfilter is loaded with the traffic over bridges
  kept out of the firewall, and new users connect virsh and virt-manager to
  qemu:///system. Adding users to the groups libvirt and kvm is left to the
  administrator.

@@ -20,7 +20,7 @@ skill only says which command fits a task, which page to read, and who may run i
 
    Offer only the commands of packages that are installed there. `hd-base` is on every system;
    `hd-desktop`, `hd-laptop`, `hd-screensavers`, `hd-backup`, `hd-agent`, `hd-manager`,
-   `hd-dashboard`, `hd-repo`, `hd-buildserver` and `hd-ca` are optional.
+   `hd-dashboard`, `hd-repo`, `hd-buildserver`, `hd-ca` and `hd-qemu-kvm` are optional.
 2. **Read the man page** of every command before you run or hand out one: `man <command>`, on the
    system you work on (`ssh <host> man -P cat <command>`). When the command is not installed
    there, read the copy in the repository, `man -l packages/<dir>/man/<page>`, and keep in mind
@@ -111,6 +111,14 @@ keyboard, and `hd-askpass`, which ssh runs (`man hd-askpass`). The screensaver i
 | `hd-backup-load`, `hd-backup-unload` | Connect and disconnect a backup drive. | O |
 | `hd-backup-vm`, `hd-backup-vms` | Back up virtual machines. | O |
 | `hd-restore-vm` | Restores a virtual machine, overwriting its datasets. | O |
+
+### hd-qemu-kvm
+
+| Command | What it does | Tier |
+| --- | --- | --- |
+| `hd-vmctl` | Starts every defined VM that is shut off (`--start`), or shuts every running VM down at once and waits for them (`--stop`). | O |
+
+`virsh list --all` and `virsh dominfo <vm>` are read-only.
 
 ### The estate
 
