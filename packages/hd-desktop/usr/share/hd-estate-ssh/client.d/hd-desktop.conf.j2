@@ -1,22 +1,29 @@
-# From hd-desktop: the owner's certificates and connections in a series (SSH-7, SSH-9 to SSH-11),
-# see hd-ssh-cert(1).
+# From hd-desktop: the owner's certificates, the session certificate and connections in a series
+# (SSH-7, SSH-9 to SSH-11, ADR 0016), see hd-ssh-cert(1).
 
 # Right before ssh reads the certificates of a connection to a host of the estate, hd-ssh-cert
 # renews those that end within a day, giving up within about 3 seconds, and restarts the timer
-# that stops the master of the connection 2 minutes later. It never matches, so it changes
-# nothing of the connection.
+# that stops the master of the connection 2 minutes later. When the session agent holds no session
+# certificate, and no master carries the connection, it gets one with a touch of the security key:
+# a login certificate of 2 minutes for a key made in memory, for new connections to every host of
+# the estate. It never matches, so it changes nothing of the connection.
 Match final host "*.{{ domain }}" exec "/usr/bin/hd-ssh-cert hook %C"
 
 # One touch of the security key for a series of connections: a master per connection, which takes
 # new ones until 2 minutes after the last new one, and ends 2 minutes after its last session.
 # /run/user/<uid> is the XDG_RUNTIME_DIR of the user; ssh fails where that variable is not set, so
-# the path is given by the uid. The certificates stay files next to the key handle, and the agent
-# is not forwarded: ProxyJump goes through a host instead.
+# the paths are given by the uid. The agent is not forwarded: ProxyJump goes through a host
+# instead.
 Host *.{{ domain }}
     ControlMaster auto
     ControlPath /run/user/%i/ssh-%C
     ControlPersist 2m
     ForwardAgent no
-    # The keys that ssh offers: those with a login certificate, of any name, and the default ones.
-    # Without the file, which hd-ssh-cert renew writes, ssh tries the default names alone.
+    # The session agent of hd-session-agent.service, which holds the session certificate and its
+    # key, and nothing else, so ssh offers it first. The owner's own agent is not asked; the
+    # login certificates stay files next to the key handle.
+    IdentityAgent /run/user/%i/hd-session-agent.sock
+    # The keys that ssh offers after it: those with a login certificate, of any name, and the
+    # default ones. Without the file, which hd-ssh-cert renew writes, ssh tries the default names
+    # alone.
     Include %d/.ssh/hd-estate.conf

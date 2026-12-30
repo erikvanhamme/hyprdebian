@@ -15,7 +15,8 @@
 #                                             the askpass program of ssh,
 #                                             and hd-ssh-cert, which keeps
 #                                             the owner's ssh certificates
-#                                             in ~/.ssh
+#                                             in ~/.ssh and gets the
+#                                             session certificate
 #                 /usr/bin/hd-menu            the menu, compiled from menu/
 #                 /usr/bin/hd-message         the message box, compiled from
 #                                             message/; common/build.sh
@@ -166,7 +167,10 @@
 #                                             pending reboot, the socket
 #                                             and the service of
 #                                             hd-ssh-renew, the user timer
-#                                             of hd-ssh-cert, the path unit
+#                                             of hd-ssh-cert, the user unit
+#                                             of the session agent, the
+#                                             ssh-agent of the session
+#                                             certificate, the path unit
 #                                             and the service of
 #                                             hd-firefox-policy, the policy
 #                                             of Firefox that installs the
@@ -201,8 +205,9 @@
 #               database, renders the cards of the themes and selects the
 #               theme default when none is selected, renders the boot splash
 #               with hd-plymouth-render, and writes the menu of the launcher
-#               with hd-launcher-cache, enables hd-reboot-notify.path and
-#               hd-ssh-cert.timer for every user, hd-ssh-renew.socket and
+#               with hd-launcher-cache, enables hd-reboot-notify.path,
+#               hd-ssh-cert.timer and hd-session-agent.service for every
+#               user, hd-ssh-renew.socket and
 #               hd-firefox-policy.path, and runs hd-estate-ssh and
 #               hd-firefox-policy, and deb/postrm, which undoes the
 #               diversions, removes the cards, masks the units, removes the
@@ -223,9 +228,10 @@
 #               made-up output of lsblk and findmnt, run hd-askpass
 #               with a fake notify-send and makoctl, and run hd-ssh-renew
 #               and hd-ssh-cert against the real issuer of ../hd-ca on
-#               localhost, as the tests of hd-base do, and the ssh config
-#               of the estate with the real ssh, and hd-firefox-policy in
-#               a temporary directory
+#               localhost, as the tests of hd-base do, the session
+#               certificate with the fake FIDO2 keys of hd-base and a
+#               real ssh-agent, and the ssh config of the estate with the
+#               real ssh, and hd-firefox-policy in a temporary directory
 #   make clean  remove build/, also the compiled hd-menu and hd-message and
 #               the downloaded zips of the fonts, and menu/build/ and
 #               message/build/ of make all in menu/ and message/

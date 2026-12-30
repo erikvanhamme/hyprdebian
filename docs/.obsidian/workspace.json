@@ -13,7 +13,7 @@
             "state": {
               "type": "markdown",
               "state": {
-                "file": "HyprDebian/Glossary.md",
+                "file": "Procedures/Encrypt a data pool.md",
                 "mode": "preview",
                 "source": false,
                 "backlinks": null,
@@ -21,7 +21,7 @@
                 "inlineTitle": null
               },
               "icon": "lucide-file",
-              "title": "Glossary"
+              "title": "Encrypt a data pool"
             }
           }
         ]
@@ -193,8 +193,11 @@
   },
   "active": "25831a4c7d65f104",
   "lastOpenFiles": [
-    "Procedures/Tasks/Turn the firewall on.md",
+    "HyprDebian/Glossary.md.tmp.101487.1f0f35606288",
+    "packages/sedYC7CA2",
+    "Procedures/Procedures and tasks.md",
     "HyprDebian/Glossary.md",
+    "Procedures/Tasks/Turn the firewall on.md",
     "Procedures/New dash.md",
     "Procedures/Tasks/Add a role.md",
     "HyprDebian/Build requirements.md",
@@ -223,11 +226,8 @@
     "Procedures/Tasks/Harden a system.md",
     "Procedures/Tasks/Harden a system.md.tmp.119987.cda05cfdd422",
     "Procedures/Tasks/Add a role.md.tmp.119987.9321900cfa8c",
-    "Procedures/Tasks/Enrol the owner's FIDO2 keys.md",
     "Procedures/Tasks/Enrol the owner's FIDO2 keys.md.tmp.119987.c1d3fa6d7c97",
-    "Procedures/Tasks/Install the desktop.md",
     "Procedures/Tasks/Install the desktop.md.tmp.119987.24a1d679d1fe",
-    "Procedures/Tasks/Install the agent.md.tmp.119987.31ec46f652c1",
-    "Procedures/Tasks/Upgrade a system.md.tmp.119987.cb64dd6014d9"
+    "Procedures/Tasks/Install the agent.md.tmp.119987.31ec46f652c1"
   ]
 }

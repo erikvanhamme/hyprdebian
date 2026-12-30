@@ -177,7 +177,7 @@ class TestService(Owner):
         self.assertEqual(answer['login']['error'], 'refused')
 
     def test_too_large(self):
-        answer, journal = self.ask_service(b'x' * (renew_service.MAX_KEY + 1))
+        answer, journal = self.ask_service(b'x' * (renew_service.MAX_LINE + 1))
         self.assertEqual(answer['error'], 'bad-request')
         self.assertIn('larger than', answer['message'])
         self.assertIn('refused', journal)
@@ -188,7 +188,7 @@ class TestService(Owner):
             here.sendall(b'ssh-ed25519 AAAA')
             start = time.monotonic()
             with self.assertRaises(renew_service.Failed) as raised:
-                renew_service.read_key(there, seconds=0.3)
+                renew_service.read_request(there, seconds=0.3)
             self.assertLess(time.monotonic() - start, 2)
         self.assertEqual(raised.exception.code, 'bad-request')
 
@@ -470,6 +470,7 @@ class TestHook(Owner):
         return subprocess.run(command, **arguments)
 
     def hook(self, offset, **arguments):
+        arguments.setdefault('runtime_dir', self.runtime)
         return self.certs(offset=offset, run=self.run_command, uid=1000, **arguments).hook(self.HASH)
 
     def test_a_certificate_far_from_its_end_is_left(self):
@@ -509,7 +510,7 @@ class TestHook(Owner):
                                                  'hd-ssh-cert'][-7:])
 
     def test_a_connection_hash_that_is_no_hash(self):
-        self.assertEqual(self.certs(run=self.run_command).hook('../x'), 1)
+        self.assertEqual(self.certs(run=self.run_command, runtime_dir=self.runtime).hook('../x'), 1)
         self.assertEqual(self.commands, [])
 
 
@@ -561,6 +562,8 @@ class TestSshConfig(unittest.TestCase):
         self.assertEqual(options['controlmaster'], 'auto')
         self.assertEqual(options['controlpersist'], '120')
         self.assertEqual(options['forwardagent'], 'no')
+        # The session agent, not the owner's own agent.
+        self.assertEqual(options['identityagent'], f'/run/user/{os.getuid()}/hd-session-agent.sock')
         path = options['controlpath']
         self.assertTrue(path.startswith(f'/run/user/{os.getuid()}/ssh-'), path)
         # The hook ran once, with the hash of the ControlPath.
@@ -592,6 +595,7 @@ class TestSshConfig(unittest.TestCase):
     def test_a_host_outside_the_estate(self):
         options = self.options('github.com')
         self.assertEqual(options['controlmaster'], 'false')
+        self.assertNotIn('hd-session-agent', options.get('identityagent', ''))
         self.assertEqual(self.hook_calls(), [])
 
 

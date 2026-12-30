@@ -63,10 +63,12 @@ packages/hd-desktop/usr/lib/environment.d/60-hd-askpass.conf
 packages/hd-desktop/hd-ssh-cert
 packages/hd-desktop/hd-ssh-renew
 packages/hd-desktop/tests/test_ssh_cert.py
+packages/hd-desktop/tests/test_session.py
 packages/hd-desktop/usr/lib/systemd/system/hd-ssh-renew.socket
 packages/hd-desktop/usr/lib/systemd/system/hd-ssh-renew@.service
 packages/hd-desktop/usr/lib/systemd/user/hd-ssh-cert.service
 packages/hd-desktop/usr/lib/systemd/user/hd-ssh-cert.timer
+packages/hd-desktop/usr/lib/systemd/user/hd-session-agent.service
 packages/hd-desktop/usr/share/hd-estate-ssh/client.d/hd-desktop.conf.j2
 packages/hd-desktop/hd-firefox-policy
 packages/hd-desktop/tests/test_firefox_policy.py
@@ -221,7 +223,7 @@ SSH_ASKPASS_PROMPT=none hd-askpass "Confirm user presence for key ED25519-SK SHA
 `make test` runs `hd-askpass` as ssh does, with a fake `notify-send` and `makoctl`. See `man hd-askpass`.
 
 ## The owner's ssh certificates
-In an estate, the owner logs in on the hosts of the estate with a FIDO2 key and a login certificate of the user CA, and uploads to the repositories with an upload certificate of the same key (SSH-4 to SSH-11 and BLD-7 of the security spec). Both last 12 weeks and are renewed at 8. The certificates are files next to the key handle in `~/.ssh`, never in the agent:
+In an estate, the owner logs in on the hosts of the estate with a FIDO2 key and a login certificate of the user CA, and uploads to the repositories with an upload certificate of the same key (SSH-4 to SSH-11 and BLD-7 of the security spec). Both last 12 weeks and are renewed at 8. The certificates are files next to the key handle in `~/.ssh`, never in an agent; only the session certificate of 2 minutes lives in an agent of its own, see [The session certificate](#the-session-certificate):
 
 | File | |
 | --- | --- |
@@ -232,17 +234,37 @@ In an estate, the owner logs in on the hosts of the estate with a FIDO2 key and 
 
 `hd-ssh-cert`, run as the user, renews and writes them. It gets them from `hd-ssh-renew`, a root service that asks the issuer at `https://ca.<domain>/renew` over mTLS with the machine certificate of the system, which only root can read:
 
-- `hd-ssh-renew.socket` listens on `/run/hd-ssh-renew.sock`, `root:sudo` 0660, so only the users of the group `sudo` can connect, and starts an `hd-ssh-renew@.service` for each connection. It reads one Ed25519 public key, on a security key or not, of at most 8 KiB within 5 seconds, asks the issuer for the login and the upload certificate of that key, and writes them back, or an error code: `bad-request`, `not-enrolled`, `refused`, `unreachable` or `failed`. The issuer gives them only for a key a manager enrolled with `hd-manager enrol-key`. Each connection gives a line in the journal with the uid and the pid of the caller and the fingerprint of the key. The service runs without capabilities, writes nothing and has no access to the home directories. See `man 8 hd-ssh-renew`.
+- `hd-ssh-renew.socket` listens on `/run/hd-ssh-renew.sock`, `root:sudo` 0660, so only the users of the group `sudo` can connect, and starts an `hd-ssh-renew@.service` for each connection. It reads one line of at most 8 KiB within 5 seconds. For one Ed25519 public key, on a security key or not, it asks the issuer for the login and the upload certificate of that key, and writes them back, or an error code: `bad-request`, `not-enrolled`, `refused`, `unreachable` or `failed`. The issuer gives them only for a key a manager enrolled with `hd-manager enrol-key`. It also takes `{"type": "check"}`, for which it fetches `/crl.pem` to see that the issuer answers, and a session request, which it passes to the issuer at `/session`, see [The session certificate](#the-session-certificate). Each connection gives a line in the journal with the uid and the pid of the caller and what it asked for: the fingerprint of the key, or the Key ID and the session key. The service runs without capabilities, writes nothing and has no access to the home directories. See `man 8 hd-ssh-renew`.
 - `hd-ssh-cert renew` checks every answer before it writes it: `ssh-keygen -L` reads it, which checks the signature; it is a user certificate of the key, signed by a key of `/etc/hyprdebian/ca/user-ca.pub`, the online or the standby user CA, and valid now; a login certificate does not name `hd-repo-upload`, an upload certificate names only that; and its Key ID and principals are those of the certificate it replaces. It writes the certificate to a temporary file in `~/.ssh`, checks it there and renames it over the old one. Without keys named it takes the keys of `~/.ssh` on a security key and the keys that have a certificate already, and renews their certificates from two thirds of their lifetime, or when one is missing; `--force` renews them anyway.
 - `hd-ssh-cert renew` also writes `~/.ssh/hd-estate.conf`, which the ssh config of the estate includes for the hosts of the estate: an `IdentityFile` for every key of `~/.ssh` with a login certificate. By itself ssh tries only the keys with a default name, such as `id_ed25519_sk`, and would never offer a second key of another name. One `IdentityFile` turns the default names off, so the file lists the keys with a default name that exist first, in the order of ssh: a system of 1.x still takes the owner's old key. It is written only when it changes, and removed when no key has a login certificate. A key outside `~/.ssh`, or with a name of other characters than letters, digits and `_.@+=-`, is not listed. `~/.ssh/config` is not touched, and ssh reads it first.
 
 It runs:
 
 - from the user timer `hd-ssh-cert.timer`, a minute after the login and every 6 hours after, with a random delay of up to 10 minutes; it does nothing without the estate root;
-- from the hook that `hd-estate-ssh` of [hd-base](hd-base.md) writes into the ssh config of the estate, `/etc/ssh/ssh_config.d/20-hd-estate.conf`, from the template `/usr/share/hd-estate-ssh/client.d/hd-desktop.conf.j2`: `Match final host "*.<domain>" exec "/usr/bin/hd-ssh-cert hook %C"`. Right before ssh reads the certificates of a connection to a host of the estate, it renews those that end within a day, and gives up after 3 seconds, so ssh goes on with the old certificate when the issuer is down. It never matches, so it never changes the configuration of a connection;
+- from the hook that `hd-estate-ssh` of [hd-base](hd-base.md) writes into the ssh config of the estate, `/etc/ssh/ssh_config.d/20-hd-estate.conf`, from the template `/usr/share/hd-estate-ssh/client.d/hd-desktop.conf.j2`: `Match final host "*.<domain>" exec "/usr/bin/hd-ssh-cert hook %C"`. Right before ssh reads the certificates of a connection to a host of the estate, it renews those that end within a day, and gives up after 3 seconds, so ssh goes on with the old certificate when the issuer is down. Then it gets the session certificate when there is none, see below. It never matches, so it never changes the configuration of a connection;
 - from `hd-manager enrol` of a desktop, as the owner, for the key handles it copied, see [hd-manager](hd-manager.md).
 
 One touch of the security key opens a series of connections. For the hosts of the estate the same config sets `ControlMaster auto`, `ControlPath /run/user/%i/ssh-%C` and `ControlPersist 2m`: the first connection to a host becomes the master, and the next ones go through it without a touch. `/run/user/<uid>` is the `XDG_RUNTIME_DIR` of the user; ssh stops with an error where `${XDG_RUNTIME_DIR}` is not set, as under sudo, so the path is made from the uid. At every new connection the hook restarts the transient user timer `hd-ssh-stop-<hash>.timer`, 2 minutes ahead, which runs `ssh -O stop` on that socket: 2 minutes after the last new connection the master takes no new ones, and the next connection costs a touch again, while the sessions it has, such as a libvirt connection of virt-manager over `qemu+ssh://`, go on. A master without sessions ends after 2 minutes too. When the socket is not there after the 2 minutes, as after a login that nobody touched the key for, the timer does nothing. `ForwardAgent no` keeps the agent at home; `ProxyJump` goes through a host instead.
+
+### The session certificate
+
+Since 2.44, one touch of the security key opens new connections to every host of the estate for 2 minutes ([ADR 0016](../adr/0016-one-touch-opens-the-estate-for-2-minutes.md)). It needs hd-ca 0.8 or later on `ca`; an older issuer has no `/session`, so the request fails after the touch, and ssh logs in with the FIDO2 key. The touch gets a session certificate: a login certificate of 2 minutes, with the principal and the permits of the login certificate, for an Ed25519 key that the hook makes in memory. A dedicated `ssh-agent`, the session agent, holds key and certificate, and nothing else:
+
+- The user unit `hd-session-agent.service` runs `ssh-agent -D -a /run/user/<uid>/hd-session-agent.sock`. It is enabled for every user by its preset, starts at the login, the first time at the login after the installation, and does nothing without the estate root.
+- The ssh config of the estate sets `IdentityAgent /run/user/%i/hd-session-agent.sock` for the hosts of the estate, so ssh offers the session certificate first, and the FIDO2 keys of `~/.ssh/hd-estate.conf` after it. The owner's own agent is not asked for the hosts of the estate.
+
+The hook gets the session certificate at a new connection to a host of the estate. It does nothing when the master of the connection is there, which carries it without a login; when ssh only prints its config (`-G`) or talks to a master (`-O`); when no FIDO2 key of `~/.ssh` has a login certificate that is valid now; or when the session agent holds a session certificate already: none is asked for while it holds one, and none is renewed without a new touch, so the window is fixed. Otherwise:
+
+1. It takes the lock `/run/user/<uid>/hd-session.lock`, so only one connection asks for a touch.
+2. It asks `hd-ssh-renew`, within what is left of the 3 seconds, whether the issuer answers, without a touch. If not, it gives up, and ssh logs in with the FIDO2 key, at a touch per host as before.
+3. It makes the Ed25519 key with `openssl`, through pipes, and signs a session request, `hyprdebian.session_request` of [hd-base](hd-base.md), with `ssh-keygen -Y sign -n hd-session@<domain>`: one touch of the first FIDO2 key of `~/.ssh/hd-estate.conf` with a valid login certificate that is plugged in. `hd-askpass` shows the notification of the touch, and a line on the terminal says which key waits. It waits 30 seconds for the touch; without it, ssh logs in with the FIDO2 key.
+4. It passes the request through `hd-ssh-renew` to the issuer, see [hd-ca](hd-ca.md), and checks the certificate it gets within 5 seconds as `renew` checks one: `ssh-keygen -L` reads it, it is a user certificate of the session key, of a user CA of `/etc/hyprdebian/ca/user-ca.pub`, valid now, with the Key ID `session:<Key ID>` and the principals of the login certificate. It adds key and certificate to the session agent through the protocol of `ssh-agent`, with the lifetime of the time left on the certificate, as `ssh-add -t` does, so the agent drops them when the certificate ends. The private key is never in a file, and never in another agent.
+
+Connections that start together, as `hd-manager push-keys all`, wait on the lock up to 40 seconds, as long as the first one may take: 3 seconds for the issuer, 30 for the touch and 5 for the certificate. When they get it, they use the session key. When the first one got none, it marks that in `/run/user/<uid>/hd-session.failed`, and the connections that waited fall back to the FIDO2 key, one at a time: each keeps the lock, in a small process of its own, until its master is there, so its login is done, or its ssh is gone, for 30 seconds at most. So they do not ask the key for a signature all at once, which made a login fail with `device not found` while the key was plugged in. A connection that starts later asks for a touch again.
+
+A master that was opened with a session certificate outlives it: for that one host, new connections go on without a touch while they come within 2 minutes of each other, as above. The upload certificate stays on the FIDO2 key, at one touch per upload.
+
+`make test` runs the hook against the real issuer of hd-ca on localhost and a real `ssh-agent`, with the fake FIDO2 keys of `sk_fixture` of hd-base and a fake `ssh-keygen` that signs with them: one touch for several hosts and for many connections at once, the fallback after a failure, the issuer down, no touch in time, the checks of the certificate and its lifetime in the agent.
 
 To see the keys and their certificates, and to renew them now:
 ```
@@ -351,7 +373,7 @@ An upgrade from a version before 1.56 gives that user the two files `gtk.css`, a
 An upgrade from a version before 1.59 says to set `disable_hyprland_logo = true` in the `misc` section of `~/.config/hypr/hyprland.lua`, as in `/etc/skel`, and to run `hd-theme --apply`, so that Hyprland shows the colour `dark` of the theme instead of its logo until the wallpaper shows.
 
 ## Removing the package
-Removing the package removes the greetd config of `hd-desktop-render` and puts back the one of the package greetd, which logs nobody in. It stops `hd-ssh-renew.socket` and `hd-firefox-policy.path`, removes the link of `hd-firefox-policy` in `/etc/firefox/policies`, and runs `hd-estate-ssh`, which takes the hook and the ControlMaster out of the ssh config of the estate; the certificates in `~/.ssh` stay. The files in `/etc/skel`, the dconf files, the sudoers rule, the apt hook and the menu of the launcher stay until the package is purged; the apt hook does nothing without `hd-launcher-cache`; the settings in `/etc/hyprdebian/config.json` and the caches and settings of the users in their home directories stay.
+Removing the package removes the greetd config of `hd-desktop-render` and puts back the one of the package greetd, which logs nobody in. It stops `hd-ssh-renew.socket` and `hd-firefox-policy.path`, masks the user units `hd-ssh-cert.timer`, `hd-reboot-notify.path` and `hd-session-agent.service`, removes the link of `hd-firefox-policy` in `/etc/firefox/policies`, and runs `hd-estate-ssh`, which takes the hook and the ControlMaster out of the ssh config of the estate; the certificates in `~/.ssh` stay. The files in `/etc/skel`, the dconf files, the sudoers rule, the apt hook and the menu of the launcher stay until the package is purged; the apt hook does nothing without `hd-launcher-cache`; the settings in `/etc/hyprdebian/config.json` and the caches and settings of the users in their home directories stay.
 
 ## Files
 | Path | Purpose |
@@ -377,14 +399,16 @@ Removing the package removes the greetd config of `hd-desktop-render` and puts b
 | `/usr/libexec/hd-desktop/hd-reboot-notify`, `/usr/lib/systemd/user/hd-reboot-notify.*` | The notification of a pending reboot. |
 | `/usr/libexec/hd-desktop/hd-shutdown` | Closes the applications before a reboot or power off. |
 | `/usr/bin/hd-askpass`, `/usr/lib/environment.d/60-hd-askpass.conf` | The askpass program of ssh, which shows the touch notice of a security key, and the setting of `SSH_ASKPASS`. |
-| `/usr/bin/hd-ssh-cert`, `/usr/lib/systemd/user/hd-ssh-cert.*` | Renews the owner's ssh certificates in `~/.ssh`, and its user timer. |
-| `/usr/libexec/hd-desktop/hd-ssh-renew`, `/usr/lib/systemd/system/hd-ssh-renew.socket`, `hd-ssh-renew@.service` | Asks the issuer for the owner's certificates of one key, for `hd-ssh-cert`. |
+| `/usr/bin/hd-ssh-cert`, `/usr/lib/systemd/user/hd-ssh-cert.*` | Renews the owner's ssh certificates in `~/.ssh`, and its user timer; its hook gets the session certificate. |
+| `/usr/lib/systemd/user/hd-session-agent.service` | The session agent, the `ssh-agent` of the session certificate. |
+| `/usr/libexec/hd-desktop/hd-ssh-renew`, `/usr/lib/systemd/system/hd-ssh-renew.socket`, `hd-ssh-renew@.service` | Asks the issuer for the owner's certificates of one key, and for session certificates, for `hd-ssh-cert`. |
 | `/run/hd-ssh-renew.sock` | The socket of `hd-ssh-renew`, for the group `sudo`. |
 | `/usr/libexec/hd-desktop/hd-firefox-policy`, `/usr/lib/systemd/system/hd-firefox-policy.path`, `hd-firefox-policy.service` | Links the policy of Firefox that installs the estate root, when the root changes. |
 | `/usr/share/hd-desktop/firefox/policies.json` | The policy of Firefox that installs the estate root. |
 | `/etc/firefox/policies/policies.json` | The policy of Firefox: the link to the one of hd-desktop, on a system in an estate. |
-| `/usr/share/hd-estate-ssh/client.d/hd-desktop.conf.j2` | The ssh settings of the hosts of the estate that `hd-estate-ssh` adds to its client config: the hook of `hd-ssh-cert`, the ControlMaster and the include of `~/.ssh/hd-estate.conf`. |
+| `/usr/share/hd-estate-ssh/client.d/hd-desktop.conf.j2` | The ssh settings of the hosts of the estate that `hd-estate-ssh` adds to its client config: the hook of `hd-ssh-cert`, the ControlMaster, the session agent and the include of `~/.ssh/hd-estate.conf`. |
 | `/run/user/<uid>/ssh-<hash>` | The ControlMaster sockets of the connections to the hosts of the estate. |
+| `/run/user/<uid>/hd-session-agent.sock`, `hd-session.lock`, `hd-session.failed` | The socket of the session agent, the lock of the hook and the mark of a session certificate that was not got. |
 | `/etc/sudoers.d/hd-desktop` | Lets the group `sudo` run `hd-mount-helper` without a password. |
 | `/etc/dconf/profile/user`, `/etc/dconf/db/local.d/00-dark-theme`, `01-font` | The dark theme and the font for GTK applications. |
 | `/etc/gtk-3.0/settings.ini`, `/etc/gtk-4.0/settings.ini` | The same, for GTK applications on XWayland. |

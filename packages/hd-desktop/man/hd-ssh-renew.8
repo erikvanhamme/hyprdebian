@@ -1,12 +1,12 @@
 .TH HD-SSH-RENEW 8 "December 2026" "hd-desktop" "HyprDebian"
 .SH NAME
-hd-ssh-renew \- renew the owner's ssh certificates of one key at the issuer
+hd-ssh-renew \- renew the owner's ssh certificates of one key, and get session certificates, at the issuer
 .SH SYNOPSIS
 .B /usr/libexec/hd-desktop/hd-ssh-renew
 .SH DESCRIPTION
 .B hd-ssh-renew
-gets the login and the upload certificate of one ssh key of the owner from
-the issuer of the Estate CA, for
+gets the login and the upload certificate of one ssh key of the owner, and
+the owner's session certificates, from the issuer of the Estate CA, for
 .BR hd-ssh-cert (1).
 It is not run by hand:
 .B hd-ssh-renew.socket
@@ -31,47 +31,88 @@ It writes nothing, and has no access to the home directories
 .B hd-ssh-cert
 checks the answer and writes the certificates as the user.
 .PP
-It reads one ssh public key, one line of a
+It reads one line of at most 8 KiB within 5 seconds, and asks the issuer at
+.BI https://ca. <domain> /
+over mTLS with the machine certificate of the system, the server checked
+against the estate root alone.
+The line is an ssh public key, a check or a session request.
+.SS Renewal
+The line is an ssh public key, one line of a
 .I .pub
-file of at most 8 KiB, within 5 seconds.
-The key is an Ed25519 key, on a security key
+file: an Ed25519 key, on a security key
 .RB ( sk-ssh-ed25519@openssh.com )
 or not
 .RB ( ssh-ed25519 ).
 It asks the issuer at
-.BI https://ca. <domain> /renew
-over mTLS with the machine certificate of the system, the server checked
-against the estate root alone, for the login and then the upload
-certificate of that key, and writes one JSON object back:
+.B /renew
+for the login and then the upload certificate of that key, and writes one
+JSON object back:
 .PP
 .EX
 {"login": {"certificate": "..."}, "upload": {"certificate": "..."}}
 .EE
 .PP
 A certificate it did not get has
-.B {"error": "<code>", "message": "<text>"}
+\fB{"error": "<code>", "message": "<text>"}\fR
 in its place; when it asked for neither, the object holds only those two.
 The issuer gives the certificates only for a key that a manager enrolled
 for the owner with
 .BR "hd-manager enrol-key" ,
 that no KRL revokes; the caller of the socket proves nothing.
+.SS Check
+The line is
+.BR {"type":\ "check"} .
+It fetches
+.B /crl.pem
+of the issuer, which asks for nothing, to see that the issuer answers, and
+writes back
+.BR {"check":\ "ok"} .
+.B hd-ssh-cert
+checks so, within 3 seconds, before it asks for a touch of the FIDO2 key, so
+no touch is wasted on an issuer that is down.
+.SS Session request
+The line is a session request, signed by a FIDO2 key of the owner with one
+touch, as
+.B hyprdebian.session_request
+of hd-base describes it:
 .PP
+.EX
+{"type": "session", "request": {"key_id": ..., "public_key": ..., "time": ...},
+ "signature": "\-\-\-\-\-BEGIN SSH SIGNATURE\-\-\-\-\-..."}
+.EE
+.PP
+It checks the form of the request only, passes it to the issuer at
+.BR /session ,
+and writes back the session certificate, a login certificate of 2 minutes
+for the session key:
+.PP
+.EX
+{"certificate": "...", "serial": "...", "not_after": ...}
+.EE
+.PP
+The issuer checks that the signature is of a FIDO2 key it certified for the
+owner, with the flag of a touch, a time within 60 seconds and a counter above
+the last one; the caller of the socket proves nothing.
+.SS The journal
 Each connection gives one line in the journal of the unit: the uid and the
 pid of the caller, from
 .BR SO_PEERCRED ,
-the fingerprint of the key, and the serial or the error per certificate.
+and what it asked for: for a renewal the fingerprint of the key, and the
+serial or the error per certificate; for a session request the Key ID and the
+fingerprint of the session key, and the serial or the error.
 .SH ERROR CODES
 .TP
 .B bad-request
-The input is no Ed25519 public key, more than one line, larger than 8 KiB,
-or did not come within 5 seconds.
+The input is no Ed25519 public key, no check and no session request of the
+right form, more than one line, larger than 8 KiB, or did not come within 5
+seconds.
 .TP
 .B not-enrolled
 The system has no estate root, no machine certificate or no estate domain.
 .TP
 .B refused
 The issuer refused: it holds no such certificate of the key, or the key is
-revoked.
+revoked, or a check of a session request failed, which the message names.
 .TP
 .B unreachable
 The issuer could not be reached within 20 seconds, or its certificate did

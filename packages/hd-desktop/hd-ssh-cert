@@ -50,26 +50,61 @@ on with the old certificate when the issuer is down (SSH-10). It then restarts t
 timer hd-ssh-stop-<connection hash>.timer, 2 minutes ahead, which runs ssh -O stop on the
 ControlMaster socket /run/user/<uid>/ssh-<connection hash> of the connection: the master takes no
 new connection 2 minutes after the last one, while the sessions it has go on (SSH-11). Without the
-socket, as after a login that nobody touched the security key for, it does nothing. The hook
-always exits 1, so it never matches and never changes the configuration of a connection.
+socket, as after a login that nobody touched the security key for, it does nothing.
+
+Then it gets the session certificate (ADR 0016): a login certificate of 2 minutes for an Ed25519
+key made in memory, which the session agent holds, the ssh-agent of hd-session-agent.service on
+/run/user/<uid>/hd-session-agent.sock. The ssh config of the estate gives it to ssh with
+IdentityAgent, so ssh offers the session key first, and the keys of hd-estate.conf after it. One
+touch of the FIDO2 key so opens new connections to every host of the estate for 2 minutes. The
+hook does nothing here when the master of the connection is there, which carries it without a
+login, when ssh only prints its config (-G) or talks to a master (-O), when no FIDO2 key of ~/.ssh
+has a login certificate that is valid now, or when the session agent holds a session certificate
+already: none is asked for while it holds one, and none is ever renewed. Otherwise:
+
+1. It takes the lock /run/user/<uid>/hd-session.lock, waiting up to LOCK_SECONDS, as long as the
+   one that holds it may take, so only one connection asks for a touch. Those that wait use the
+   session key when they get the lock; when the first failed, they fall back to the FIDO2 key.
+2. It asks hd-ssh-renew to check, within what is left of HOOK_SECONDS, that the issuer answers,
+   without a touch. If not, it gives up, and ssh uses the FIDO2 key.
+3. It makes an Ed25519 key with openssl, through pipes, and signs a session request of
+   hyprdebian.session_request with the first FIDO2 key of hd-estate.conf with a valid login
+   certificate that is plugged in: ssh-keygen -Y sign -n hd-session@<domain>, one touch, which
+   hd-askpass shows in a notification. It waits up to TOUCH_SECONDS for the touch.
+4. It sends the request to hd-ssh-renew and checks the session certificate it gets, within
+   ISSUE_SECONDS, as renew checks a certificate: its key, a user CA of
+   /etc/hyprdebian/ca/user-ca.pub, valid now, and the Key ID session:<Key ID> and the principals
+   of the login certificate. It adds key and certificate to the session agent, with a lifetime of
+   the time left on the certificate, so the agent drops them when it ends. The private key is
+   never in a file, and never in another agent.
+
+A connection that falls back to the FIDO2 key keeps the lock until its ssh logged in, which the
+socket of its master shows, or ended, for HOLD_SECONDS at most, so connections that start together
+ask the FIDO2 key for a signature one at a time.
+
+The hook always exits 1, so it never matches and never changes the configuration of a connection.
 
 Exit codes of renew: 0 when every certificate is valid and the due ones were renewed, 1 when a
 renewal failed, a key cannot be used or ~/.ssh/hd-estate.conf cannot be written.
 """
 
 import argparse
+import base64
 import datetime
+import fcntl
 import json
 import os
 import re
+import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 
 sys.dont_write_bytecode = True
-from hyprdebian import estate  # noqa: E402
+from hyprdebian import ca_request, estate, session_request  # noqa: E402
 
 SOCKET = "/run/hd-ssh-renew.sock"
 # How long renew waits for hd-ssh-renew per key, and the hook in all, in seconds.
@@ -98,11 +133,174 @@ STOP_AFTER = "2m"
 # quotes or escapes in it.
 IDENTITIES = "hd-estate.conf"
 PLAIN_NAME = re.compile(r"^[A-Za-z0-9_.@+=-]+$")
+IDENTITY_FILE = re.compile(r"^IdentityFile ~/\.ssh/(\S+)$")
 CONNECTION_HASH = re.compile(r"^[0-9a-f]{16,128}$")
+# The session certificate (ADR 0016). The files of the hook in /run/user/<uid>: the socket of the
+# session agent, the lock and the mark of a failure. How long, in seconds, the hook waits for the
+# touch and for the certificate after it, how long a connection waits for the lock, as long as
+# the one that holds it may take, and how long a connection that falls back to the FIDO2 key keeps
+# the lock.
+AGENT_SOCKET = "hd-session-agent.sock"
+LOCK_FILE = "hd-session.lock"
+FAILED_FILE = "hd-session.failed"
+TOUCH_SECONDS = 30
+ISSUE_SECONDS = 5
+LOCK_SECONDS = HOOK_SECONDS + TOUCH_SECONDS + ISSUE_SECONDS + 2
+HOLD_SECONDS = 30
+SESSION_PREFIX = "session:"
+SESSION_CERT_TYPE = "ssh-ed25519-cert-v01@openssh.com"
+OPENSSL = "/usr/bin/openssl"
+ASKPASS = "/usr/bin/hd-askpass"
+# The options of ssh that take a value, and those with which it logs in nowhere: -G prints the
+# config, -O talks to a master.
+SSH_VALUE_OPTIONS = set("BbcDEeFIiJLlmOoPpQRSWw")
+SSH_QUERY_OPTIONS = set("GO")
+# The messages of the protocol of ssh-agent.
+AGENT_FAILURE = 5
+AGENT_SUCCESS = 6
+AGENT_REQUEST_IDENTITIES = 11
+AGENT_IDENTITIES_ANSWER = 12
+AGENT_ADD_ID_CONSTRAINED = 25
+AGENT_CONSTRAIN_LIFETIME = 1
+AGENT_MAX_MESSAGE = 256 * 1024
 
 
 class CertError(Exception):
     """A key that cannot be used, or an answer that does not check."""
+
+
+class Untouched(CertError):
+    """No touch of the FIDO2 key in time."""
+
+
+def ssh_string(data):
+    return struct.pack(">I", len(data)) + data
+
+
+def ssh_query(arguments):
+    """True when ssh runs with arguments, its argv without its name, with which it logs in
+    nowhere: -G or -O, before the host or after it."""
+    host = False
+    index = 0
+    while index < len(arguments):
+        argument = arguments[index]
+        if argument == "--":
+            return False
+        if argument.startswith("-") and len(argument) > 1:
+            for position, option in enumerate(argument[1:], 1):
+                if option in SSH_QUERY_OPTIONS:
+                    return True
+                if option in SSH_VALUE_OPTIONS:
+                    if position == len(argument) - 1:
+                        index += 1
+                    break
+        elif host:
+            # The command.
+            return False
+        else:
+            host = True
+        index += 1
+    return False
+
+
+# The process that keeps the lock of the session for a connection that falls back to the FIDO2
+# key, with the descriptor of the lock: its arguments are the socket of the master, the pid of ssh
+# and the seconds at most.
+HOLDER = """
+import os, sys, time
+control, pid, end = sys.argv[1], int(sys.argv[2]), time.monotonic() + float(sys.argv[3])
+def alive():
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+while time.monotonic() < end and not os.path.exists(control) and alive():
+    time.sleep(0.1)
+"""
+
+
+class Agent:
+    """A client of the protocol of ssh-agent, on its socket."""
+
+    def __init__(self, path, timeout=2):
+        self.path = path
+        self.timeout = timeout
+
+    def call(self, message):
+        """Sends one message and returns the answer. Raises CertError."""
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+                connection.settimeout(self.timeout)
+                connection.connect(self.path)
+                connection.sendall(ssh_string(message))
+                data = b""
+                while len(data) < 4 or len(data) < 4 + struct.unpack(">I", data[:4])[0]:
+                    if len(data) >= 4 and struct.unpack(">I", data[:4])[0] > AGENT_MAX_MESSAGE:
+                        raise CertError("the answer of the session agent is too large")
+                    chunk = connection.recv(65536)
+                    if not chunk:
+                        raise CertError("the session agent closed the connection")
+                    data += chunk
+        except FileNotFoundError:
+            raise CertError(f"{self.path} is not there: hd-session-agent.service does not run") from None
+        except OSError as error:
+            raise CertError(f"the session agent cannot be reached: {error}") from None
+        length = struct.unpack(">I", data[:4])[0]
+        answer = data[4:4 + length]
+        if not answer:
+            raise CertError("the answer of the session agent is empty")
+        return answer
+
+    def identities(self):
+        """The keys and certificates the agent holds: their blobs."""
+        answer = self.call(bytes([AGENT_REQUEST_IDENTITIES]))
+        if answer[0] != AGENT_IDENTITIES_ANSWER:
+            raise CertError("the session agent did not list its keys")
+        reader = session_request.Reader(answer[1:])
+        try:
+            blobs = []
+            for _ in range(reader.uint32()):
+                blobs.append(reader.string())
+                reader.string()
+            reader.end()
+        except session_request.RequestError as error:
+            raise CertError(f"the list of the session agent cannot be read: {error}") from None
+        return blobs
+
+    def add_certificate(self, certificate_blob, public, seed, comment, lifetime):
+        """Adds an Ed25519 certificate with its private key, for lifetime seconds."""
+        message = (bytes([AGENT_ADD_ID_CONSTRAINED]) + ssh_string(SESSION_CERT_TYPE.encode())
+                   + ssh_string(certificate_blob) + ssh_string(public) + ssh_string(seed + public)
+                   + ssh_string(comment.encode()) + bytes([AGENT_CONSTRAIN_LIFETIME])
+                   + struct.pack(">I", lifetime))
+        answer = self.call(message)
+        if answer[0] != AGENT_SUCCESS:
+            raise CertError("the session agent refused the session key")
+
+
+class SessionKey:
+    """An Ed25519 key made with openssl, through pipes: never in a file."""
+
+    def __init__(self, run=subprocess.run):
+        def openssl(arguments, data=None):
+            result = run([OPENSSL] + arguments, input=data, capture_output=True)
+            if result.returncode != 0:
+                raise CertError(f"openssl {arguments[0]} failed: "
+                                f"{result.stderr.decode(errors='replace').strip()}")
+            return result.stdout
+        private = openssl(["genpkey", "-algorithm", "ED25519"])
+        der = openssl(["pkey", "-outform", "DER"], private)
+        public_der = openssl(["pkey", "-pubout", "-outform", "DER"], private)
+        # PKCS#8 and SubjectPublicKeyInfo of Ed25519 end in the 32 bytes of the key.
+        if len(der) != 48 or len(public_der) != 44:
+            raise CertError("openssl made no Ed25519 key")
+        self.seed = der[-32:]
+        self.public = public_der[-32:]
+        blob = ssh_string(b"ssh-ed25519") + ssh_string(self.public)
+        self.line = f"ssh-ed25519 {base64.b64encode(blob).decode()}"
 
 
 def date(timestamp):
@@ -152,7 +350,8 @@ class Certs:
     change."""
 
     def __init__(self, ssh_dir=None, socket_path=SOCKET, anchors=None, clock=time.time,
-                 out=sys.stdout, uid=None, run=subprocess.run):
+                 out=sys.stdout, uid=None, run=subprocess.run, config_file=estate.CONFIG_FILE,
+                 runtime_dir=None, ssh_keygen=SSH_KEYGEN, askpass=ASKPASS):
         self.ssh_dir = ssh_dir or os.path.join(os.path.expanduser("~"), ".ssh")
         self.socket_path = socket_path
         self.anchors = anchors or estate.Anchors()
@@ -160,6 +359,12 @@ class Certs:
         self.out = out
         self.uid = os.getuid() if uid is None else uid
         self.run = run
+        self.config_file = config_file
+        self.runtime_dir = runtime_dir or f"/run/user/{self.uid}"
+        # The ssh-keygen that signs the session request, and the askpass program that shows the
+        # notice of the touch.
+        self.ssh_keygen = ssh_keygen
+        self.askpass = askpass
 
     def say(self, line):
         self.out.write(line + "\n")
@@ -204,12 +409,16 @@ class Certs:
 
     def ask(self, key, seconds):
         """The answer of hd-ssh-renew for a key, within seconds. Raises CertError."""
+        return self.ask_line(key.public, seconds)
+
+    def ask_line(self, line, seconds):
+        """The answer of hd-ssh-renew to a line, within seconds. Raises CertError."""
         deadline = time.monotonic() + seconds
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
                 connection.settimeout(seconds)
                 connection.connect(self.socket_path)
-                connection.sendall((key.public + "\n").encode())
+                connection.sendall((line + "\n").encode())
                 connection.shutdown(socket.SHUT_WR)
                 data = b""
                 while True:
@@ -505,7 +714,10 @@ class Certs:
     def hook(self, connection_hash):
         """The hook of ssh_config. Always returns 1."""
         start = time.monotonic()
-        if CONNECTION_HASH.match(connection_hash):
+        started = time.time()
+        deadline = start + HOOK_SECONDS
+        valid = CONNECTION_HASH.match(connection_hash) is not None
+        if valid:
             try:
                 self.restart_stop_timer(connection_hash)
             except (OSError, subprocess.SubprocessError):
@@ -514,12 +726,315 @@ class Certs:
             ends = [info["not_after"] for info in (key.info(type_) for type_ in SUFFIX) if info]
             if not ends or min(ends) - self.now() > HOOK_WITHIN:
                 continue
-            left = HOOK_SECONDS - (time.monotonic() - start)
+            left = deadline - time.monotonic()
             if left <= 0.1:
                 self.say(f"{key.name}: no time left to renew the certificates.")
                 continue
             self.renew_key(key, left, found=True)
+        if valid:
+            self.session(connection_hash, deadline, started)
         return 1
+
+    # The session certificate (ADR 0016).
+
+    def runtime(self, name):
+        return os.path.join(self.runtime_dir, name)
+
+    def ssh_process(self):
+        """The ssh that runs the hook, through the shell of its Match exec: its pid and its
+        arguments, or None when the hook runs from elsewhere."""
+        pid = os.getppid()
+        for _ in range(4):
+            if pid <= 1:
+                return None
+            try:
+                with open(f"/proc/{pid}/comm") as f:
+                    name = f.read().strip()
+                if name == "ssh":
+                    with open(f"/proc/{pid}/cmdline", "rb") as f:
+                        arguments = f.read().decode(errors="replace").split("\0")
+                    if arguments[-1] == "":
+                        arguments.pop()
+                    return pid, arguments[1:]
+                with open(f"/proc/{pid}/stat") as f:
+                    pid = int(f.read().rsplit(")", 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                return None
+        return None
+
+    def signers(self):
+        """The FIDO2 keys of ~/.ssh with a login certificate that is valid now, with what it
+        says, in the order of IDENTITIES, then by name."""
+        order = []
+        try:
+            with open(os.path.join(self.ssh_dir, IDENTITIES), encoding="utf-8") as f:
+                for line in f:
+                    found = IDENTITY_FILE.match(line.strip())
+                    if found is not None:
+                        order.append(found.group(1))
+        except (OSError, UnicodeDecodeError):
+            pass
+        signers = []
+        for key in self.found():
+            if key.type != SECURITY_KEY_TYPE:
+                continue
+            info = key.info("login")
+            if info is None or not info["not_before"] <= self.now() < info["not_after"] \
+                    or not info["principals"] or UPLOAD_PRINCIPAL in info["principals"]:
+                continue
+            signers.append((key, info))
+        signers.sort(key=lambda pair: (order.index(pair[0].name) if pair[0].name in order else len(order)))
+        return signers
+
+    def session_held(self, agent):
+        """What the session certificate that the agent holds says, or None when it holds none
+        that is valid now. Raises CertError when the agent cannot be reached."""
+        for blob in agent.identities():
+            try:
+                key_type = session_request.Reader(blob).text()
+            except session_request.RequestError:
+                continue
+            if key_type != SESSION_CERT_TYPE:
+                continue
+            try:
+                info = estate.ssh_certificate_info(f"{key_type} {base64.b64encode(blob).decode()}")
+            except estate.EstateError:
+                continue
+            if info["key_id"].startswith(SESSION_PREFIX) and self.now() < info["not_after"]:
+                return info
+        return None
+
+    def lock(self, seconds):
+        """Takes the lock of the session, waiting up to seconds. Returns its descriptor, or None
+        when it was not free in time."""
+        descriptor = os.open(self.runtime(LOCK_FILE), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        deadline = time.monotonic() + seconds
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return descriptor
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    os.close(descriptor)
+                    return None
+                time.sleep(0.05)
+
+    def hold(self, descriptor, control, ssh):
+        """Keeps the lock in a process of its own, HOLDER, until ssh, by its pid, logged in, which
+        the socket of its master shows, or ended, for HOLD_SECONDS at most; the hook itself ends at
+        once and does not wait for it. Without the pid of ssh it lets the lock go."""
+        try:
+            if ssh is not None:
+                os.set_inheritable(descriptor, True)
+                null = os.devnull
+                os.posix_spawn(sys.executable,
+                               [sys.executable, "-I", "-c", HOLDER, control, str(ssh), str(HOLD_SECONDS)],
+                               os.environ,
+                               file_actions=[(os.POSIX_SPAWN_OPEN, stream, null, os.O_RDWR, 0)
+                                             for stream in (0, 1, 2)],
+                               setsid=True)
+        except OSError:
+            pass
+        finally:
+            os.close(descriptor)
+
+    def failed_since(self, moment):
+        """True when a session certificate was not got after moment, a time of time.time."""
+        try:
+            return os.stat(self.runtime(FAILED_FILE)).st_mtime >= moment
+        except OSError:
+            return False
+
+    def mark_failed(self, failed):
+        path = self.runtime(FAILED_FILE)
+        try:
+            if failed:
+                with open(path, "w"):
+                    pass
+                os.utime(path)
+            else:
+                os.unlink(path)
+        except OSError:
+            pass
+
+    def session(self, connection_hash, deadline, started):
+        """Gets a session certificate into the session agent when it needs one; see the hook."""
+        control = self.runtime(f"ssh-{connection_hash}")
+        if os.path.exists(control) or not os.path.isdir(self.runtime_dir):
+            return
+        ssh = self.ssh_process()
+        if ssh is not None and ssh_query(ssh[1]):
+            return
+        signers = self.signers()
+        if not signers:
+            return
+        agent = Agent(self.runtime(AGENT_SOCKET))
+        try:
+            if self.session_held(agent) is not None:
+                return
+            domain = estate.domain(self.config_file)
+        except (CertError, estate.EstateError) as error:
+            self.say(f"hd-ssh-cert: no session certificate: {error}.")
+            return
+        waiting = time.monotonic()
+        try:
+            descriptor = self.lock(LOCK_SECONDS)
+        except OSError as error:
+            self.say(f"hd-ssh-cert: no session certificate: the lock cannot be taken: {error}.")
+            return
+        if descriptor is None:
+            self.say(f"hd-ssh-cert: no session certificate: another connection held the lock for "
+                     f"{LOCK_SECONDS} seconds; ssh uses the security key.")
+            return
+        try:
+            if self.session_held(agent) is not None:
+                os.close(descriptor)
+                return
+        except CertError:
+            pass
+        if self.failed_since(started):
+            # The connection that held the lock got no session certificate.
+            self.hold(descriptor, control, ssh and ssh[0])
+            return
+        # The time spent waiting for the lock does not count against the check of the issuer.
+        deadline += time.monotonic() - waiting
+        try:
+            info = self.get_session(agent, signers, domain, deadline)
+        except CertError as error:
+            self.say(f"hd-ssh-cert: no session certificate: {error}; ssh uses the security key.")
+            self.mark_failed(True)
+            self.hold(descriptor, control, ssh and ssh[0])
+            return
+        except BaseException:
+            os.close(descriptor)
+            raise
+        self.mark_failed(False)
+        os.close(descriptor)
+        self.say(f"hd-ssh-cert: session certificate serial {info['serial']} until "
+                 f"{datetime.datetime.fromtimestamp(info['not_after']).strftime('%H:%M:%S')}, for "
+                 "the new connections to the hosts of the estate.")
+
+    def get_session(self, agent, signers, domain, deadline):
+        """Checks that the issuer answers, gets a session certificate with a touch of a FIDO2 key
+        and adds it to the agent. Returns what it says; raises CertError."""
+        left = deadline - time.monotonic()
+        if left <= 0.1:
+            raise CertError("no time left to ask the issuer")
+        answer = self.ask_line(json.dumps({"type": "check"}), left)
+        if answer.get("check") != "ok":
+            raise CertError(f"the issuer does not answer: {answer.get('error')}: {answer.get('message')}")
+        session_key = SessionKey(self.run)
+        namespace = session_request.namespace(domain)
+        touch_deadline = time.monotonic() + TOUCH_SECONDS
+        errors = []
+        for key, login in signers:
+            request = session_request.new(login["key_id"], session_key.line, self.now())
+            left = touch_deadline - time.monotonic()
+            if left <= 0.1:
+                raise Untouched(f"no touch of the security key within {TOUCH_SECONDS} seconds")
+            try:
+                signature = self.sign(key, session_request.canonical(request), namespace, left)
+            except Untouched:
+                raise
+            except CertError as error:
+                errors.append(f"{key.name}: {error}")
+                continue
+            break
+        else:
+            raise CertError("no security key signed: " + "; ".join(errors))
+        answer = self.ask_line(json.dumps({"type": "session", "request": request, "signature": signature}),
+                               ISSUE_SECONDS)
+        if not isinstance(answer.get("certificate"), str):
+            raise CertError(f"the issuer gave none: {answer.get('error')}: {answer.get('message')}")
+        info = self.check_session(answer["certificate"], session_key, login)
+        lifetime = info["not_after"] - self.now()
+        if lifetime <= 0:
+            raise CertError("the session certificate ended already")
+        certificate_blob = base64.b64decode(answer["certificate"].split()[1])
+        agent.add_certificate(certificate_blob, session_key.public, session_key.seed,
+                              info["key_id"], lifetime)
+        return info
+
+    def sign(self, key, message, namespace, seconds):
+        """The signature of the message by the FIDO2 key, with one touch, within seconds. The
+        notice of the touch is hd-askpass. Raises Untouched or CertError."""
+        environment = dict(os.environ)
+        # The key handle signs, not a key of an agent, and ssh-keygen shows no notice of its own.
+        environment.pop("SSH_AUTH_SOCK", None)
+        environment["SSH_ASKPASS"] = ""
+        self.say(f"hd-ssh-cert: waits for a touch of the security key {key.name}, for a session "
+                 "certificate of 2 minutes.")
+        notice = None
+        try:
+            notice = subprocess.Popen(
+                [self.askpass, f"Confirm user presence for key ED25519-SK "
+                               f"{ca_request.key_fingerprint(key.public)}"],
+                env=dict(os.environ, SSH_ASKPASS_PROMPT="none"), stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+        try:
+            process = subprocess.Popen([self.ssh_keygen, "-Y", "sign", "-f", key.path, "-n", namespace],
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, env=environment, start_new_session=True)
+            try:
+                output, errors = process.communicate(message, timeout=seconds)
+            except subprocess.TimeoutExpired:
+                # The whole group, with the ssh-sk-helper that waits for the key.
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    process.communicate(timeout=2)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.communicate()
+                raise Untouched(f"no touch of the security key within {TOUCH_SECONDS} seconds") from None
+        except OSError as error:
+            raise CertError(f"ssh-keygen does not run: {error}") from None
+        finally:
+            if notice is not None:
+                notice.terminate()
+                try:
+                    notice.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    notice.kill()
+        if process.returncode != 0:
+            lines = errors.decode(errors="replace").strip().splitlines()
+            raise CertError(lines[-1] if lines else f"ssh-keygen failed ({process.returncode})")
+        return output.decode("ascii", errors="replace")
+
+    def check_session(self, line, session_key, login):
+        """Checks a session certificate as check checks a certificate: ssh-keygen -L reads it,
+        it is a user certificate of the session key, of a trusted user CA, valid now, with the
+        Key ID session:<Key ID> and the principals of the login certificate. Returns what it
+        says; raises CertError."""
+        result = self.run([SSH_KEYGEN, "-L", "-f", "/dev/stdin"], input=line.strip() + "\n",
+                          capture_output=True, text=True)
+        if result.returncode != 0:
+            message = result.stderr.strip().splitlines()
+            raise CertError(f"ssh-keygen cannot read the session certificate: "
+                            f"{message[-1] if message else 'no reason given'}")
+        try:
+            info = estate.ssh_certificate_info(line.strip())
+        except estate.EstateError as error:
+            raise CertError(f"the session certificate: {error}") from None
+        if info["kind"] != "user":
+            raise CertError(f"the session certificate is a {info['kind']} certificate")
+        if info["public_key"] != session_key.line:
+            raise CertError("the session certificate is not for the session key")
+        if info["ca"] not in self.user_cas():
+            raise CertError(f"the session certificate is not signed by a CA key of "
+                            f"{self.anchors.path(estate.SSH_CA['user'])}")
+        if not info["not_before"] <= self.now() < info["not_after"]:
+            raise CertError(f"the session certificate is not valid now, but from "
+                            f"{date(info['not_before'])} to {date(info['not_after'])}")
+        if info["key_id"] != SESSION_PREFIX + login["key_id"] or info["principals"] != login["principals"]:
+            raise CertError(f"the session certificate is for {info['key_id']} "
+                            f"({', '.join(info['principals'])}), not {SESSION_PREFIX}{login['key_id']} "
+                            f"({', '.join(login['principals'])})")
+        return info
 
 
 def main():

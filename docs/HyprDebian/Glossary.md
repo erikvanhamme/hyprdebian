@@ -112,6 +112,10 @@ _Avoid_: Emergency key, backup login, authorized_keys
 A login certificate of 2 minutes for a key that lives only in memory on the desktop, issued after one touch of the owner's FIDO2 key, that opens new connections to every host of the estate until it ends; it is never extended without a new touch.
 _Avoid_: Touch window, short-lived key, temporary certificate
 
+**Session agent**:
+The `ssh-agent` of its own on the desktop that holds the session certificate and its key until the certificate ends, and nothing else; ssh asks it, not the owner's own agent, for the hosts of the estate.
+_Avoid_: ssh-agent (alone), owner's agent
+
 **Managed system**:
 A system of the estate whose agent reports to the dashboard with the system's machine certificate.
 _Avoid_: Host, machine, node, client

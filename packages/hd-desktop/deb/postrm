@@ -8,8 +8,8 @@
 # that hd-plymouth-render wrote in /var/lib/hd-plymouth, and the key hd-theme from
 # /etc/hyprdebian/config.json. The themes that were added stay in /etc/hyprdebian/themes, and the
 # themes of the users, the theme files and the caches of the launcher of the users stay in the
-# home directories. A removal masks the user units hd-reboot-notify.path and hd-ssh-cert.timer,
-# whose unit files are gone, so that they keep their enabled state for a reinstall, and stops and
+# home directories. A removal masks the user units hd-reboot-notify.path, hd-ssh-cert.timer and
+# hd-session-agent.service, whose unit files are gone, so that they keep their enabled state for a reinstall, and stops and
 # masks hd-ssh-renew.socket and hd-firefox-policy.path in the same way; a purge forgets that state.
 # A removal also runs hd-estate-ssh of hd-base, which takes the ssh settings of hd-desktop out of
 # the ssh config of the estate, as their template is gone, and removes the policy of Firefox that
@@ -36,7 +36,7 @@ PLYMOUTH_STATE=/var/lib/hd-plymouth
 DCONF_DB=/etc/dconf/db/local
 DCONF_SOURCE=/etc/dconf/db/local.d
 LAUNCHER_CACHE=/var/cache/hd-launcher
-USER_UNITS="hd-reboot-notify.path hd-ssh-cert.timer"
+USER_UNITS="hd-reboot-notify.path hd-ssh-cert.timer hd-session-agent.service"
 SYSTEM_UNITS="hd-ssh-renew.socket hd-firefox-policy.path"
 ESTATE_SSH=/usr/lib/hd-base/hd-estate-ssh
 # Keep these the same as in hd-firefox-policy.

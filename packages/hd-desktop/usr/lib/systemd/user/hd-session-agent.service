@@ -1,0 +1,18 @@
+# The session agent: an ssh-agent of its own on /run/user/<uid>/hd-session-agent.sock, which holds
+# the session certificate of the hosts of the estate and its key, which the hook of hd-ssh-cert
+# adds for the 2 minutes of the certificate, and nothing else (ADR 0016). The ssh config of the
+# estate gives it to ssh with IdentityAgent. Does nothing on a system without the estate root.
+# Installed by hd-desktop.
+[Unit]
+Description=ssh Agent for the Session Certificates of the Estate
+Documentation=man:hd-ssh-cert(1)
+ConditionPathExists=/etc/hyprdebian/ca/estate-root.pem
+
+[Service]
+# A socket that was left behind would keep ssh-agent from starting.
+ExecStartPre=/usr/bin/rm -f %t/hd-session-agent.sock
+ExecStart=/usr/bin/ssh-agent -D -a %t/hd-session-agent.sock
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

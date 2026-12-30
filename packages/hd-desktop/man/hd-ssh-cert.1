@@ -42,8 +42,11 @@ Only the users of the group
 can connect to it.
 The certificates last 12 weeks and are renewed from two thirds of their
 lifetime, at 8 weeks.
-The certificates are never added to the agent, and the agent is not
-forwarded to the hosts of the estate.
+These certificates are never added to an agent, and no agent is forwarded
+to the hosts of the estate.
+Only the session certificate of 2 minutes lives in an agent, the session
+agent, see
+.BR "SESSION CERTIFICATE" .
 .SH COMMANDS
 .TP
 .BR renew " [" \-\-force "] [" \fIkey\fR ...]
@@ -123,6 +126,8 @@ on the
 socket
 .IR /run/user/<uid>/ssh\-<hash> ,
 or does nothing when that socket is not there, as after a login that failed.
+Then it gets the session certificate when the session agent holds none, see
+.BR "SESSION CERTIFICATE" .
 It always exits 1: it never matches, so it never changes the configuration
 of a connection.
 What it says goes to the standard error of ssh.
@@ -174,6 +179,90 @@ is the
 of the user; ssh stops with an error where
 .B ${XDG_RUNTIME_DIR}
 is not set, as under sudo, so the path is made from the uid.
+.SH SESSION CERTIFICATE
+One touch of the security key opens new connections to every host of the
+estate for 2 minutes.
+The touch gets a session certificate: a login certificate of 2 minutes, with
+the principal and the permits of the login certificate, for an Ed25519 key
+that the hook makes in memory.
+The session agent holds key and certificate, and nothing else: the
+.BR ssh-agent (1)
+of the user unit
+.BR hd-session-agent.service ,
+on
+.IR /run/user/<uid>/hd-session-agent.sock .
+The ssh config of the estate sets
+.B IdentityAgent
+to it for the hosts of the estate, so ssh offers the session certificate
+first, and the keys of
+.I ~/.ssh/hd-estate.conf
+after it.
+.PP
+The hook does nothing here when the
+.B ControlMaster
+socket of the connection is there, which carries it without a login; when
+ssh runs with
+.B \-G
+or
+.BR \-O ,
+and logs in nowhere; when no FIDO2 key of
+.I ~/.ssh
+has a login certificate that is valid now; or when the session agent holds a
+session certificate already.
+None is asked for while it holds one, and none is renewed without a new
+touch, so the window is fixed.
+Otherwise:
+.IP 1. 4
+It takes the lock
+.IR /run/user/<uid>/hd-session.lock ,
+so only one connection asks for a touch.
+.IP 2. 4
+It asks
+.BR hd-ssh-renew (8),
+within what is left of the 3 seconds, whether the issuer answers, without a
+touch.
+If not, it gives up, and ssh logs in with the FIDO2 key.
+.IP 3. 4
+It makes the Ed25519 key with
+.BR openssl (1),
+through pipes, and signs a session request with
+.B ssh\-keygen \-Y sign \-n hd\-session@<domain>
+and the first FIDO2 key of
+.I ~/.ssh/hd-estate.conf
+with a valid login certificate that is plugged in: one touch, which
+.BR hd-askpass (1)
+shows in a notification.
+It waits 30 seconds for the touch; without it, ssh logs in with the FIDO2
+key.
+.IP 4. 4
+It passes the request through
+.BR hd-ssh-renew (8)
+to the issuer and checks the certificate it gets within 5 seconds as
+.B renew
+checks one: its key, a user CA of
+.IR /etc/hyprdebian/ca/user-ca.pub ,
+valid now, the Key ID
+.B session:<Key ID>
+and the principals of the login certificate.
+It adds key and certificate to the session agent with a lifetime of the time
+left on the certificate, as
+.B ssh\-add \-t
+does, so the agent drops them when the certificate ends.
+The private key is never in a file, and never in another agent.
+.PP
+Connections that start together wait on the lock up to 40 seconds, as long
+as the first one may take, and use the session key when they get it.
+When the first one got none, it marks that in
+.IR /run/user/<uid>/hd-session.failed ,
+and those that waited fall back to the FIDO2 key one at a time: each keeps
+the lock until its master socket is there, so its login is done, or its ssh
+is gone, for 30 seconds at most.
+A connection that starts later asks for a touch again.
+.PP
+What the hook says goes to the standard error of ssh: the key it waits for,
+the serial and the end of the session certificate, or why there is none.
+A master opened with a session certificate outlives it, as in
+.BR "CONNECTIONS IN A SERIES" .
 .SH TIMER
 The user timer
 .B hd-ssh-cert.timer
@@ -224,6 +313,15 @@ The socket of
 The
 .B ControlMaster
 sockets.
+.TP
+.I /run/user/<uid>/hd-session-agent.sock
+The socket of the session agent.
+.TP
+.I /run/user/<uid>/hd-session.lock
+.TQ
+.I /run/user/<uid>/hd-session.failed
+The lock of the hook, and the mark of a session certificate that was not
+got.
 .SH EXAMPLES
 Show the keys and their certificates, and renew them now:
 .PP
@@ -248,6 +346,12 @@ What the timer did:
 .EX
 journalctl \-\-user \-u hd-ssh-cert.service
 .EE
+.PP
+The session certificate in the session agent, and the time it has left:
+.PP
+.EX
+SSH_AUTH_SOCK=/run/user/$(id \-u)/hd-session-agent.sock ssh\-add \-L | ssh\-keygen \-L \-f \-
+.EE
 .SH SEE ALSO
 .BR hd-ssh-renew (8),
 .BR hd-estate-ssh (8),
@@ -256,4 +360,5 @@ journalctl \-\-user \-u hd-ssh-cert.service
 .BR ssh (1),
 .BR ssh_config (5),
 .BR ssh-keygen (1),
+.BR ssh-agent (1),
 .BR hd-desktop (7)
