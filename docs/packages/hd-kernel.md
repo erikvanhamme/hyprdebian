@@ -98,6 +98,8 @@ sudo apt install linux-image-amd64 linux-headers-amd64 zfs-dkms
 
 This removes `hd-kernel`; the HyprDebian kernels stay until they are purged, with their ZFS modules.
 
+The one command is enough. DKMS builds the ZFS module of the kernel of Debian only after the postinst of the kernel built its initrd, so that initrd has no module, and `hd-bootloader-update` writes no UKI of it. At the end of the apt run the apt hook of hd-bootloader rebuilds the initrd with the module, which writes the UKI, see [The ZFS module in the initrd](hd-bootloader.md#the-zfs-module-in-the-initrd); the kernel of Debian is then at the top of the menu, and boots.
+
 ## Building the packages
 The packages are built from `packages/hd-kernel` in this repository:
 ```

@@ -32,7 +32,7 @@ sudo apt install hd-kernel
 sudo apt install linux-image-amd64 linux-headers-amd64 zfs-dkms
 ```
 
-Either removes `hd-kernel-server`; its kernels stay until they are purged.
+Either removes `hd-kernel-server`; its kernels stay until they are purged. Nothing more is needed for the kernel of Debian to boot: the apt hook of hd-bootloader puts its ZFS module, which DKMS builds after its initrd, into that initrd at the end of the apt run, see [Switching](hd-kernel.md#switching).
 
 ## Building the packages
 The packages are built from `packages/hd-kernel-server` in this repository, with `kernel.mk` and `build-kernel.sh` of `packages/hd-kernel`, which has the same targets:

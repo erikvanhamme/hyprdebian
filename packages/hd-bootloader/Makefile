@@ -27,7 +27,11 @@
 #                                                   scripts of the frontend
 #                                                   and update-esps, which
 #                                                   runs the one below for
-#                                                   every ESP
+#                                                   every ESP, and
+#                                                   update-initrds, which
+#                                                   rebuilds an initrd older
+#                                                   than the ZFS module of
+#                                                   its kernel
 #                 /usr/sbin/hd-bootloader-update    a link to
 #                                                   update-bootloader.py
 #                 /usr/share/hd-bootloader/defaults.json
@@ -40,11 +44,18 @@
 #                                                   run update-esps when a
 #                                                   kernel or initrd changes,
 #                                                   conffiles
+#                 /etc/apt/apt.conf.d/90hd-bootloader
+#                                                   deb/etc/apt/apt.conf.d/
+#                                                   90hd-bootloader, which
+#                                                   runs update-initrds after
+#                                                   every dpkg run of apt, a
+#                                                   conffile
 #                 /usr/share/doc/hd-bootloader-<package>/copyright
 #                                                   deb/copyright, with the
 #                                                   licence of tinf
 #                 /usr/share/man/man7/hd-bootloader.7.gz
 #                 /usr/share/man/man8/hd-bootloader-update.8.gz
+#                 /usr/share/man/man8/update-initrds.8.gz
 #                                                   the man pages in man/
 #               with the control file deb/<package>/control and the postinst
 #               deb/postinst, which stores the default settings in the key
@@ -72,8 +83,10 @@
 #               tests/pack_image.py writes with png2bin.py, as the graphical
 #               frontend does; then the unittest tests of update-bootloader.py
 #               in tests/test_*.py: the names of the UKIs, the check of the
-#               keys of the ZFS modules, which needs openssl and modinfo, and
-#               the check of the initrds for pool keys
+#               keys of the ZFS modules, which needs openssl and modinfo, the
+#               check of the initrds for the ZFS module and for pool keys, and
+#               in tests/test_update_initrds.py which initrds update-initrds
+#               rebuilds
 #   make test-binaries
 #               compile the tests without running them, without a
 #               container; make test runs it in the container
@@ -136,8 +149,10 @@ DEB_SHARE := /usr/share/$(DEB_NAME)
 DEB_HOOKS := /etc/kernel/postinst.d/zz-hd-bootloader \
 	/etc/kernel/postrm.d/zz-hd-bootloader \
 	/etc/initramfs/post-update.d/zz-hd-bootloader
+# The apt hook, below deb/ at the path it is installed to.
+DEB_APT_CONF := /etc/apt/apt.conf.d/90hd-bootloader
 # The man pages, named <page>.<section>.
-MANPAGES := man/hd-bootloader.7 man/hd-bootloader-update.8
+MANPAGES := man/hd-bootloader.7 man/hd-bootloader-update.8 man/update-initrds.8
 
 MKFS_FAT := /usr/sbin/mkfs.fat
 # The sources of the bootloaders and the stub, which make all compiles. tinf/ holds tinflate.c
@@ -316,18 +331,19 @@ deb-path:
 .SECONDEXPANSION:
 $(BUILD)/$(DEB_NAME)-%_$(DEB_VERSION)_amd64.deb: version.json \
 		$(BUILD)/bootx64-$$(FRONTEND_$$*).efi $(ASSETS_STUB) $(CORE_SCRIPTS) \
-		$$(SCRIPTS_$$(FRONTEND_$$*)) update-esps deb/%/control deb/%/defaults.json \
-		deb/postinst deb/copyright $(addprefix deb,$(DEB_HOOKS)) $(MANPAGES) | $(BUILD)
+		$$(SCRIPTS_$$(FRONTEND_$$*)) update-esps update-initrds deb/%/control deb/%/defaults.json \
+		deb/postinst deb/copyright $(addprefix deb,$(DEB_HOOKS) $(DEB_APT_CONF)) $(MANPAGES) | $(BUILD)
 	rm -rf $(BUILD)/deb-$*
 	install -d $(BUILD)/deb-$*/DEBIAN $(BUILD)/deb-$*$(DEB_LIB) $(BUILD)/deb-$*/usr/sbin \
 		$(BUILD)/deb-$*$(DEB_SHARE)
 	install -m 0644 $(BUILD)/bootx64-$(FRONTEND_$*).efi $(ASSETS_STUB) $(BUILD)/deb-$*$(DEB_LIB)/
-	install -m 0755 $(CORE_SCRIPTS) $(SCRIPTS_$(FRONTEND_$*)) update-esps $(BUILD)/deb-$*$(DEB_LIB)/
+	install -m 0755 $(CORE_SCRIPTS) $(SCRIPTS_$(FRONTEND_$*)) update-esps update-initrds $(BUILD)/deb-$*$(DEB_LIB)/
 	ln -s ../lib/$(DEB_NAME)/update-bootloader.py $(BUILD)/deb-$*/usr/sbin/hd-bootloader-update
 	install -m 0644 deb/$*/defaults.json $(BUILD)/deb-$*$(DEB_SHARE)/defaults.json
 	install -D -m 0644 deb/copyright $(BUILD)/deb-$*/usr/share/doc/$(DEB_NAME)-$*/copyright
 	for hook in $(DEB_HOOKS); do install -D -m 0755 deb$$hook $(BUILD)/deb-$*$$hook; done
-	printf '%s\n' $(DEB_HOOKS) > $(BUILD)/deb-$*/DEBIAN/conffiles
+	install -D -m 0644 deb$(DEB_APT_CONF) $(BUILD)/deb-$*$(DEB_APT_CONF)
+	printf '%s\n' $(DEB_HOOKS) $(DEB_APT_CONF) > $(BUILD)/deb-$*/DEBIAN/conffiles
 	for page in $(MANPAGES); do \
 		dir=$(BUILD)/deb-$*/usr/share/man/man$${page##*.}; \
 		install -d $$dir; \

@@ -26,7 +26,7 @@ firmware checks its signature under Secure Boot;
 .I EFI/Linux/HyprDebian\-Kernel\-x.y.z.efi
 multi-profile UKIs of the four kernels installed last in
 .I /boot
-with a ZFS module, with a normal and a ZFS recovery profile;
+with a ZFS module in their initrd, with a normal and a ZFS recovery profile;
 .I HyprDebian\-Kernel\-x.y.z\-build.efi
 for a kernel of
 .BR hd-kernel (7),
@@ -41,15 +41,26 @@ or
 .B hdvm6adb5f
 for a release of the old form,
 .BR 6.12.122+deb13\-hdvm6adb5f\-amd64 .
-A kernel without a ZFS module in
-.IR /lib/modules/ version,
-built in or as
-.I zfs.ko
-in any directory below it, cannot mount the root and gets no UKI.
+A kernel whose initrd holds no
+.IR zfs.ko ,
+compressed or not, as
+.BR lsinitramfs (8)
+lists it, and that has no ZFS built in, by
+.IR /lib/modules/ version /modules.builtin ,
+cannot mount the root and gets no UKI.
+The initrd counts, not
+.IR /lib/modules :
+when DKMS builds the module after the initrd was built,
+.I /lib/modules
+has it and the initrd does not, until
+.BR update-initrds (8)
+rebuilds the initrd at the end of the apt run.
 When the ESP already has a UKI of such a kernel, it stays as it is, as long as the kernel is in
 .I /boot
-and there is a DKMS MOK: its initrd holds the ZFS module.
+and there is a DKMS MOK: the initrd in the UKI holds the ZFS module.
 Its rows come below those of the other kernels, in the slots that they leave.
+The initrds are listed newest kernel first, and only as many as it takes to find four kernels, and
+those of the kernels with such a UKI.
 .PP
 Before it writes the UKI of a kernel of
 .BR hd-kernel (7),
@@ -84,8 +95,8 @@ keylocation of an encryption root, from
 The check goes by path, not by content.
 Without
 .BR zfs ,
-or with no pool imported, there are no key files and no initrd is listed;
-else each initrd is listed once in a run.
+or with no pool imported, there are no key files to look for.
+Each initrd is listed once in a run, for both checks.
 An initrd that holds a key file is refused in the same way: no UKI of that
 kernel is written, a UKI of it already on the ESP stays as it is, and it fails
 with a message that names the kernel and the key files.
@@ -137,7 +148,7 @@ Where the kernels are;
 by default.
 .TP
 .BI \-\-modules\-dir " dir"
-Where the modules of the kernels are, to find their ZFS module;
+Where the modules of the kernels are, to find ZFS built in;
 .I /lib/modules
 by default.
 .TP
@@ -200,6 +211,7 @@ hd-bootloader-update \-\-esp /boot/efi2
 .BR hd-zfs-load-keys (8),
 .BR lsinitramfs (8),
 .BR modinfo (8),
+.BR update-initrds (8),
 .BR ukify (1),
 .BR sbsign (1)
 .SH AUTHOR

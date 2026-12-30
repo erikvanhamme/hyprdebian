@@ -1,0 +1,93 @@
+.TH UPDATE-INITRDS 8 "December 2026" "hd-bootloader" "HyprDebian"
+.SH NAME
+update-initrds \- rebuild the initrd of every kernel whose ZFS module is newer than its initrd
+.SH SYNOPSIS
+.B /usr/lib/hd-bootloader/update-initrds
+.RI [ options ]
+.SH DESCRIPTION
+.B update-initrds
+checks every kernel in
+.I /boot
+with an initrd,
+.BI vmlinuz\- version
+and
+.BI initrd.img\- version\fR.
+When a
+.IR zfs.ko ,
+compressed or not, anywhere below
+.IR /lib/modules/ version
+has a change time (ctime) later than the modification time (mtime) of the initrd, it runs
+.BI "update-initramfs \-u \-k " version\fR,
+whose post-update hook of
+.BR hd-bootloader (7)
+writes the UKIs to the ESPs.
+When no initrd is older than its ZFS module, it does nothing.
+.PP
+.BR hd-bootloader-update (8)
+writes no UKI of a kernel whose initrd holds no ZFS module.
+DKMS builds the ZFS module of the kernel of Debian outside the postinst of the kernel: when
+.B zfs-dkms
+is configured after the kernel, as when both are installed in one apt run, and when an upgrade of
+.B zfs-dkms
+builds the new module for every kernel.
+The trigger of
+.B initramfs-tools
+then rebuilds the initrd of one kernel only, so the others keep an initrd without the module, or
+with the old one.
+The apt hook
+.I /etc/apt/apt.conf.d/90hd-bootloader
+runs
+.B update-initrds
+after every dpkg run of apt, so the module reaches the initrd in the same run.
+.PP
+The ctime of the module counts, not its mtime: dpkg gives a file the mtime it has in its package,
+so a packaged module, as that of
+.BI zfs\-modules\- release
+of
+.BR hd-kernel (7),
+has the time of its build.
+The ctime is set when the file is installed.
+Every kernel with an initrd is checked, not only those of the menu, as which kernels the menu shows
+depends on which initrds hold the ZFS module.
+.PP
+When
+.B update-initramfs
+fails for a kernel, as when an ESP is missing or
+.B hd-bootloader-update
+refuses the initrd, the initrds of the other kernels are still rebuilt, and
+.B update-initrds
+exits with 1, so apt fails too, after the packages are installed.
+The module is then still newer than the initrd, and the next apt run tries again.
+.PP
+Run it as root.
+.SH OPTIONS
+.TP
+.BI \-\-boot\-dir " dir"
+Where the kernels and their initrds are;
+.I /boot
+by default.
+.TP
+.BI \-\-modules\-dir " dir"
+Where the modules of the kernels are;
+.I /lib/modules
+by default.
+.TP
+.BR \-h ", " \-\-help
+Show the help and exit.
+.SH EXIT STATUS
+0 when every initrd that was older than its ZFS module was rebuilt, or none was;
+1 when
+.B update-initramfs
+failed for a kernel or is missing.
+.SH FILES
+.TP
+.I /etc/apt/apt.conf.d/90hd-bootloader
+The apt hook that runs it after every dpkg run, a conffile; it does nothing once the package is
+removed and before it is purged.
+.SH SEE ALSO
+.BR hd-bootloader (7),
+.BR hd-bootloader-update (8),
+.BR update-initramfs (8),
+.BR dkms (8)
+.SH AUTHOR
+Erik Van Hamme <erik.vanhamme@gmail.com>

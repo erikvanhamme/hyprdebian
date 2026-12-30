@@ -1,0 +1,9 @@
+// Rebuilds the initrd of every kernel whose ZFS module is newer than its initrd, with
+// /usr/lib/hd-bootloader/update-initrds, each time apt has run dpkg, as when DKMS built the module
+// after the postinst of the kernel built the initrd; the hook of hd-bootloader then writes the UKIs.
+// A failure fails apt, after the packages are installed, and the next apt run tries again. The
+// check for update-initrds keeps this file from failing after the package is removed and before
+// it is purged.
+DPkg::Post-Invoke {
+    "if [ -x /usr/lib/hd-bootloader/update-initrds ]; then /usr/lib/hd-bootloader/update-initrds; fi";
+};

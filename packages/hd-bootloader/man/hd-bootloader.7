@@ -52,6 +52,22 @@ initrd is installed or removed.
 All ESPs are checked before any is written; a missing one makes the hook,
 and with it the kernel package or apt, fail.
 .PP
+A kernel gets a UKI only when its initrd holds the ZFS module.
+DKMS may build the module after the initrd of the kernel was built, as when the
+kernel of Debian and
+.B zfs-dkms
+are installed in one apt run, or when an upgrade of
+.B zfs-dkms
+builds the new module for every kernel.
+After every dpkg run of apt, the apt hook
+.I /etc/apt/apt.conf.d/90hd\-bootloader
+runs
+.BR update-initrds (8),
+which rebuilds the initrd of every kernel whose ZFS module is newer than it,
+and with it the UKIs.
+When that fails, apt fails, after the packages are installed, and the next apt
+run tries again.
+.PP
 An initrd that holds a pool key of a data pool, a file that the keylocation
 of an encryption root names, gets no UKI, as the ESP is not encrypted; the
 run, and with it apt or
@@ -303,6 +319,14 @@ The bootloader, the assets stub and the scripts.
 .I /usr/lib/hd-bootloader/update-esps
 Updates every ESP.
 .TP
+.I /usr/lib/hd-bootloader/update-initrds
+Rebuilds the initrds that are older than the ZFS module of their kernel.
+.TP
+.I /etc/apt/apt.conf.d/90hd\-bootloader
+The apt hook that runs
+.I update-initrds
+after every dpkg run of apt.
+.TP
 .I /etc/kernel/postinst.d/zz\-hd\-bootloader
 .TQ
 .I /etc/kernel/postrm.d/zz\-hd\-bootloader
@@ -325,6 +349,7 @@ The Secure Boot db key and its certificate, when they are there.
 .BR hd-harden (8),
 .BR hd-rollback (8),
 .BR hd-secboot (7),
+.BR update-initrds (8),
 .BR ukify (1)
 .SH AUTHOR
 Erik Van Hamme <erik.vanhamme@gmail.com>

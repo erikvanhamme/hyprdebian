@@ -1,8 +1,9 @@
 # Tests for update-bootloader.py, hd-bootloader-update: the names of the UKIs, the check that
 # the ZFS module of a kernel of hd-kernel is signed with the key of the kernel, on modules that
-# the tests make and sign with openssl as sign-file does, and the check that no initrd holds a pool
-# key, with lsinitramfs and zfs replaced by scripts of the test. The check of the keys of the
-# modules needs openssl and modinfo of kmod, and is skipped without them.
+# the tests make and sign with openssl as sign-file does, the check that no initrd holds a pool
+# key, and which kernels count as ones with ZFS, by their initrd, with lsinitramfs and zfs replaced
+# by scripts of the test. The check of the keys of the modules needs openssl and modinfo of kmod,
+# and is skipped without them.
 
 import importlib.machinery
 import importlib.util
@@ -422,6 +423,92 @@ class TestCheckKernels(PoolKeys):
         self.assertEqual(names, [uki.name])
         self.assertEqual(uki.read_bytes(), b"the old UKI")
         self.assertEqual(list(uki.parent.iterdir()), [uki])
+
+
+class TestZfsInInitrd(PoolKeys):
+    """A kernel counts as one with ZFS by its initrd, or by ZFS built in, not by /lib/modules."""
+
+    OTHER = "6.12.130+deb13-amd64"
+
+    def setUp(self):
+        super().setUp()
+        self.boot = self.dir
+        self.modules = self.dir / "modules"
+        self.esp = self.dir / "esp"
+
+    def install(self, version, initrd_extra="", module=True):
+        """vmlinuz and initrd of version in boot, its initrd with initrd_extra, and zfs.ko of DKMS in
+        /lib/modules unless module is False. Each install is newer than the one before."""
+        (self.boot / f"vmlinuz-{version}").touch()
+        self.initrd(version, initrd_extra)
+        if module:
+            dkms = self.modules / version / "updates" / "dkms"
+            dkms.mkdir(parents=True, exist_ok=True)
+            (dkms / "zfs.ko.xz").touch()
+
+    def old_uki(self, version):
+        uki = self.esp / "EFI" / "Linux" / ub.uki_name(version)
+        uki.parent.mkdir(parents=True, exist_ok=True)
+        uki.write_bytes(b"the old UKI")
+        return uki
+
+    def test_module_in_lib_modules_but_not_in_initrd(self):
+        self.install(self.DEBIAN)
+        with mock.patch("sys.stdout") as stdout:
+            self.assertEqual(ub.find_kernels(self.boot, self.modules), [])
+        printed = "".join(call.args[0] for call in stdout.write.call_args_list)
+        self.assertIn(f"Skipping {self.DEBIAN}: no ZFS module in {self.boot / f'initrd.img-{self.DEBIAN}'}", printed)
+
+    def test_its_old_uki_stays(self):
+        self.install(self.DEBIAN)
+        uki = self.old_uki(self.DEBIAN)
+        with mock.patch("sys.stdout"):
+            kept = ub.keep_ukis(self.esp, self.boot, self.modules, [], None)
+        self.assertEqual(kept, [uki.name])
+        self.assertEqual(uki.read_bytes(), b"the old UKI")
+
+    def test_compressed_module_in_initrd(self):
+        for suffix in ("", ".xz", ".zst"):
+            with self.subTest(suffix=suffix):
+                ub.initrd_files.cache_clear()
+                self.install(self.DEBIAN, f"usr/lib/modules/{self.DEBIAN}/updates/dkms/zfs.ko{suffix}\n")
+                [(version, vmlinuz, initrd)] = ub.find_kernels(self.boot, self.modules)
+                self.assertEqual(version, self.DEBIAN)
+                self.assertEqual(initrd, self.boot / f"initrd.img-{self.DEBIAN}")
+
+    def test_only_zfs_ko_counts(self):
+        self.install(self.DEBIAN, "usr/lib/modules/x/updates/dkms/zfs.ko.bak~\nusr/lib/modules/x/kernel/zfs\n")
+        with mock.patch("sys.stdout"):
+            self.assertEqual(ub.find_kernels(self.boot, self.modules), [])
+
+    def test_built_in(self):
+        self.install(self.RELEASE, module=False)
+        (self.modules / self.RELEASE).mkdir(parents=True)
+        (self.modules / self.RELEASE / "modules.builtin").write_text("kernel/fs/fat/vfat.ko\nkernel/fs/zfs/zfs.ko\n")
+        self.assertEqual([version for version, _, _ in ub.find_kernels(self.boot, self.modules)], [self.RELEASE])
+        self.assertNotIn(str(self.boot / f"initrd.img-{self.RELEASE}"), self.calls())
+
+    def test_kernel_with_zfs_in_initrd_is_not_kept(self):
+        self.install(self.DEBIAN, "usr/lib/modules/x/updates/dkms/zfs.ko\n")
+        self.old_uki(self.DEBIAN)
+        self.assertEqual(ub.keep_ukis(self.esp, self.boot, self.modules, [], None), [])
+
+    def test_newest_first_and_no_more_listed_than_needed(self):
+        versions = [f"6.12.{n}+deb13-amd64" for n in range(120, 126)]
+        for version in versions:
+            self.install(version, "usr/lib/modules/x/updates/dkms/zfs.ko\n")
+        found = ub.find_kernels(self.boot, self.modules)
+        self.assertEqual([version for version, _, _ in found], versions[::-1][:ub.KERNEL_COUNT])
+        listed = self.calls()
+        self.assertEqual(len(listed), ub.KERNEL_COUNT)
+        self.assertNotIn(str(self.boot / f"initrd.img-{versions[0]}"), listed)
+
+    def test_newer_kernel_without_zfs_leaves_its_slot(self):
+        self.install(self.OTHER, "usr/lib/modules/x/updates/dkms/zfs.ko\n")
+        self.install(self.DEBIAN)
+        with mock.patch("sys.stdout"):
+            found = ub.find_kernels(self.boot, self.modules)
+        self.assertEqual([version for version, _, _ in found], [self.OTHER])
 
 
 if __name__ == "__main__":

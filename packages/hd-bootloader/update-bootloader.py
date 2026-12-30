@@ -36,7 +36,8 @@ writes, below the directory given with --esp (default: /boot/efi):
                               laptop refused it under Secure Boot with 31.
     EFI/Linux/HyprDebian-Kernel-x.y.z.efi
                               multi-profile UKIs (mkuki.py) of the 4 most
-                              recent kernels in /boot with a ZFS module;
+                              recent kernels in /boot with a ZFS module
+                              in their initrd;
                               HyprDebian-Kernel-x.y.z-<build>.efi for a
                               kernel of hd-kernel, with the build part of
                               its release, such as hdvm-6adb5f-7a6e of
@@ -76,15 +77,20 @@ that is gone.
 The most recent kernels are those installed last: their /boot/vmlinuz-* has the
 latest change time, as its modification time is that of the build of the kernel,
 which can be older than the build of the kernel that runs.
-A kernel without a ZFS module in /lib/modules/<version>, built in or as
-zfs.ko in any directory below it, cannot mount the root and gets no UKI,
-such as a kernel of Debian whose DKMS module is gone. When the ESP already
-has a UKI of such a kernel, it stays as it is, as long as the kernel is in
-/boot and there is a DKMS MOK: its initrd holds the ZFS module that the kernel
-lost, so it is the way back when the kernel that replaced it does not boot. It
-is never built again, as a new initrd would not have the module, and its rows
-come below those of the other kernels, in the slots that they leave. Other
-HyprDebian-Kernel-*.efi files in EFI/Linux are removed.
+A kernel whose initrd holds no ZFS module, zfs.ko, compressed or not, as
+lsinitramfs lists it, and that has no ZFS built in (modules.builtin in
+/lib/modules/<version>), cannot mount the root and gets no UKI. The initrd
+counts, not /lib/modules: when DKMS builds the module after the postinst of
+the kernel built its initrd, /lib/modules has it and the initrd does not,
+until update-initrds rebuilds it at the end of the apt run. And a kernel of
+Debian whose DKMS module is gone has an initrd without it once that is
+rebuilt. When the ESP already has a UKI of such a kernel, it stays as it is,
+as long as the kernel is in /boot and there is a DKMS MOK: its initrd holds
+the ZFS module that the kernel lost, so it is the way back when the kernel
+that replaced it does not boot. It is not built again while the initrd has
+no module, and its rows come below those of the other kernels, in the slots
+that they leave. Other HyprDebian-Kernel-*.efi files in EFI/Linux are
+removed.
 
 The kernel refuses a module that is not signed with its own key under
 Secure Boot, and then the initrd cannot load ZFS. So before it writes the
@@ -109,7 +115,8 @@ is refused in the same way: its UKI is not written, a UKI of it already on
 the ESP stays as it is, and the script fails with a message that names the
 kernel and the key files. The check goes by path, not by content, and
 without zfs or an imported pool there are no key files to look for. Each
-initrd is listed at most once in a run.
+initrd is listed at most once in a run, for both checks: whether it holds
+the ZFS module, and whether it holds a pool key.
 
 Config keys of every frontend:
 
@@ -141,7 +148,7 @@ unsigned, with a message saying so.
 
 Needs systemd-ukify, and for the UKIs systemd-boot-efi; modinfo of kmod
 for the check of the keys, and lsinitramfs of initramfs-tools-core for the
-check of the initrds. Signing needs sbsigntool. The graphical frontend
+checks of the initrds. Signing needs sbsigntool. The graphical frontend
 needs python3-pil and fontconfig.
 
 The packages hd-bootloader-gfx (graphical) and hd-bootloader-txt (text) install
@@ -232,6 +239,8 @@ SBIN = "/usr/sbin:/sbin"
 DEV_ZFS = Path("/dev/zfs")
 # The start of a keylocation that is a file.
 KEY_FILE_PREFIX = "file://"
+# The file name of the ZFS module, uncompressed or compressed (zfs.ko.xz, zfs.ko.zst).
+ZFS_MODULE = re.compile(r"^zfs\.ko(\.[a-z0-9]+)?$")
 
 # Assets that earlier versions of this script wrote as loose files.
 OLD_ASSETS = ["EFI/BOOT/hyprdebian.conf", "EFI/background.bin", "EFI/banner.bin", "EFI/BOOT/tux.bin"]
@@ -301,41 +310,54 @@ def load_config(path):
     return config, frontend
 
 
-def has_zfs(modules_dir, version):
-    """True if the kernel version has a ZFS module in modules_dir/version: built in, or zfs.ko in any directory."""
-    directory = modules_dir / version
-    builtin = directory / "modules.builtin"
-    if builtin.is_file() and any(line.endswith("/zfs.ko") for line in builtin.read_text().split()):
+def zfs_built_in(modules_dir, version):
+    """True if the kernel version has ZFS built in, by modules.builtin in modules_dir/version."""
+    builtin = modules_dir / version / "modules.builtin"
+    return builtin.is_file() and any(line.endswith("/zfs.ko") for line in builtin.read_text().split())
+
+
+def has_zfs(modules_dir, version, initrd):
+    """True if the kernel version can mount the root: ZFS built in, or zfs.ko, compressed or not, in its initrd.
+
+    The initrd counts, not modules_dir: the module may have come after the
+    initrd was built, as when DKMS builds it after the postinst of the
+    kernel, and then the UKI of that initrd cannot load ZFS.
+    """
+    if zfs_built_in(modules_dir, version):
         return True
-    return any(directory.rglob("zfs.ko*"))
+    if not initrd.is_file():
+        return False
+    return any(ZFS_MODULE.match(os.path.basename(path)) for path in initrd_files(initrd))
 
 
 def find_kernels(boot_dir, modules_dir):
     """Returns (version, vmlinuz, initrd) of the KERNEL_COUNT most recent kernels, newest first.
 
-    Kernels without an initrd or without a ZFS module in modules_dir are
+    Kernels without an initrd or without a ZFS module in their initrd are
     skipped. Of kernels with the same UKI name, only the most recent is used.
+    The initrds are listed newest first, and only until KERNEL_COUNT kernels
+    are found.
     """
-    kernels = []
-    for vmlinuz in boot_dir.glob("vmlinuz-*"):
+    kernels = sorted(((vmlinuz.stat().st_ctime, vmlinuz) for vmlinuz in boot_dir.glob("vmlinuz-*")), reverse=True)
+
+    found = []
+    names = set()
+    for _, vmlinuz in kernels:
+        if len(found) == KERNEL_COUNT:
+            break
         version = vmlinuz.name.removeprefix("vmlinuz-")
         initrd = boot_dir / f"initrd.img-{version}"
         if not initrd.is_file():
             continue
-        if not has_zfs(modules_dir, version):
-            print(f"Skipping {version}: no ZFS module in {modules_dir / version}", flush=True)
-            continue
-        kernels.append((vmlinuz.stat().st_ctime, version, vmlinuz, initrd))
-    kernels.sort(reverse=True)
-
-    found = []
-    names = set()
-    for _, version, vmlinuz, initrd in kernels:
         name = uki_name(version)
-        if name not in names:
-            names.add(name)
-            found.append((version, vmlinuz, initrd))
-    return found[:KERNEL_COUNT]
+        if name in names:
+            continue
+        if not has_zfs(modules_dir, version, initrd):
+            print(f"Skipping {version}: no ZFS module in {initrd}", flush=True)
+            continue
+        names.add(name)
+        found.append((version, vmlinuz, initrd))
+    return found
 
 
 def uki_name(version):
@@ -616,28 +638,28 @@ def build_ukis(config, frontend, esp, kernels, signing, refused):
 
 def keep_ukis(esp, boot_dir, modules_dir, names, signing):
     """Returns the names of the UKIs on the ESP to keep, newest first, of the kernels in boot_dir
-    without a ZFS module in modules_dir, in the slots that the UKIs in names leave.
+    without a ZFS module in their initrd, in the slots that the UKIs in names leave.
 
-    A UKI that does not verify with the db key is signed again, as in build_ukis.
+    Only the initrds of the kernels with such a UKI on the ESP are listed. A UKI
+    that does not verify with the db key is signed again, as in build_ukis.
     """
-    kernels = []
-    for vmlinuz in boot_dir.glob("vmlinuz-*"):
-        version = vmlinuz.name.removeprefix("vmlinuz-")
-        if not has_zfs(modules_dir, version):
-            kernels.append((vmlinuz.stat().st_ctime, uki_name(version)))
-    kernels.sort(reverse=True)
+    kernels = sorted(((vmlinuz.stat().st_ctime, vmlinuz) for vmlinuz in boot_dir.glob("vmlinuz-*")), reverse=True)
 
     kept = []
-    for _, name in kernels:
+    for _, vmlinuz in kernels:
+        if len(names) + len(kept) == KERNEL_COUNT:
+            break
+        version = vmlinuz.name.removeprefix("vmlinuz-")
+        name = uki_name(version)
         uki = esp / "EFI" / "Linux" / name
         if name in names or name in kept or not uki.is_file():
             continue
-        if len(names) + len(kept) == KERNEL_COUNT:
-            break
+        if has_zfs(modules_dir, version, boot_dir / f"initrd.img-{version}"):
+            continue
         if signing is not None and not signed_with(uki, signing):
             sign(uki, signing)
             print(f"Signed {uki}", flush=True)
-        print(f"Keeping {uki}: the ZFS module of its kernel is only in its initrd", flush=True)
+        print(f"Keeping {uki}: the ZFS module of its kernel is only in this UKI", flush=True)
         kept.append(name)
     return kept
 
@@ -772,7 +794,7 @@ def main():
         "--modules-dir",
         type=Path,
         default=Path("/lib/modules"),
-        help="where the modules of the kernels are, to find their ZFS module (default: /lib/modules)",
+        help="where the modules of the kernels are, to find a ZFS module built in (default: /lib/modules)",
     )
     parser.add_argument(
         "--mok",
@@ -820,7 +842,7 @@ def main():
     # 1. The UKIs.
     kernels = find_kernels(args.boot_dir, args.modules_dir)
     if not kernels:
-        sys.exit(f"no kernels with an initrd and a ZFS module found in {args.boot_dir}")
+        sys.exit(f"no kernels with an initrd that holds a ZFS module found in {args.boot_dir}")
     # Why each refused kernel gets no UKI is in the message at the end of the run.
     refused = check_kernels(kernels, args.dpkg_info)
     uki_names = build_ukis(config, frontend, args.esp, kernels, signing, refused)

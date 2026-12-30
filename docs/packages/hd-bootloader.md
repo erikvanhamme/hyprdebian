@@ -10,9 +10,11 @@ The hyprdebian bootloader is a small UEFI bootloader that shows a menu of the un
 
 `/usr/lib/hd-bootloader/update-esps` runs `hd-bootloader-update` for `/boot/efi` and, when it exists, `/boot/efi2`. The kernel and initramfs hooks of the package run it when a kernel or an initrd is installed or removed. All ESPs are checked before any is written; a missing one makes the hook, and with it the kernel package or apt, fail: a system with a missing drive should not be upgraded.
 
+`/usr/lib/hd-bootloader/update-initrds` rebuilds the initrd of every kernel whose ZFS module is newer than it; the apt hook `/etc/apt/apt.conf.d/90hd-bootloader` runs it after every dpkg run of apt, see [The ZFS module in the initrd](#the-zfs-module-in-the-initrd).
+
 The settings are the key `hd-bootloader` in the hyprdebian configuration, `/etc/hyprdebian/config.json` (see [hd-config](hd-config.md)). Both packages depend on `hd-base`.
 
-The packages come with two man pages: `man hd-bootloader` describes the bootloader and its settings, `man hd-bootloader-update` the command that writes it to an ESP.
+The packages come with three man pages: `man hd-bootloader` describes the bootloader and its settings, `man hd-bootloader-update` the command that writes it to an ESP, and `man update-initrds` the one that rebuilds the initrds.
 
 ## Building the packages
 The packages are built from `packages/hd-bootloader` in this repository:
@@ -33,7 +35,7 @@ Both recommend `dkms`. Install one of them with:
 sudo apt install ./build/hd-bootloader-gfx_<version>_amd64.deb
 ```
 
-`make test` runs the tests in `tests/`, compiled in a container of `hd-build:trixie`: `test_table.cpp` checks how the bootloader reads the tables of `assets.efi`, also one that `table.py` wrote, and `test_inflate.cpp` how it inflates the compressed images, also one that `png2bin.py` compressed as the graphical frontend does. They run on the computer itself and need only `python3` and the C library. `test_update_bootloader.py` then checks `update-bootloader.py`: the names of the UKIs, the check of the keys of the ZFS module on modules that it signs with `openssl` as `sign-file` does, which needs `openssl` and `modinfo` (kmod) and is skipped without them, and the check of the initrds for pool keys, with `lsinitramfs` and `zfs` replaced by scripts of the test: which keylocations count, that an initrd with a key file gets no UKI and leaves the old one, the message, and that each initrd is listed once.
+`make test` runs the tests in `tests/`, compiled in a container of `hd-build:trixie`: `test_table.cpp` checks how the bootloader reads the tables of `assets.efi`, also one that `table.py` wrote, and `test_inflate.cpp` how it inflates the compressed images, also one that `png2bin.py` compressed as the graphical frontend does. They run on the computer itself and need only `python3` and the C library. `test_update_bootloader.py` then checks `update-bootloader.py`: the names of the UKIs, the check of the keys of the ZFS module on modules that it signs with `openssl` as `sign-file` does, which needs `openssl` and `modinfo` (kmod) and is skipped without them, the check of the initrds for pool keys, with `lsinitramfs` and `zfs` replaced by scripts of the test: which keylocations count, that an initrd with a key file gets no UKI and leaves the old one, the message, and that each initrd is listed once; and which kernels count as ones with ZFS: a kernel with `zfs.ko` in `/lib/modules` but not in its initrd gets no UKI and keeps its old one, one with `zfs.ko`, `zfs.ko.xz` or `zfs.ko.zst` in its initrd gets one, ZFS built in counts without listing the initrd, and only as many initrds are listed as it takes. `test_update_initrds.py` checks `update-initrds`, with `update-initramfs` replaced by a script of the test: which kernels it rebuilds, by the ctime of the module and the mtime of the initrd, also a packaged module with an old mtime; that a kernel without an initrd is left alone, that nothing is rebuilt when no initrd is older than its module, and that a failing `update-initramfs` makes it exit with 1, after it tried the other kernels.
 
 For development, `make esp` writes the bootloader and the UKIs of the kernels in `/boot` to `build/esp/` with the defaults of `deb/gfx/defaults.json`, and `make image` makes `build/esp.img`, a FAT32 image to boot in QEMU. `make esp ESP_PACKAGE=txt` uses the text frontend.
 
@@ -57,6 +59,7 @@ packages/hd-bootloader/png2bin.py
 packages/hd-bootloader/menubox.py
 packages/hd-bootloader/text.py
 packages/hd-bootloader/update-esps
+packages/hd-bootloader/update-initrds
 packages/hd-bootloader/tinf/tinflate.c
 packages/hd-bootloader/tinf/tinf.h
 packages/hd-bootloader/tinf/LICENSE
@@ -66,6 +69,7 @@ packages/hd-bootloader/tests/pack_table.py
 packages/hd-bootloader/tests/test_inflate.cpp
 packages/hd-bootloader/tests/pack_image.py
 packages/hd-bootloader/tests/test_update_bootloader.py
+packages/hd-bootloader/tests/test_update_initrds.py
 packages/hd-bootloader/deb/postinst
 packages/hd-bootloader/deb/copyright
 packages/hd-bootloader/deb/gfx/control
@@ -75,8 +79,10 @@ packages/hd-bootloader/deb/txt/defaults.json
 packages/hd-bootloader/deb/etc/kernel/postinst.d/zz-hd-bootloader
 packages/hd-bootloader/deb/etc/kernel/postrm.d/zz-hd-bootloader
 packages/hd-bootloader/deb/etc/initramfs/post-update.d/zz-hd-bootloader
+packages/hd-bootloader/deb/etc/apt/apt.conf.d/90hd-bootloader
 packages/hd-bootloader/man/hd-bootloader.7
 packages/hd-bootloader/man/hd-bootloader-update.8
+packages/hd-bootloader/man/update-initrds.8
 ```
 
 ## Installation
@@ -161,7 +167,7 @@ hd-bootloader-update [options]
 | --- | --- |
 | `EFI/BOOT/BOOTX64.EFI` | The bootloader of the frontend of the installed package. |
 | `EFI/BOOT/assets.efi` | The settings, the menu rows, the DKMS MOK when there is one and the assets of the frontend, as sections of a PE image that the bootloader loads with LoadImage, so the firmware checks its signature under Secure Boot. The UKIs of all rows are in one section, and so are the labels: assets.efi has the same number of sections whatever the number of kernels, as the firmware of a Dell laptop refused it under Secure Boot with 31. The images of the graphical frontend are compressed with deflate, which the bootloader inflates with [tinf](https://github.com/jibsen/tinf), so assets.efi stays below 2 MB with 4 kernels, where it was 11.7 MB. |
-| `EFI/Linux/HyprDebian-Kernel-x.y.z.efi` | Multi-profile UKIs of the four kernels installed last in `/boot` with a ZFS module, the one installed last on top of the menu, with a normal and a ZFS recovery profile; `HyprDebian-Kernel-x.y.z-<build>.efi` for a kernel of [hd-kernel](hd-kernel.md), with the build part of its release, everything between `+debNN-` and `-amd64`: `hdvm-6adb5f-7a6e` for `6.12.122+deb13-hdvm-6adb5f-7a6e-amd64`, or `hdvm6adb5f` for a release of the old form, `6.12.122+deb13-hdvm6adb5f-amd64`. A kernel without a ZFS module in `/lib/modules/<version>`, built in or as `zfs.ko` in any directory below it, cannot mount the root and gets no UKI, but see [The way back](#the-way-back). |
+| `EFI/Linux/HyprDebian-Kernel-x.y.z.efi` | Multi-profile UKIs of the four kernels installed last in `/boot` with a ZFS module in their initrd, the one installed last on top of the menu, with a normal and a ZFS recovery profile; `HyprDebian-Kernel-x.y.z-<build>.efi` for a kernel of [hd-kernel](hd-kernel.md), with the build part of its release, everything between `+debNN-` and `-amd64`: `hdvm-6adb5f-7a6e` for `6.12.122+deb13-hdvm-6adb5f-7a6e-amd64`, or `hdvm6adb5f` for a release of the old form, `6.12.122+deb13-hdvm6adb5f-amd64`. A kernel whose initrd holds no ZFS module, and that has no ZFS built in, cannot mount the root and gets no UKI, see [The ZFS module in the initrd](#the-zfs-module-in-the-initrd) and [The way back](#the-way-back). |
 
 The files are written in an order that leaves a bootable ESP when it is interrupted: first the UKIs, then `assets.efi` and `BOOTX64.EFI`, and only then are the UKIs of older kernels removed. A file whose contents would not change is not rewritten.
 
@@ -172,7 +178,7 @@ Before it writes a UKI it checks the keys of the ZFS module, see [The keys of th
 | `--esp <dir>` | The root of the ESP to write to; `/boot/efi` by default. |
 | `--config <file>` | Read the settings from the JSON object in the file instead of the key `hd-bootloader`. |
 | `--boot-dir <dir>` | Where the kernels are; `/boot` by default. |
-| `--modules-dir <dir>` | Where the modules of the kernels are, to find their ZFS module; `/lib/modules` by default. |
+| `--modules-dir <dir>` | Where the modules of the kernels are, to find ZFS built in; `/lib/modules` by default. |
 | `--dpkg-info <dir>` | Where the file lists of dpkg of the installed packages are, to find the modules of a kernel and of its ZFS module for the check of their keys; `/var/lib/dpkg/info` by default. |
 | `--mok <file>` | The certificate of the DKMS MOK, DER or PEM; `/var/lib/dkms/mok.pub` by default. The kernel of Debian needs it to load the ZFS module that DKMS builds under Secure Boot. Without the file, `assets.efi` gets no MOK. |
 | `--db-key <file>`, `--db-cert <file>` | The Secure Boot db key and its PEM certificate; `/etc/hyprdebian/secboot/db.key` and `db.crt` by default. |
@@ -190,14 +196,35 @@ When the keys differ, the UKI of that kernel is not written: a UKI of it already
 ## No pool key in a UKI
 A UKI holds its initrd, and the ESPs are FAT, not encrypted, so a pool key of a data pool in an initrd would open that pool to whoever has a drive with an ESP (STOR-6 of [Security](../Requirements/Security.md#21-data-pools)). The `zdev` hook of Debian's `zfs-initramfs` copies all of `/etc/zfs` into every initrd, which is why hd-base keeps the pool keys in `/etc/hyprdebian/hd-base/pool-keys`, see [Pool keys](hd-base.md#pool-keys); any other hook could copy a key as well, and no hook can be sure to run after all the others, so the check is here.
 
-Before it writes the UKI of a kernel, `hd-bootloader-update` lists its initrd with `lsinitramfs` of `initramfs-tools-core`, the early microcode archive and the compressed main archive, and compares the paths with the key files of the imported pools: the path of every `file://` keylocation of an encryption root, from one `zfs list -o name,encryptionroot,keylocation`. A keylocation `prompt`, and that of a dataset that is not an encryption root, do not count. The check goes by path, not by the contents of the files. Without `zfs`, without the ZFS module or with no pool imported there are no key files, and no initrd is listed; else each initrd is listed once in a run.
+Before it writes the UKI of a kernel, `hd-bootloader-update` lists its initrd with `lsinitramfs` of `initramfs-tools-core`, the early microcode archive and the compressed main archive, and compares the paths with the key files of the imported pools: the path of every `file://` keylocation of an encryption root, from one `zfs list -o name,encryptionroot,keylocation`. A keylocation `prompt`, and that of a dataset that is not an encryption root, do not count. The check goes by path, not by the contents of the files. Without `zfs`, without the ZFS module or with no pool imported there are no key files to look for. Each initrd is listed once in a run, for this check and for [the ZFS module](#the-zfs-module-in-the-initrd).
 
 An initrd that holds a key file is refused in the same way as a ZFS module signed with another key: its UKI is not written, a UKI of it already on the ESP stays as it is, everything else is written, and `hd-bootloader-update` fails with a message that names the kernel and the key files, so the apt run or the `update-initramfs` that called it fails too. Taking the key out of the initrd, by moving its file out of what the hooks copy and setting the keylocation to the new place, and then `sudo update-initramfs -u -k all`, writes the UKI.
+
+## The ZFS module in the initrd
+A UKI holds its initrd, and the initrd loads the ZFS module to mount the root. So `hd-bootloader-update` writes the UKI of a kernel only when its initrd holds `zfs.ko`, compressed or not (`zfs.ko.xz`, `zfs.ko.zst`), as `lsinitramfs` lists it, or the kernel has ZFS built in, by `/lib/modules/<version>/modules.builtin`. A kernel whose initrd has none is skipped with `Skipping <version>: no ZFS module in /boot/initrd.img-<version>`; a UKI of it already on the ESP stays, see [The way back](#the-way-back). The initrds are listed newest kernel first, and only as many as it takes to find four kernels, and those of the kernels with such a UKI.
+
+The initrd counts, not `/lib/modules`, as the module may come after the initrd. DKMS builds the ZFS module of the kernel of Debian outside the postinst of the kernel, which builds the initrd:
+
+- when `zfs-dkms` is configured after the kernel, as when both are installed in one apt run, in the switch back to the kernel of Debian of [hd-kernel](hd-kernel.md#switching) or in the installer;
+- when a newer `zfs-dkms` supports a kernel that waited for it;
+- when an upgrade of `zfs-dkms` builds the new module for every kernel.
+
+The trigger of `initramfs-tools` at the end of the dpkg run rebuilds the initrd of one kernel only. The others keep an initrd without the module, which would get a UKI that stops with `Failed to load ZFS modules.`, or with the old module, which boots with a module older than the tools of ZFS.
+
+So after every dpkg run of apt, the apt hook `/etc/apt/apt.conf.d/90hd-bootloader`, a `DPkg::Post-Invoke`, runs `/usr/lib/hd-bootloader/update-initrds`. For every kernel in `/boot` with an initrd, not only those of the menu, it compares the change time (ctime) of every `zfs.ko*` below `/lib/modules/<version>` with the modification time (mtime) of `initrd.img-<version>`, and when the module is newer it runs `update-initramfs -u -k <version>`, whose post-update hook writes the UKIs. The ctime counts, not the mtime, as dpkg gives a file the mtime it has in its package: a packaged module, as that of `zfs-modules-<release>` of [hd-kernel](hd-kernel.md), has the time of its build, but its ctime is the time it was installed. When no initrd is older than its module, the hook only reads the times of the modules.
+
+When `update-initramfs` fails for a kernel, as with a missing ESP or an initrd that holds a pool key, `update-initrds` still rebuilds the others, and exits with 1, so apt fails, after the packages are installed. The module is still newer than the initrd, so the next apt run tries again. The hook does nothing once the package is removed and before it is purged.
+
+```
+/usr/lib/hd-bootloader/update-initrds [--boot-dir <dir>] [--modules-dir <dir>]
+```
+
+`--boot-dir` is `/boot` and `--modules-dir` `/lib/modules` by default. Run it as root.
 
 ## The way back
 Every build of a kernel of [hd-kernel](hd-kernel.md) has a UKI of its own, so a new build or another kind of kernel does not replace the UKI of the one that runs, as long as it is one of the four installed last.
 
-Switching from the kernel of Debian to one of `hd-kernel` removes `zfs-dkms`, and with it the ZFS module of the kernel of Debian. The UKI of that kernel on the ESP still has the module, in its initrd, so it stays as it is, as long as the kernel is in `/boot` and `/var/lib/dkms/mok.pub` is there, which signed the module. Its rows come below those of the other kernels, in the slots that they leave; it goes when the kernel is purged.
+Switching from the kernel of Debian to one of `hd-kernel` removes `zfs-dkms`, and with it the ZFS module of the kernel of Debian. Once its initrd is built again without the module, the kernel gets no new UKI, but the UKI of that kernel on the ESP still has the module, in the initrd it holds, so it stays as it is, as long as the kernel is in `/boot` and `/var/lib/dkms/mok.pub` is there, which signed the module. Its rows come below those of the other kernels, in the slots that they leave; it goes when the kernel is purged.
 
 Such a UKI is the way back when the new kernel does not boot, and not a kernel to stay on. It is not built again, so it keeps the command line it has and gets no new settings; the module in it does not follow the upgrades of ZFS, so it may not import a pool after `zpool upgrade`. On a system booted from it, `zfs-load-module.service` fails, as `modprobe zfs` finds no module in `/lib/modules`, although the module is loaded; the rest of ZFS runs. To stay on the kernel of Debian, switch back as [hd-kernel](hd-kernel.md#switching) describes.
 
@@ -221,6 +248,8 @@ A UKI that is kept as [the way back](#the-way-back) is not built again, so it ke
 | `/usr/share/hd-bootloader/defaults.json` | The default settings of the installed package. |
 | `/usr/lib/hd-bootloader` | The bootloader, the assets stub and the scripts. |
 | `/usr/lib/hd-bootloader/update-esps` | Updates every ESP. |
+| `/usr/lib/hd-bootloader/update-initrds` | Rebuilds the initrds that are older than the ZFS module of their kernel. |
+| `/etc/apt/apt.conf.d/90hd-bootloader` | The apt hook that runs `update-initrds` after every dpkg run of apt, a conffile. |
 | `/usr/sbin/hd-bootloader-update` | A link to `/usr/lib/hd-bootloader/update-bootloader.py`. |
 | `/etc/kernel/postinst.d/zz-hd-bootloader`, `/etc/kernel/postrm.d/zz-hd-bootloader`, `/etc/initramfs/post-update.d/zz-hd-bootloader` | The hooks that run `update-esps` when a kernel or initrd changes, conffiles. |
 | `/var/lib/dkms/mok.pub` | The DKMS MOK. |

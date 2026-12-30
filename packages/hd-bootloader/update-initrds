@@ -1,0 +1,111 @@
+#!/usr/bin/python3
+"""Rebuilds the initrd of every kernel whose ZFS module is newer than its initrd.
+
+For every kernel in /boot (--boot-dir) with an initrd, vmlinuz-<version> and
+initrd.img-<version>: when a zfs.ko, compressed or not, anywhere below
+/lib/modules/<version> (--modules-dir) has a change time (ctime) later than
+the modification time (mtime) of the initrd, it runs
+update-initramfs -u -k <version>. The post-update hook of hd-bootloader then
+writes the UKIs to the ESPs.
+
+DKMS builds the ZFS module outside the postinst of a kernel: when zfs-dkms
+is configured after the kernel, as when the kernel of Debian is installed
+together with zfs-dkms, and when an upgrade of zfs-dkms builds the new module
+for every kernel. The trigger of initramfs-tools then rebuilds the initrd of
+one kernel only, so the others keep an initrd without the module, or with
+the old one, and hd-bootloader-update writes no UKI of a kernel whose initrd
+has no ZFS module. The apt hook /etc/apt/apt.conf.d/90hd-bootloader runs this
+after every dpkg run of apt, so the module reaches the initrd in the same
+run.
+
+The ctime of the module counts, not its mtime: dpkg gives a file the mtime
+it has in its package, so a packaged module, such as that of
+zfs-modules-<release> of hd-kernel, has the time of its build. The ctime is
+set when the file is installed. Every kernel with an initrd is checked, not
+only those of the menu, as which kernels the menu shows depends on which
+initrds hold the ZFS module.
+
+When update-initramfs fails for a kernel, the others are still rebuilt,
+and this exits with 1, so apt fails too. The module is then still newer than
+the initrd, and the next apt run tries again. When no initrd is older than
+its ZFS module, it does nothing.
+
+Run it as root.
+
+Example:
+    /usr/lib/hd-bootloader/update-initrds
+"""
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+# Where the commands of the sbin directories are, when PATH does not have them.
+SBIN = "/usr/sbin:/sbin"
+# The file name of the ZFS module, uncompressed or compressed (zfs.ko.xz, zfs.ko.zst), as in
+# update-bootloader.py.
+ZFS_MODULE = re.compile(r"^zfs\.ko(\.[a-z0-9]+)?$")
+
+
+def module_ctime(directory):
+    """The latest ctime in nanoseconds of a ZFS module below directory; None when it has none.
+
+    Links to directories, such as build and source of the headers, are not followed.
+    """
+    latest = None
+    for root, _, files in os.walk(directory):
+        for name in files:
+            if ZFS_MODULE.match(name):
+                ctime = os.stat(os.path.join(root, name)).st_ctime_ns
+                if latest is None or ctime > latest:
+                    latest = ctime
+    return latest
+
+
+def stale_kernels(boot_dir, modules_dir):
+    """The versions of the kernels in boot_dir whose initrd is older than their ZFS module, sorted."""
+    stale = []
+    for vmlinuz in boot_dir.glob("vmlinuz-*"):
+        version = vmlinuz.name.removeprefix("vmlinuz-")
+        initrd = boot_dir / f"initrd.img-{version}"
+        if not initrd.is_file():
+            continue
+        ctime = module_ctime(modules_dir / version)
+        if ctime is not None and ctime > initrd.stat().st_mtime_ns:
+            stale.append(version)
+    return sorted(stale)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--boot-dir", type=Path, default=Path("/boot"), help="where the kernels are (default: /boot)")
+    parser.add_argument(
+        "--modules-dir",
+        type=Path,
+        default=Path("/lib/modules"),
+        help="where the modules of the kernels are (default: /lib/modules)",
+    )
+    args = parser.parse_args()
+
+    stale = stale_kernels(args.boot_dir, args.modules_dir)
+    if not stale:
+        return
+    update_initramfs = shutil.which("update-initramfs") or shutil.which("update-initramfs", path=SBIN)
+    if update_initramfs is None:
+        sys.exit(f"update-initrds: update-initramfs is missing, to rebuild the initrd of {', '.join(stale)}")
+
+    failed = []
+    for version in stale:
+        print(f"update-initrds: the ZFS module of {version} is newer than its initrd; rebuilding it", flush=True)
+        if subprocess.run([update_initramfs, "-u", "-k", version]).returncode != 0:
+            failed.append(version)
+    if failed:
+        sys.exit(f"update-initrds: update-initramfs failed for {', '.join(failed)}")
+
+
+if __name__ == "__main__":
+    main()
