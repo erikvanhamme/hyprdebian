@@ -11,6 +11,7 @@ Each requirement has an ID and is marked:
 - **[2.0]**: to build for 2.0.
 - **[done]**: built in 1.x already, by the ticket named; it stays valid in 2.0.
 - **[2.36]**: added after 2.0 with [ADR 0015](../adr/0015-data-pools-encrypted-at-the-root.md), and built in 2.36.
+- **[2.43]**, **[2.44]**: added after 2.0 with [ADR 0016](../adr/0016-one-touch-opens-the-estate-for-2-minutes.md), and built in 2.43 (the issuer, hd-ca 0.8) and 2.44 (the desktop). A requirement of 2.0 that ADR 0016 changed carries both markers, as **[2.0, 2.44]**.
 
 ## Contents
 
@@ -41,7 +42,7 @@ Each requirement has an ID and is marked:
 HyprDebian 2.0 is the current dev branch plus this security work. It replaces trust on first use, hand-copied key lists, bearer tokens and plain HTTP in the estate with one Estate CA, certificates for every system and service, and revocation that reaches the whole estate within an hour.
 
 - **SCOPE-1** [2.0] Every 1.x machine moves to 2.0 in place, without a reinstall. A one-time enrolment per machine, approved by the owner on a manager, is acceptable.
-- **SCOPE-2** [2.0] No password is typed per ssh connection. The owner's FIDO2 key costs one touch per new connection, as it does for any `ed25519-sk` key.
+- **SCOPE-2** [2.0] No password is typed per ssh connection. The owner's FIDO2 key costs a touch instead (SSH-6).
 - **SCOPE-3** [2.0] Nothing outside the estate: no cloud KMS, no internet CA, no online vault. The Debian mirrors are the one outside source, checked against the public CAs of `ca-certificates` and Debian's own keys.
 
 Out of scope, from the map:
@@ -66,7 +67,7 @@ The private keys that let their holder run code as root on other systems: the re
 | a | A compromised device on the LAN | TLS 1.3 with the Estate CA on every estate service, nothing on port 80 (§8); ssh host certificates instead of trust on first use (§9); signed jobs (ADR 0001) and signed repository indices | The live ISO's ssh login (`user`/`live`) during an install (ENR-13); the dashboard pages and API stay readable by anyone on the LAN (EST-7) |
 | b | A stolen or lost laptop | Encrypted rpool, as now; a cut-off (§12) ends its certificates within an hour; its FIDO2 key handles are useless without the token, and a lost token is one `revoke-key` | Whatever the laptop held in plaintext while unlocked |
 | c | One compromised estate machine, whose damage must not spread | Keys made on their machine and never shared (ADR 0006); no estate-wide Secure Boot keys (§15); the upload key reaches only a forced command, out of reach of the signing user (§10); a cut-off removes the machine from every other system's trust | A VM host holds its VMs: root on `vmhost` holds `ca`, `repo`, `repo-dev`, `build` and `dash` (accepted, see ACC-3) |
-| d | A helper (an AI agent running as the owner) that is wrong or misled | One touch of the owner's FIDO2 key per new ssh connection (SSH-6); the owner-only tier of the skill; the prompts of Claude Code | A reflex touch, and the 2-minute `ControlMaster` window (SSH-11) |
+| d | A helper (an AI agent running as the owner) that is wrong or misled | One touch of the owner's FIDO2 key per window of 2 minutes for new ssh connections (SSH-6); the owner-only tier of the skill; the prompts of Claude Code | A reflex touch; for 2 minutes after a touch, new connections to every host (SSH-5, ADR 0016); and per host, the window of the SSH-11 masters |
 | e | Physical tampering with a host, or a drive taken out of it or leaving the house | BIOS passwords, Secure Boot with per-machine keys, encrypted rpools (as now) and data pools, with their pool keys on the rpool (§21); the firmware key pin on the dashboard (§15) | The pin sees tampering only after the fact, and cannot warn before the rpool passphrase is typed (BOOT-7); a drive that held plaintext before its pool was encrypted, until it is wiped (STOR-5) |
 
 State-level attackers are out of scope.
@@ -154,6 +155,7 @@ These hold across every area; the ADRs of §20 record the ones that need a reaso
 | Server certificate of `repo`, `repo-dev`, `dash`, `ca` | intermediate | full name of the service, `serverAuth` | 12 weeks | at 8 weeks | new | CRL by serial |
 | ssh host certificate | online host CA | Ed25519 host key; short and full name | 12 weeks | at 8 weeks | same | host KRL by public key |
 | Owner login certificate | online user CA | one per FIDO2 key; principal = login name | 12 weeks | at 8 weeks | same | user KRL by public key |
+| Owner session certificate | online user CA | an Ed25519 key made in memory on the desktop; principal and permits of the login certificate (SSH-5) | 2 minutes | never | — | none: it ends; revoking the FIDO2 key stops new ones |
 | Owner upload certificate | online user CA | one per FIDO2 key; principal `hd-repo-upload` | 12 weeks | at 8 weeks | same | user KRL by public key |
 | Build server upload certificate | online user CA | the upload key of `hd-buildserver`; principal `hd-repo-upload` | 12 weeks | at 8 weeks | same | user KRL by public key |
 | ssh host CA, user CA (online and standby) | — | — | no expiry | — | after a compromise | removed from every system |
@@ -193,19 +195,19 @@ These hold across every area; the ADRs of §20 record the ones that need a reaso
 ### The owner's logins
 
 - **SSH-4** [2.0] The owner logs in with two FIDO2 keys, both enrolled (an `sk` key cannot be backed up). They are non-resident `ed25519-sk` keys: the key handle sits in `~/.ssh` of each desktop and laptop, protected by the encrypted rpool. No PIN (`verify-required` off). The FIDO2 login key is never also a vault token.
-- **SSH-5** [2.0] One login certificate per FIDO2 key, 12 weeks, renewed at 8. Key ID names the owner and the key (`<user>@fido-a`); the only principal is the owner's login name (not `root`, not `repo`); no source-address limit; the standard permits except `permit-agent-forwarding`; no `no-touch-required`.
-- **SSH-6** [2.0] One touch per new connection; a password is never typed for an ssh connection.
-- **SSH-7** [2.0] `ProxyJump` replaces agent forwarding. Certificates stay files next to the key handle (`<key>-cert.pub`), not in the agent.
+- **SSH-5** [2.0, 2.44] One login certificate per FIDO2 key, 12 weeks, renewed at 8. Key ID names the owner and the key (`<user>@fido-a`); the only principal is the owner's login name (not `root`, not `repo`); no source-address limit; the standard permits except `permit-agent-forwarding`; no `no-touch-required`. Besides it, the session certificate (ADR 0016): a login certificate for an Ed25519 key that the desktop makes in memory, issued on one touch of a FIDO2 key (SSH-17), with the principal and the permits of the login certificate of that key and the Key ID `session:<Key ID>`, which no login identity can have. It is valid from 1 minute before it is signed until 2 minutes after; it is never renewed and never put in a KRL, as it ends within 2 minutes, and revoking the FIDO2 key (REV-11) stops any new one.
+- **SSH-6** [2.0, 2.44] One touch per window of 2 minutes for new connections to every host of the estate: the touch gets a session certificate (SSH-5), and no other is asked for while the session agent holds one, so the window is fixed and never extended without a new touch. Per new connection when the issuer is down, or when no touch comes within 30 seconds (SSH-10): ssh then logs in with the FIDO2 key, as every new connection did up to 2.43. A password is never typed for an ssh connection.
+- **SSH-7** [2.0, 2.44] `ProxyJump` replaces agent forwarding. The certificates of the FIDO2 keys stay files next to the key handle (`<key>-cert.pub`), not in an agent. The session certificate and its key are in the session agent only: an `ssh-agent` of its own, `hd-session-agent.service` of hd-desktop, that holds nothing else, and that the ssh config of the estate gives to ssh with `IdentityAgent` for `*.<domain>` only. The session key is never in a file or in another agent, and the session agent drops it when its certificate ends.
 
 ### Renewal of user certificates
 
-- **SSH-8** [2.0] hd-desktop ships a socket-activated root service: `hd-ssh-renew.socket` on `/run/hd-ssh-renew.sock` (`Accept=yes`, `SocketGroup=sudo`, `SocketMode=0660`); each connection starts a hardened `hd-ssh-renew@.service` that reads one ssh public key (size limit, short timeout), logs the caller's uid (`SO_PEERCRED`), asks the issuer over mTLS with the machine certificate, and returns the certificate or an error code. It never touches a home directory. The machine certificate stays root 0600.
+- **SSH-8** [2.0, 2.44] hd-desktop ships a socket-activated root service: `hd-ssh-renew.socket` on `/run/hd-ssh-renew.sock` (`Accept=yes`, `SocketGroup=sudo`, `SocketMode=0660`); each connection starts a hardened `hd-ssh-renew@.service` that reads one ssh public key (size limit, short timeout), logs the caller's uid (`SO_PEERCRED`), asks the issuer over mTLS with the machine certificate, and returns the certificate or an error code. Since 2.44 it also takes a check that the issuer answers, and a session request, which it passes to the issuer (SSH-17). It never touches a home directory. The machine certificate stays root 0600.
 - **SSH-9** [2.0] The user-side client `hd-ssh-cert renew` checks the answer with `ssh-keygen -L` (its key, a trusted user CA, valid now) and writes `<key>-cert.pub` itself, through a temporary file and a rename. It renews the login and the upload certificate of each key. It runs from a user timer at two thirds, at login, and from a `Match exec` hook in `ssh_config` that renews a certificate ending within a day right before ssh reads it. `renew` also lists every key with a login certificate, and the keys with a default name, in `~/.ssh/hd-estate.conf`, which the ssh config of the estate includes for `*.<domain>`: ssh by itself offers only the default names, and so not the second FIDO2 key of SSH-4.
-- **SSH-10** [2.0] With the issuer down the old certificate stays, and the hook gives up within about 3 seconds. The hook never matches, so it never changes the configuration of a connection.
+- **SSH-10** [2.0, 2.44] With the issuer down the old certificate stays, and the hook gives up within about 3 seconds. Before it asks for a touch for a session certificate, the hook asks the issuer, within what is left of those 3 seconds and without a touch, whether it answers, so no touch is wasted on an issuer that is down; then it waits up to 30 seconds for the touch. The hook never matches, so it never changes the configuration of a connection.
 
 ### Connections in a series
 
-- **SSH-11** [2.0] hd-desktop ships for `*.<domain>`: `ControlMaster auto`, `ControlPath $XDG_RUNTIME_DIR/ssh-%C`, `ControlPersist 2m`. The touch-free window is 2 minutes after the last *new* connection: the `Match exec` hook restarts a 2-minute user timer per `%C` (`systemd-run --user --on-active=2m`, one unit name per `%C`) at every new connection; when it fires it runs `ssh -O stop` on that socket, so the master takes no new connections while open sessions (a libvirt connection, consoles) go on. This keeps virt-manager over `qemu+ssh://` to the VM hosts at one touch per series.
+- **SSH-11** [2.0, 2.44] hd-desktop ships for `*.<domain>`: `ControlMaster auto`, `ControlPath $XDG_RUNTIME_DIR/ssh-%C`, `ControlPersist 2m`. The touch-free window of a master is 2 minutes after the last *new* connection to its host: the `Match exec` hook restarts a 2-minute user timer per `%C` (`systemd-run --user --on-active=2m`, one unit name per `%C`) at every new connection; when it fires it runs `ssh -O stop` on that socket, so the master takes no new connections while open sessions (a libvirt connection, consoles) go on. This keeps virt-manager over `qemu+ssh://` to the VM hosts at one touch per series. The masters stay with the session certificate (SSH-6), and a master opened with one may outlive it: for that one host, new connections go on without a touch while they come within 2 minutes of each other.
 - **SSH-12** [2.0] hd-desktop sets `SSH_ASKPASS` to `hd-askpass`, which handles only notices (`SSH_ASKPASS_PROMPT=none`, "Confirm user presence") with a mako notification through `notify-send`, closed when ssh ends it. No input prompts; passphrases are typed in a terminal.
 
 ### sshd
@@ -214,6 +216,11 @@ These hold across every area; the ADRs of §20 record the ones that need a reaso
 - **SSH-14** [2.0] `RevokedKeys` and `RevokedHostKeys` always point at an installed file, an empty KRL at least, replaced only by an atomic rename: a missing file refuses every key or every host.
 - **SSH-15** [2.0] There is no `authorized_keys` anywhere in 2.0, not even for the second FIDO2 key. Break-glass, when a certificate ran out during a long outage: a console login on the host plus a certificate signed by hand from the vault with the standby user CA key, enough to restore `ca`.
 - **SSH-16** [done, ticket 19] `hd-harden --ssh` sets `~/.ssh` of the homes under `/home` to 0700 through an fd, without following symlinks; its state is `off` for any bad `~/.ssh`.
+
+### Session certificates
+
+- **SSH-17** [2.43] The issuer signs a session certificate (SSH-5) for a system proven over mTLS by its current, unrevoked machine certificate, as a renewal (CA-8), on a session request: the Key ID of a FIDO2 key, the session public key and the time, signed by that FIDO2 key with `ssh-keygen -Y sign` in the namespace `hd-session@<domain>`. The machine certificate proves the machine, not the owner; the signature is the owner's consent. The issuer signs only when the signing key is an `sk-ssh-ed25519` key of a login certificate of that Key ID, of the owner and not revoked; the namespace is `hd-session@<domain>`; the user-presence flag of the signature is set; the time is within 60 seconds of its clock; the FIDO signature counter is above the last one logged for that key; the signature verifies over exactly the request; and the session key was never certified before. `ssh-keygen -Y verify` takes a signature without the user-presence flag, so the issuer reads the flags and the counter from the signature itself. Every session certificate is in the issuance log (AUD-1) with the FIDO2 key that signed and its counter, and the last counter per key is read from there, so a restart of the issuer forgets nothing. A refusal names the check that failed, in the answer and in the journal (AUD-5).
+- **SSH-18** [2.44] Connections that start together cost one touch. The hook takes a lock before it asks the issuer; the connections that wait on it, for up to 40 seconds, as long as the first one may take (3 for the issuer, 30 for the touch, 5 for the certificate), use the session certificate it got. When the first one got none, it marks that, and the connections that waited fall back to the FIDO2 key one at a time: each keeps the lock until its login is done or its ssh is gone, 30 seconds at most, so they never ask the key for a signature all at once.
 
 ## 10. The build chain
 
@@ -326,7 +333,7 @@ One command for a new install and a 1.x machine alike; `--address` when DNS does
 
 ### Lists by hand
 
-- **ENR-12** [2.0] `manager_keys` reaches a system at enrolment; later changes go out with `hd-manager push-keys <host>... | all` over ssh (one touch per host). The issuer gets its list at `hd-ca init`. It is never signed by the CA.
+- **ENR-12** [2.0] `manager_keys` reaches a system at enrolment; later changes go out with `hd-manager push-keys <host>... | all` over ssh (a touch per window of 2 minutes, SSH-6). The issuer gets its list at `hd-ca init`. It is never signed by the CA.
 
 ### The live ISO
 
@@ -424,10 +431,10 @@ For ticket 15. Every change bumps the package's `version.json` and the root `ver
 
 | Package or part | Changes |
 | --- | --- |
-| new `hd-ca` | the issuer: renew over mTLS, manager-signed requests, CRL and KRLs, issuance log, `hd-ca init` (§5, §12, §14) |
+| new `hd-ca` | the issuer: renew over mTLS, manager-signed requests, CRL and KRLs, issuance log, `hd-ca init` (§5, §12, §14); session certificates on a signature of a FIDO2 key, `POST /session` (SSH-5, SSH-17, 2.43) |
 | new `hd-archive-keyring`, made by the vault session | the primary keys of the repository and the dev repository with their current subkeys (BLD-2) |
-| `hd-base` | `hd-network.domain` (DOM-1, DOM-2); the anchors under `/etc/hyprdebian/ca/`; the estate ssh config and `ssh_known_hosts` (SSH-2); apt `CAInfo`/`CRLFile`; the renewal and revocation fetch timers (CRT-1, REV-4–REV-7, REV-10); the enrolment script (ENR-6); `hd-harden --ssh` with a CA (SSH-13, SSH-14), `--recpwd` (BOOT-8), `--ufw`; `hd-link-repo` as a local switch (BLD-4); `hd-issue` shows the Ed25519 fingerprint; the postinst rewrites `debian.sources` (TLS-6); Debian `Depends` for any new tool |
-| `hd-desktop` | `hd-ssh-renew` socket and service, `hd-ssh-cert`, the user timer, the `Match exec` hook, `ControlMaster` and the 2-minute stop, `hd-askpass` (SSH-8–SSH-12); the Firefox policy (TLS-5) |
+| `hd-base` | `hd-network.domain` (DOM-1, DOM-2); the anchors under `/etc/hyprdebian/ca/`; the estate ssh config and `ssh_known_hosts` (SSH-2); apt `CAInfo`/`CRLFile`; the renewal and revocation fetch timers (CRT-1, REV-4–REV-7, REV-10); the enrolment script (ENR-6); `hd-harden --ssh` with a CA (SSH-13, SSH-14), `--recpwd` (BOOT-8), `--ufw`; `hd-link-repo` as a local switch (BLD-4); `hd-issue` shows the Ed25519 fingerprint; the postinst rewrites `debian.sources` (TLS-6); Debian `Depends` for any new tool; the format of the session request, `hyprdebian.session_request` (SSH-17, 2.43) |
+| `hd-desktop` | `hd-ssh-renew` socket and service, `hd-ssh-cert`, the user timer, the `Match exec` hook, `ControlMaster` and the 2-minute stop, `hd-askpass` (SSH-8–SSH-12); the Firefox policy (TLS-5); the session agent `hd-session-agent.service`, the session request and the check of the issuer through `hd-ssh-renew`, and the lock of the hook (SSH-5–SSH-8, SSH-10, SSH-18, 2.44) |
 | `hd-agent` | mTLS with the machine certificate, no token (EST-1, EST-2); report format raised (EST-4); URL from the domain (DOM-5) |
 | `hd-dashboard` | TLS on 443, `CERT_OPTIONAL`, the host from the certificate, no token (EST-5–EST-10); the firmware key pin (BOOT-5); list lag and cut-off states (REV-12); renewal states (CRT-7); the issuance log checks (AUD-2) |
 | `hd-manager` | `enrol`, `enrol-key`, `cut-off`, `revoke-key`, `push-keys` (EST-13, ENR-6); passphrase checks (EST-12); `manager_keys` setting (EST-14); the log cross-check (AUD-3) |
@@ -453,6 +460,7 @@ Written in `docs/adr/` with this spec and accepted by the owner:
 Written after 2.0:
 
 - [0015](../adr/0015-data-pools-encrypted-at-the-root.md): every data pool is encrypted at the pool root, with a pool key of 64 hex characters on the rpool that hd-base loads at boot; a plaintext pool is emptied and created again (§21).
+- [0016](../adr/0016-one-touch-opens-the-estate-for-2-minutes.md): one touch of the owner's FIDO2 key gets a session certificate of 2 minutes, held by an agent of its own on the desktop, which opens new connections to every host of the estate; the window is fixed (SSH-5–SSH-8, SSH-10, SSH-11, SSH-17, SSH-18, threat d).
 
 ## 21. Data pools
 

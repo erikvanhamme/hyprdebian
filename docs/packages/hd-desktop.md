@@ -223,7 +223,7 @@ SSH_ASKPASS_PROMPT=none hd-askpass "Confirm user presence for key ED25519-SK SHA
 `make test` runs `hd-askpass` as ssh does, with a fake `notify-send` and `makoctl`. See `man hd-askpass`.
 
 ## The owner's ssh certificates
-In an estate, the owner logs in on the hosts of the estate with a FIDO2 key and a login certificate of the user CA, and uploads to the repositories with an upload certificate of the same key (SSH-4 to SSH-11 and BLD-7 of the security spec). Both last 12 weeks and are renewed at 8. The certificates are files next to the key handle in `~/.ssh`, never in an agent; only the session certificate of 2 minutes lives in an agent of its own, see [The session certificate](#the-session-certificate):
+In an estate, the owner logs in on the hosts of the estate with a FIDO2 key and a login certificate of the user CA, and uploads to the repositories with an upload certificate of the same key (SSH-4 to SSH-11, SSH-17, SSH-18 and BLD-7 of the security spec). Both last 12 weeks and are renewed at 8. The certificates are files next to the key handle in `~/.ssh`, never in an agent; only the session certificate of 2 minutes lives in an agent of its own, see [The session certificate](#the-session-certificate):
 
 | File | |
 | --- | --- |
