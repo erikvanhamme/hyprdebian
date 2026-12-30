@@ -21,7 +21,8 @@ whenever
 .IR /etc/hyprdebian/ca/host-ca.pub ,
 .IR /etc/hyprdebian/ca/host.krl ,
 .IR /etc/hyprdebian/ca/user-ca.pub ,
-.I /etc/hyprdebian/ca/user.krl
+.IR /etc/hyprdebian/ca/user.krl ,
+.I /etc/hyprdebian/ca/hosts
 or
 .I /etc/ssh/ssh_host_ed25519_key-cert.pub
 changes, as
@@ -153,6 +154,34 @@ ssh takes the first value it reads, and
 comes before the files of
 .IR /etc/ssh/ssh_config.d .
 .PP
+Once the estate root is installed, the estate domain is set and
+.IR /etc/hyprdebian/ca/hosts ,
+the list of hosts that
+.BR hd-revocation-fetch (8)
+fetches, holds at least one name, it writes
+.IR /etc/ssh/ssh_config.d/21\-hd\-estate\-hosts.conf ,
+for the tab completion of the hosts of the estate:
+.B GlobalKnownHostsFile /etc/hyprdebian/ca/hosts
+in a block
+.B Host !*
+that never matches a host.
+bash-completion reads the names of every file a
+.B GlobalKnownHostsFile
+line of the ssh config names, in whatever block, and offers them for
+.BR ssh ,
+.BR scp ,
+.BR sftp ,
+.BR rsync ,
+.BR ping ,
+.BR traceroute ,
+.BR dig
+and the others; ssh itself never reads the file, so every connection is the
+same with this file and without it.
+It is a file of its own, so nothing of
+.I 20\-hd\-estate.conf
+is ever in that block.
+A list with a line that is no host name counts as none.
+.PP
 Without what a file needs, the file is removed, so a system outside an estate
 keeps the ssh config of Debian.
 Every file it writes starts with
@@ -176,7 +205,9 @@ refuses its drop-ins.
 .I /usr/share/hd-base/templates/hd\-estate\-ssh.conf.j2
 .TQ
 .I /usr/share/hd-base/templates/hd\-estate\-ssh_known_hosts.j2
-The templates of the four files.
+.TQ
+.I /usr/share/hd-base/templates/hd\-estate\-ssh\-hosts.conf.j2
+The templates of the five files.
 .TP
 .I /usr/lib/systemd/system/hd-estate-ssh.path
 .TQ

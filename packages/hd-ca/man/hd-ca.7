@@ -118,6 +118,18 @@ connection.
 .BR "GET /crl.pem" ", " /host.krl ", " /user.krl ", " /log
 The lists and the issuance log, to anyone.
 .TP
+.B GET /hosts
+The short names of the hosts with a valid host certificate, neither expired
+nor revoked, one per line, sorted, each once, as
+.BR text/plain ,
+to anyone.
+It is made from the issuance log at each request, as a host certificate
+expires without a log entry; a principal that is no host name of one label is
+left out.
+The keys of the owner and the upload certificates are not hosts.
+.BR hd-revocation-fetch (8)
+fetches it for the tab completion of bash.
+.TP
 .B POST /renew
 A renewal, with the current machine certificate of the system as client
 certificate:

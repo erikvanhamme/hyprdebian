@@ -671,6 +671,21 @@ class Issuer:
             found.append(dict(entry, state=index.state(entry, now)))
         return found
 
+    def hosts(self):
+        """The short names of the hosts with a valid host certificate, neither expired nor
+        revoked, sorted and each once: the list of GET /hosts. The short name is the principal of
+        a host certificate that is one label; a principal that is no host label is left out. The
+        log is read with the lock held, so its last entry is never read in part."""
+        with self.locked():
+            index = Index(self.chain())
+        now = self.now()
+        names = set()
+        for entry in index.issued:
+            if entry["type"] != "host" or index.state(entry, now) != "valid":
+                continue
+            names.update(principal for principal in entry["principals"] if LABEL.match(principal))
+        return sorted(names)
+
     # The rules.
 
     def _check_authority(self, index, authorised_by):

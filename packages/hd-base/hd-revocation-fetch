@@ -2,7 +2,7 @@
 """Fetches the revocation lists of the Estate CA from the issuer, and keeps only newer ones.
 
     hd-revocation-fetch            fetch the lists, as hd-revocation-fetch.service does
-    hd-revocation-fetch --status   show the lists this system holds
+    hd-revocation-fetch --status   show the lists and the list of hosts this system holds
 
 The package hd-base installs this as /usr/sbin/hd-revocation-fetch. hd-revocation-fetch.timer runs
 it every 15 minutes, with a random delay (REV-4). On a system without the estate root in
@@ -34,13 +34,22 @@ root, under that name and started no later than a minute after the line, gets a 
 the connection with every session and forwarding on it. Connections from this system to other hosts
 are left alone (ACC-9).
 
+With the lists it fetches the list of hosts, https://ca.<domain>/hosts, in the same way: the short
+names of the hosts of the estate with a valid host certificate, one per line (CA-16). Every line
+must be a host label; when one is not, the whole answer is refused and the list held stays. A list
+that differs from the one held replaces it in /etc/hyprdebian/ca/hosts, 0644, by an atomic rename;
+hd-estate-ssh.path then writes the Host line of the estate for the tab completion of bash
+(SSH-19). An empty answer is an empty list. An issuer that answers 404, older than 2.46, leaves
+the list held as it is, without an error.
+
 When the issuer cannot be reached, it keeps the lists it has and says so (REV-7, RULE-6), and
 ends without an error. It ends with exit code 1 when the estate domain is not set or the issuer
-sent a list that is not one.
+sent a list that is not one, a list of hosts included.
 """
 
 import argparse
 import collections
+import datetime
 import http.client
 import json
 import os
@@ -174,6 +183,10 @@ def describe_login(login):
             f"{login.key}{certificate})")
 
 
+def count_hosts(names):
+    return f"{len(names)} host" + ("" if len(names) == 1 else "s")
+
+
 class Fetch:
     """One run, with the paths and the connection it uses, which the tests change."""
 
@@ -273,7 +286,49 @@ class Fetch:
                 self.say(f"Ended the ssh connection of {describe_login(login)}: the user KRL revokes it.")
         if not replaced and not failed and not refused:
             self.say("The lists this system holds are the newest.")
+        if not self.fetch_hosts(issuer):
+            failed = True
         return 1 if failed else 0
+
+    def fetch_hosts(self, issuer):
+        """Fetches the list of hosts and replaces the one held when it differs (SSH-19). Returns
+        False when the issuer sent a list that is not one; the list held stays then, as it does
+        when the issuer cannot be reached or does not serve the list."""
+        path = self.anchors.path(estate.HOSTS)
+        try:
+            status, data = issuer.call("GET", estate.HOSTS)
+        except (OSError, ssl.SSLError, http.client.HTTPException, estate.EstateError) as error:
+            self.say(f"hosts: kept the list held: {issuer.url(estate.HOSTS)} cannot be fetched: "
+                     f"{error}")
+            return True
+        if status == 404:
+            self.say(f"hosts: kept the list held: {issuer.url(estate.HOSTS)} answered 404, an "
+                     "issuer older than 2.46.")
+            return True
+        if status != 200:
+            self.say(f"hosts: kept the list held: {issuer.url(estate.HOSTS)} answered {status}.")
+            return True
+        try:
+            names = estate.host_names(data)
+        except estate.EstateError as error:
+            self.say(f"hosts: refused the list of {issuer.url(estate.HOSTS)}, kept the list held: "
+                     f"{error}")
+            return False
+        held = estate.read_file(path)
+        if held == data:
+            return True
+        try:
+            old = estate.host_names(held) if held is not None else []
+        except estate.EstateError:
+            old = []
+        estate.replace_file(path, data, 0o644)
+        added = sorted(set(names) - set(old))
+        removed = sorted(set(old) - set(names))
+        changes = [f"added {', '.join(added)}"] if added else []
+        changes += [f"removed {', '.join(removed)}"] if removed else []
+        changed = f": {'; '.join(changes)}." if changes else "."
+        self.say(f"hosts: took the list of {count_hosts(names)}{changed}")
+        return True
 
     def status(self):
         """Shows the lists the system holds. Returns the exit code."""
@@ -293,6 +348,18 @@ class Fetch:
                 self.say(f"{path}: cannot be read: {error}")
                 continue
             self.say(f"{path}: {estate.describe(name, version)}")
+        path = self.anchors.path(estate.HOSTS)
+        data = estate.read_file(path)
+        if data is None:
+            self.say(f"{path}: none")
+            return 0
+        try:
+            names = estate.host_names(data)
+        except estate.EstateError as error:
+            self.say(f"{path}: cannot be read: {error}")
+            return 0
+        changed = datetime.datetime.fromtimestamp(os.stat(path).st_mtime).astimezone()
+        self.say(f"{path}: {count_hosts(names)}, changed {changed:%Y-%m-%d %H:%M:%S %Z}")
         return 0
 
 
@@ -301,7 +368,7 @@ def main():
         description="Fetches the revocation lists of the Estate CA from the issuer, and keeps "
                     "only newer ones.")
     parser.add_argument("--status", action="store_true",
-                        help="show the lists this system holds, and fetch nothing")
+                        help="show the lists and the list of hosts this system holds, and fetch nothing")
     arguments = parser.parse_args()
     fetch = Fetch()
     if arguments.status:

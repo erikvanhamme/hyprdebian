@@ -97,7 +97,30 @@ of an older OpenSSH) and started no later than a minute after the line, so a
 PID that was used again is left alone.
 That ends the connection with every session and forwarding on it; the journal
 names each one.
-Connections from this system to other hosts are left alone.
+Connections from this system to other hosts are left alone;
+.IP 6. 4
+fetches the list of hosts,
+.BI https://ca. domain /hosts\fR,
+with the same checks: the short names of the hosts of the estate with a valid
+host certificate, one per line.
+Every line must be a host name of one label, lower case letters, digits and
+hyphens; when one is not, the whole answer is refused, the list held stays and
+the journal says so.
+A list that differs from the one held replaces
+.I /etc/hyprdebian/ca/hosts
+by an atomic rename, with mode 0644, and the journal names the hosts added
+and removed; an empty answer is an empty list.
+.B hd-estate-ssh.path
+then runs
+.BR hd-estate-ssh (8),
+which points the tab completion of bash at the list.
+An issuer that answers 404, older than 2.46, leaves the list held as it is,
+without an error.
+.PP
+The list of hosts comes with every run: a host enrolled or cut off is in the
+list, or gone from it, within 20 minutes, and
+.B sudo systemctl start hd-revocation-fetch.service
+takes it at once.
 .PP
 When the issuer cannot be reached, or does not answer with a list, it keeps
 the lists it holds, says so, and ends without an error: a missing or stale
@@ -107,12 +130,14 @@ list never rejects a valid certificate.
 .B \-\-status
 Shows the CRL Numbers and
 .B krl_version
-of the lists the system holds, and fetches nothing.
+of the lists the system holds, and the number of hosts in its list of hosts
+and when that last changed, and fetches nothing.
 Any user can run it.
 .SH EXIT STATUS
 0 when the lists were fetched, the system holds the newest already, the issuer
 could not be reached, or the system is not in an estate; 1 when the estate
-domain is not set, the issuer sent a list that is none, of this root, a
+domain is not set, the issuer sent a list that is none, of this root or a
+list of hosts with a line that is no host name, a
 reload failed, or the connections that a new user KRL revokes could not be
 looked for.
 .SH FILES
@@ -127,6 +152,9 @@ The X.509 root of the Estate CA.
 .I /etc/hyprdebian/ca/user.krl
 The lists, which this command replaces.
 .TP
+.I /etc/hyprdebian/ca/hosts
+The list of hosts, which this command replaces.
+.TP
 .I /usr/local/share/ca-certificates/hyprdebian-estate-root.crt
 The estate root in the store of the system; a purge of hd-base removes it.
 .TP
@@ -137,6 +165,7 @@ The timer and its service; journalctl -u hd-revocation-fetch.service shows
 what each run did.
 .SH SEE ALSO
 .BR hd-cert-renew (8),
+.BR hd-estate-ssh (8),
 .BR hd-base (7),
 .BR hd-ca (7),
 .BR hd-harden (8),

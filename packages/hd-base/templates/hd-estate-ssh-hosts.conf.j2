@@ -1,0 +1,9 @@
+# Written by hd-estate-ssh of hd-base: the hosts of the estate, for the tab completion of bash
+# (ssh, scp, ping, dig and others) (SSH-19). It is written again when the anchors or the list
+# change, so edits here do not last; see hd-estate-ssh(8).
+#
+# bash-completion takes the names of every file that a GlobalKnownHostsFile line of the ssh config
+# names, in whatever block. The block below never matches a host, so ssh itself never reads the
+# file, and a connection is the same with this file and without it.
+Host !*
+    GlobalKnownHostsFile {{ hosts_file }}

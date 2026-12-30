@@ -82,8 +82,8 @@ that the initrds built before still hold what was there until they are built aga
 file has moved and its keylocation with it, the check of hd-bootloader-update no longer finds the
 old path in them.
 
-hd-estate-ssh.path gets the same steps. It runs hd-estate-ssh whenever the host CA, the host KRL or
-the host certificate changes. The postinst also runs hd-estate-ssh on every installation and
+hd-estate-ssh.path gets the same steps. It runs hd-estate-ssh whenever an anchor, a KRL, the list of
+hosts or the host certificate changes. The postinst also runs hd-estate-ssh on every installation and
 upgrade, so a system enrolled under 1.x gets the ssh config of the estate with the upgrade to 2.x,
 and a changed template takes effect; without the estate root it writes nothing. A failure there is
 reported and does not fail the installation: the files of the last good run stay.

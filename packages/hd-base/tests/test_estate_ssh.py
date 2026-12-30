@@ -5,7 +5,9 @@
 # of the estate and for one outside it, and a connection to an sshd of the user on a free port with
 # the drop-in, through the certificate, refused once the host key is in the KRL, and refused for a
 # host without a certificate; a login with a user certificate next to the authorized_keys, before
-# hd-harden --ssh.
+# hd-harden --ssh. And the file for the tab completion of the hosts of the estate (SSH-19): written
+# and removed with the list of hosts, the same options of ssh with it and without it, and the names
+# that bash-completion takes from it.
 
 import importlib.machinery
 import importlib.util
@@ -43,6 +45,7 @@ DOMAIN = 'hdtest.internal'
 SSH_KEYGEN = '/usr/bin/ssh-keygen'
 SSH = '/usr/bin/ssh'
 SSHD = '/usr/sbin/sshd'
+BASH_COMPLETION = '/usr/share/bash-completion/bash_completion'
 
 
 def run(command, **arguments):
@@ -68,6 +71,7 @@ class EstateSshCase(unittest.TestCase):
         self.sshd_conf = self.path('ssh', 'sshd_config.d', '05-hd-host-certificate.conf')
         self.user_ca_conf = self.path('ssh', 'sshd_config.d', '06-hd-user-ca.conf')
         self.client_conf = self.path('ssh', 'ssh_config.d', '20-hd-estate.conf')
+        self.hosts_conf = self.path('ssh', 'ssh_config.d', '21-hd-estate-hosts.conf')
         self.known_hosts = self.path('ssh', 'ssh_known_hosts')
         os.makedirs(self.path('ssh'))
         os.makedirs(self.path('cas'))
@@ -90,7 +94,7 @@ class EstateSshCase(unittest.TestCase):
         with open(path) as f:
             return f.read()
 
-    def enrol(self, domain=DOMAIN, krl=True, certificate=True, name='client', user_krl=True):
+    def enrol(self, domain=DOMAIN, krl=True, certificate=True, name='client', user_krl=True, hosts=None):
         """Installs what enrolment installs: the anchors, the host KRL, the user KRL, the domain,
         and a host key with its certificate of the online host CA."""
         self.write(self.anchors.root(), 'root\n')
@@ -101,6 +105,8 @@ class EstateSshCase(unittest.TestCase):
         if user_krl:
             run([SSH_KEYGEN, '-q', '-k', '-f', self.anchors.path('user.krl')], check=True)
         self.write(self.config, json.dumps({'hd-network': {'domain': domain} if domain else {}}))
+        if hosts is not None:
+            self.write(self.anchors.path('hosts'), hosts)
         new_key(self.host_key, f'root@{name}')
         if certificate:
             self.sign(self.host_key + '.pub', name)
@@ -125,7 +131,7 @@ class EstateSshCase(unittest.TestCase):
             anchors=self.anchors, config_file=self.config, template_dir=TEMPLATES,
             client_dir=self.path('client.d'), host_key=self.host_key, sshd_conf=self.sshd_conf, client_conf=self.client_conf,
             known_hosts=self.known_hosts, lock_dir=self.path('ssh'), check=self.check,
-            reload=self.reload, out=self.out, user_ca_conf=self.user_ca_conf)
+            reload=self.reload, out=self.out, user_ca_conf=self.user_ca_conf, hosts_conf=self.hosts_conf)
         return writer.run()
 
 
@@ -272,6 +278,68 @@ class TestFiles(EstateSshCase):
         self.assertEqual(self.run_it(), 0)
         self.assertNotIn('ControlPersist', self.read(self.client_conf))
 
+    def test_the_hosts_of_the_estate(self):
+        self.enrol(hosts='ca\ndash\nmetabunker\nrepo-dev\n')
+        self.assertEqual(self.run_it(), 0)
+        text = self.read(self.hosts_conf)
+        self.assertTrue(text.startswith(estate_ssh.MARK))
+        self.assertTrue(text.endswith(f'\nHost !*\n    GlobalKnownHostsFile {self.anchors.path("hosts")}\n'), text)
+        self.assertEqual(os.stat(self.hosts_conf).st_mode & 0o777, 0o644)
+        self.assertIn(f'The hosts of the estate for the tab completion of bash: {self.hosts_conf}.',
+                      self.out.getvalue())
+        # The file does not change with the list, nor does a second run change it.
+        inode = os.stat(self.hosts_conf).st_ino
+        self.write(self.anchors.path('hosts'), 'ca\n')
+        self.assertEqual(self.run_it(), 0)
+        self.assertEqual(self.out.getvalue(), '')
+        self.assertEqual(os.stat(self.hosts_conf).st_ino, inode)
+
+    def test_no_hosts_file_without_a_list(self):
+        self.enrol()
+        self.assertEqual(self.run_it(), 0)
+        self.assertTrue(os.path.exists(self.client_conf))
+        self.assertFalse(os.path.exists(self.hosts_conf))
+        # Empty, a line that is no host name, a last line cut off.
+        for hosts in ('', 'ca\nnot a host\n', 'ca\nclient'):
+            with self.subTest(hosts=hosts):
+                self.write(self.anchors.path('hosts'), hosts)
+                self.assertEqual(self.run_it(), 0)
+                self.assertFalse(os.path.exists(self.hosts_conf))
+
+    def test_the_hosts_file_goes_with_the_list(self):
+        self.enrol(hosts='ca\n')
+        self.assertEqual(self.run_it(), 0)
+        self.assertTrue(os.path.exists(self.hosts_conf))
+        self.write(self.anchors.path('hosts'), '')
+        self.assertEqual(self.run_it(), 0)
+        self.assertFalse(os.path.exists(self.hosts_conf))
+        self.assertIn(f'Removed {self.hosts_conf}: {self.anchors.path("hosts")} holds no host.', self.out.getvalue())
+        self.write(self.anchors.path('hosts'), 'ca\n')
+        self.assertEqual(self.run_it(), 0)
+        self.assertTrue(os.path.exists(self.hosts_conf))
+        self.write(self.anchors.path('hosts'), 'ca\nHost *\n')
+        self.assertEqual(self.run_it(), 0)
+        self.assertFalse(os.path.exists(self.hosts_conf))
+        self.assertIn('is no host name', self.out.getvalue())
+
+    def test_the_hosts_file_goes_with_the_anchors_and_the_domain(self):
+        self.enrol(hosts='ca\n')
+        self.assertEqual(self.run_it(), 0)
+        self.write(self.config, json.dumps({'hd-network': {}}))
+        self.assertEqual(self.run_it(), 0)
+        self.assertFalse(os.path.exists(self.hosts_conf))
+        self.write(self.config, json.dumps({'hd-network': {'domain': DOMAIN}}))
+        self.assertEqual(self.run_it(), 0)
+        self.assertTrue(os.path.exists(self.hosts_conf))
+        os.remove(self.anchors.root())
+        self.assertEqual(self.run_it(), 0)
+        self.assertFalse(os.path.exists(self.hosts_conf))
+
+    def test_a_hosts_file_of_another_is_left_alone(self):
+        self.write(self.hosts_conf, 'Host mine\n')
+        self.assertEqual(self.run_it(), 0)
+        self.assertEqual(self.read(self.hosts_conf), 'Host mine\n')
+
     def test_a_host_ca_that_is_no_key(self):
         self.enrol()
         self.assertEqual(self.run_it(), 0)
@@ -298,7 +366,7 @@ class TestSsh(EstateSshCase):
 
     def setUp(self):
         super().setUp()
-        self.enrol()
+        self.enrol(hosts='ca\ndash\nmetabunker\nrepo-dev\n')
         self.assertEqual(self.run_it(), 0)
         self.user_known_hosts = self.path('user_known_hosts')
         self.write(self.path('ssh_config'), '\n'.join([
@@ -309,6 +377,38 @@ class TestSsh(EstateSshCase):
     def options(self, host):
         result = run([SSH, '-G', '-F', self.path('ssh_config'), host], check=True)
         return dict(line.split(' ', 1) for line in result.stdout.splitlines() if ' ' in line)
+
+    def test_the_hosts_file_changes_no_option(self):
+        """SSH-19: ssh takes the same options with the file of the hosts and without it, also those
+        of a file that comes after it."""
+        self.write(self.path('ssh', 'ssh_config.d', '30-later.conf'), 'ForwardAgent yes\n')
+        hosts = ('metabunker', f'metabunker.{DOMAIN}', 'ca', 'github.com', 'nothere')
+        self.assertTrue(os.path.exists(self.hosts_conf))
+        with_it = {host: self.options(host) for host in hosts}
+        os.rename(self.hosts_conf, self.path('aside.conf'))
+        without = {host: self.options(host) for host in hosts}
+        self.assertEqual(with_it, without)
+        for host in hosts:
+            self.assertEqual(with_it[host]['forwardagent'], 'yes', host)
+            self.assertEqual(with_it[host]['globalknownhostsfile'], self.known_hosts, host)
+
+    @unittest.skipUnless(os.path.exists(BASH_COMPLETION), 'bash-completion is not installed')
+    def test_bash_completion_offers_the_hosts(self):
+        """SSH-19: bash-completion takes the names of the list, with the aliases of the Host lines
+        as ssh asks for them and without, as ping does."""
+        def complete(word, *options):
+            script = (f'source {BASH_COMPLETION}\n'
+                      f'_comp_compgen_known_hosts {" ".join(options)} -F "$1" -- "$2"\n'
+                      'printf "%s\\n" "${COMPREPLY[@]}"\n')
+            result = run(['bash', '-c', script, 'bash', self.path('ssh_config'), word], check=True)
+            return sorted(set(result.stdout.split()))
+
+        self.assertEqual(complete('meta'), ['metabunker'])
+        self.assertEqual(complete('re'), ['repo-dev'])
+        self.assertEqual(complete('meta', '-a'), ['metabunker'])
+        self.assertEqual(complete('d', '-a'), ['dash'])
+        os.remove(self.hosts_conf)
+        self.assertEqual(complete('meta'), [])
 
     def test_the_options_of_a_host_of_the_estate(self):
         options = self.options(f'client.{DOMAIN}')

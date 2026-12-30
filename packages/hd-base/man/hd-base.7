@@ -267,11 +267,13 @@ the KRLs,
 .I host\-ca.pub
 and
 .I user\-ca.pub
-the online and the standby ssh CA keys, and in
+the online and the standby ssh CA keys,
+.I hosts
+the list of hosts of the estate, and in
 .I machine/
 the machine key and certificate, root 0600.
 .BR hd-revocation-fetch (8)
-replaces the lists and puts the root in the store of the system with
+replaces the lists and the list of hosts and puts the root in the store of the system with
 .BR update-ca-certificates (8);
 a purge of the package takes it out again.
 The server key and certificate of a role are in the folder of its service,
@@ -280,8 +282,8 @@ readable by it alone.
 .I /usr/lib/systemd/system/hd\-estate\-ssh.path
 Runs
 .BR hd-estate-ssh (8)
-whenever the host CA, the host KRL, the user CA, the user KRL or the host
-certificate changes; the postinst runs it on every installation and upgrade
+whenever the host CA, the host KRL, the user CA, the user KRL, the list of
+hosts or the host certificate changes; the postinst runs it on every installation and upgrade
 too.
 In an estate it writes
 .IR /etc/ssh/sshd_config.d/05\-hd\-host\-certificate.conf ,
@@ -301,7 +303,16 @@ connects to
 a host in the host KRL is refused, and a host of the estate is trusted only
 through its certificate, never through a personal
 .IR known_hosts ;
-a host outside the domain keeps trust on first use.
+a host outside the domain keeps trust on first use; and
+.IR /etc/ssh/ssh_config.d/21\-hd\-estate\-hosts.conf ,
+with which bash completes the names of the hosts of the estate for
+.BR ssh ,
+.BR ping
+and the others, from the list of hosts
+.I /etc/hyprdebian/ca/hosts
+that
+.BR hd-revocation-fetch (8)
+fetches.
 Outside an estate it writes nothing, and removes what it wrote.
 .TP
 .I /usr/lib/systemd/system/getty@.service.d/numlock.conf
@@ -790,6 +801,8 @@ The pool keys of the data pools, readable by the group
 .I /etc/ssh/sshd_config.d/05\-hd\-host\-certificate.conf
 .TQ
 .I /etc/ssh/ssh_config.d/20\-hd\-estate.conf
+.TQ
+.I /etc/ssh/ssh_config.d/21\-hd\-estate\-hosts.conf
 .TQ
 .I /etc/ssh/ssh_known_hosts
 The ssh config of the estate, written by

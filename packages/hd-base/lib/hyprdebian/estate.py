@@ -43,6 +43,10 @@ KRL = {"host": "host.krl", "user": "user.krl"}
 SSH_CA = {"host": "host-ca.pub", "user": "user-ca.pub"}
 # The lists of the issuer, in the order they are fetched.
 LISTS = [CRL, KRL["host"], KRL["user"]]
+# The short names of the hosts of the estate, from GET /hosts of the issuer, for the tab
+# completion of bash (SSH-19); and the label a name must be, as the issuer checks it.
+HOSTS = "hosts"
+HOST_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 MACHINE_DIR = "machine"
 KEY = "key.pem"
 CERTIFICATE = "certificate.pem"
@@ -299,6 +303,22 @@ def describe(name, version):
     if name == CRL:
         return f"CRL Number {version[0]} (of the root {version[1]})"
     return f"krl_version {version}"
+
+
+def host_names(data):
+    """The names of a list of hosts, bytes with one short host name per line, in their order.
+    Raises EstateError when a line is no host label, so nothing else can reach an ssh config."""
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        raise EstateError("the list of hosts is not ASCII") from None
+    if text and not text.endswith("\n"):
+        raise EstateError("the list of hosts does not end with a newline")
+    names = text[:-1].split("\n") if text else []
+    for number, name in enumerate(names, 1):
+        if not HOST_LABEL.fullmatch(name):
+            raise EstateError(f"line {number} of the list of hosts is no host name: {name[:70]!r}")
+    return names
 
 
 # Files.

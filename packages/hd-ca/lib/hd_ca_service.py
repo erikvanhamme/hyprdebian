@@ -9,6 +9,9 @@ root and the combined CRL file of the issuer.
     GET  /crl.pem /host.krl /user.krl /log
                      the lists and the issuance log, to anyone, without a client certificate
                      (CA-11)
+    GET  /hosts      the short names of the hosts with a valid host certificate, one per line,
+                     sorted, made from the log at each request (hd_ca.Issuer.hosts), to anyone,
+                     without a client certificate (CA-16)
     POST /renew      a renewal, for a system proven by its current machine certificate as client
                      certificate (CA-8): {"type": "machine", "csr": "<PEM>"}, the same for
                      server, or {"type": "host", "public_key": "<.pub line>"}, the same for login
@@ -245,6 +248,8 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(status, "application/json", json.dumps(value, indent=1) + "\n")
 
     def do_GET(self):
+        if self.path == "/hosts":
+            return self.hosts()
         found = OPEN_FILES.get(self.path)
         if found is None:
             return self.answer(404, {"error": "not found"})
@@ -255,6 +260,16 @@ class Handler(BaseHTTPRequestHandler):
         except FileNotFoundError:
             return self.answer(404, {"error": "not published yet"})
         self.respond(200, content_type, data)
+
+    def hosts(self):
+        """The list of hosts, made from the log now: it changes without a log entry when a
+        certificate expires."""
+        try:
+            names = self.server.issuer.hosts()
+        except Exception as error:
+            self.server.log(f"{self.client_address[0]} - the list of hosts failed: {error!r}")
+            return self.answer(500, {"error": "the issuer failed"})
+        self.respond(200, "text/plain; charset=utf-8", "".join(name + "\n" for name in names))
 
     def read_body(self):
         """The body of a POST, as JSON. Raises Refused."""

@@ -4,7 +4,9 @@
 # checks (a list replayed by a fake server is not kept, nor a list that is no list), the reload
 # after a new CRL file, and the lists that stay when the issuer cannot be reached; and after a new
 # user KRL, the end of the ssh connections whose login it revokes (REV-10): what a KRL revokes, the
-# logins of sshd, the processes that still hold them, and a connection to a real sshd ended.
+# logins of sshd, the processes that still hold them, and a connection to a real sshd ended. And the
+# list of hosts (SSH-19): taken when it changed, a host cut off gone at the next run, and the list
+# held kept when the issuer cannot be reached, answers 404 or sends a line that is no host name.
 
 import io
 import json
@@ -119,7 +121,7 @@ class TestFetch(Fetching):
         self.assertEqual(os.stat(self.path("client", "ca", "crl.pem")).st_mode & 0o777, 0o644)
         self.assertEqual(sorted(os.listdir(self.path("client", "ca"))),
                          sorted(["estate-root.pem", "host-ca.pub", "user-ca.pub", "crl.pem",
-                                 "host.krl", "user.krl", "machine"]))
+                                 "host.krl", "user.krl", "hosts", "machine"]))
 
     def test_a_replay_is_not_kept(self):
         old = {name: self.read("state", name) for name in estate.LISTS}
@@ -163,10 +165,12 @@ class TestFetch(Fetching):
         with socket.socket() as closed:
             closed.bind(("127.0.0.1", 0))
             port = closed.getsockname()[1]
+        self.write(os.path.join("client", "ca", "hosts"), b"ca\nclient\n")
         code, out = self.fetch(port=port)
         self.assertEqual(code, 0)
         self.assertIn("Kept the lists this system holds", out)
         self.assertEqual(self.lists(), before)
+        self.assertEqual(self.read("client", "ca", "hosts"), b"ca\nclient\n")
 
     def test_a_server_the_root_does_not_trust(self):
         # The issuer, checked against the root of another estate: TLS refuses it, the lists stay.
@@ -187,6 +191,75 @@ class TestFetch(Fetching):
         self.assertIn("the estate domain is not set", out)
 
 
+class TestHosts(Fetching):
+    """The list of hosts of GET /hosts, in client/ca/hosts (SSH-19)."""
+
+    def hosts_path(self):
+        return self.path("client", "ca", "hosts")
+
+    def current_lists(self, **extra):
+        files = {name: self.read("state", name) for name in estate.LISTS}
+        files.update(extra)
+        return files
+
+    def test_the_list_is_taken(self):
+        self.assertFalse(os.path.exists(self.hosts_path()))
+        code, out = self.fetch()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.read("client", "ca", "hosts"), b"ca\nclient\n")
+        self.assertEqual(os.stat(self.hosts_path()).st_mode & 0o777, 0o644)
+        self.assertIn("hosts: took the list of 2 hosts: added ca, client.", out)
+        self.assertIn("are the newest", out)
+
+    def test_the_same_list_changes_nothing(self):
+        self.assertEqual(self.fetch()[0], 0)
+        inode = os.stat(self.hosts_path()).st_ino
+        code, out = self.fetch()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(os.stat(self.hosts_path()).st_ino, inode)
+        self.assertNotIn("hosts:", out)
+
+    def test_a_host_cut_off_is_gone_at_the_next_run(self):
+        self.assertEqual(self.fetch()[0], 0)
+        self.cut_off()
+        code, out = self.fetch()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.read("client", "ca", "hosts"), b"ca\n")
+        self.assertIn("hosts: took the list of 1 host: removed client.", out)
+
+    def test_an_issuer_without_the_list_keeps_the_list_held(self):
+        self.write(os.path.join("client", "ca", "hosts"), b"ca\nclient\n")
+        fake = FakeIssuer(self, self.current_lists())
+        code, out = self.fetch(port=fake.port)
+        self.assertEqual(code, 0, out)
+        self.assertIn("answered 404, an issuer older than 2.46", out)
+        self.assertEqual(self.read("client", "ca", "hosts"), b"ca\nclient\n")
+
+    def test_no_list_held_and_none_served(self):
+        fake = FakeIssuer(self, self.current_lists())
+        code, out = self.fetch(port=fake.port)
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(self.hosts_path()))
+
+    def test_a_line_that_is_no_host_name_refuses_the_list(self):
+        self.write(os.path.join("client", "ca", "hosts"), b"ca\nclient\n")
+        for answer in (b"ca\nmeta bunker\n", b"ca\nHost *\n", b"ca\n\nclient\n", b"ca\nclient",
+                       b"ca\r\nclient\r\n", b"-ca\n", b"ca.hdtest.internal\n", b"caf\xc3\xa9\n"):
+            fake = FakeIssuer(self, self.current_lists(hosts=answer))
+            code, out = self.fetch(port=fake.port)
+            self.assertEqual(code, 1, answer)
+            self.assertIn("hosts: refused the list of https://ca.hdtest.internal/hosts, kept the list held", out)
+            self.assertEqual(self.read("client", "ca", "hosts"), b"ca\nclient\n", answer)
+
+    def test_an_empty_list(self):
+        self.write(os.path.join("client", "ca", "hosts"), b"ca\nclient\n")
+        fake = FakeIssuer(self, self.current_lists(hosts=b""))
+        code, out = self.fetch(port=fake.port)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.read("client", "ca", "hosts"), b"")
+        self.assertIn("hosts: took the list of 0 hosts: removed ca, client.", out)
+
+
 class TestStatus(Fetching):
 
     def test_status(self):
@@ -194,6 +267,12 @@ class TestStatus(Fetching):
         fetch_module.Fetch(self.anchors, self.client_config, out=out).status()
         self.assertRegex(out.getvalue(), r"crl\.pem: CRL Number \d+ \(of the root 1\)")
         self.assertRegex(out.getvalue(), r"host\.krl: krl_version \d+")
+        self.assertIn(f"{self.path('client', 'ca', 'hosts')}: none", out.getvalue())
+        self.assertEqual(self.fetch()[0], 0)
+        out = io.StringIO()
+        fetch_module.Fetch(self.anchors, self.client_config, out=out).status()
+        self.assertRegex(out.getvalue(), rf"{re.escape(self.path('client', 'ca', 'hosts'))}: 2 hosts, "
+                                         r"changed \d{4}-\d\d-\d\d \d\d:\d\d:\d\d \S+\n")
 
 
 SSHD = "/usr/sbin/sshd"

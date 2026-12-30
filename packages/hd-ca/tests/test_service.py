@@ -325,7 +325,8 @@ class TestOpenReads(Estate):
         issuance.verify(self.call("GET", "/log")[1])
 
     def test_nothing_else(self):
-        for path in ("/", "/counters", "/server/key.pem", "/../state/log", "/crl.pem?x"):
+        for path in ("/", "/counters", "/server/key.pem", "/../state/log", "/crl.pem?x", "/hosts?x",
+                     "/hosts/"):
             self.assertEqual(self.call("GET", path)[0], 404, path)
 
     @unittest.skipUnless(CURL, "no curl")
@@ -345,7 +346,102 @@ class TestOpenReads(Estate):
         context.maximum_version = ssl.TLSVersion.TLSv1_2
         with self.assertRaises(ssl.SSLError):
             self.connection(context)
+        # The thread of the connection logs the failed handshake after the client has its error.
+        deadline = time.monotonic() + 5
+        while "TLS handshake failed" not in self.out.getvalue() and time.monotonic() < deadline:
+            time.sleep(0.05)
         self.assertIn("TLS handshake failed", self.out.getvalue())
+
+
+class TestHosts(Estate):
+    """GET /hosts: the short names of the hosts with a valid host certificate (CA-16)."""
+
+    def hosts(self):
+        status, content = self.call("GET", "/hosts")
+        self.assertEqual(status, 200, content)
+        return content.decode().splitlines()
+
+    def test_the_hosts_without_a_client_certificate(self):
+        self.enrolled("dash", roles=["dash"], server=True)
+        self.enrolled("repo-dev")
+        connection = self.connection(self.context())
+        try:
+            connection.request("GET", "/hosts")
+            response = connection.getresponse()
+            content = response.read()
+        finally:
+            connection.close()
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.getheader("Content-Type"), "text/plain; charset=utf-8")
+        self.assertEqual(content, b"ca\ndash\nrepo-dev\n")
+
+    def test_a_renewed_host_once(self):
+        machine, keys = self.enrolled()
+        status, _ = self.call("POST", "/renew", {"type": "host", "public_key": keys["host"][1]},
+                              machine["machine"], keys["machine"][0])
+        self.assertEqual(status, 200)
+        self.assertEqual(len([entry for entry in self.log() if entry.get("type") == "host"
+                              and entry["name"] == f"client.{DOMAIN}"]), 2)
+        self.assertEqual(self.hosts(), ["ca", "client"])
+
+    def test_a_host_cut_off_is_left_out(self):
+        self.enrolled("build", roles=["buildserver"], upload=True)
+        self.enrolled()
+        self.assertEqual(self.hosts(), ["build", "ca", "client"])
+        self.assertEqual(self.ask("cut-off", {"name": f"build.{DOMAIN}"})[0], 200)
+        self.assertEqual(self.hosts(), ["ca", "client"])
+
+    def test_a_host_key_in_the_host_krl_is_left_out(self):
+        _, keys = self.enrolled()
+        self.issuer.revoke_key(keys["host"][1], "console")
+        self.assertEqual(self.hosts(), ["ca"])
+
+    def test_the_keys_of_the_owner_and_the_upload_certificates_are_left_out(self):
+        _, fido = self.ssh_key("fido-a")
+        self.assertEqual(self.ask("enrol-key", {"key_id": "rsq@fido-a", "public_key": fido})[0], 200)
+        self.enrolled("build", roles=["buildserver"], upload=True)
+        types = {entry["type"] for entry in self.log() if entry["event"] == "issue"}
+        self.assertLessEqual({"login", "upload", "host", "machine", "server"}, types)
+        self.assertEqual(self.hosts(), ["build", "ca"])
+
+    def test_an_expired_host_certificate_is_left_out(self):
+        self.enrolled("old")
+        # 13 weeks later the host certificates of ca and old have expired; new is enrolled then.
+        later = time.time() + 13 * WEEK
+        issuer = hd_ca.Issuer(self.path("state"), clock=lambda: later)
+        fields = {"name": f"new.{DOMAIN}", "roles": [], "replace": False, "machine": new_key()[1],
+                  "server": None, "host": self.ssh_key("new-host")[1], "upload": None}
+        issuer.request(ca_request.new("enrol", fields, now=int(later)), self.manager)
+        self.assertEqual(issuer.hosts(), ["new"])
+        self.assertEqual(self.hosts(), ["ca", "new", "old"])
+        server = hd_ca_service.Server(("127.0.0.1", 0), issuer, dict(CONFIG, manager_keys=[self.manager_public]),
+                                      self.path("state", "server"), out=io.StringIO())
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port = server.server_address[1]
+        self.assertEqual(self.hosts(), ["new"])
+
+    def test_only_host_labels(self):
+        # A host entry in the log with principals the issuer never signs: only a host label is
+        # taken, never a name that could carry anything else into an ssh config.
+        chain = self.issuer.chain()
+        entry = [entry for entry in chain.entries if entry.get("type") == "host"][0]
+        fields = {key: value for key, value in entry.items() if key not in issuance.FIELDS}
+        fields.update(serial="1", key="SHA256:" + "C" * 43, name=f"odd.{DOMAIN}",
+                      principals=[f"odd.{DOMAIN}", "Odd", "odd\nHost *", "-odd", "odd-host"])
+        with self.issuer.locked():
+            self.issuer._append(chain, "issue", fields)
+        self.assertEqual(self.hosts(), ["ca", "odd-host"])
+
+    def test_a_log_that_cannot_be_read(self):
+        with open(self.path("state", "log"), "ab") as f:
+            f.write(b'{"cut off')
+        status, content = self.call("GET", "/hosts")
+        self.assertEqual(status, 500)
+        self.assertIn("the list of hosts failed", self.out.getvalue())
 
 
 class TestRenewal(Estate):
