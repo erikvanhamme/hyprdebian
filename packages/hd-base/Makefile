@@ -143,9 +143,11 @@
 #                                             ca_request.py, the format of
 #                                             the manager requests to
 #                                             hd-ca and their signatures,
-#                                             and estate.py, the anchors
-#                                             of the estate, its lists and
-#                                             the issuer
+#                                             estate.py, the anchors of
+#                                             the estate, its lists and
+#                                             the issuer, and sources.py,
+#                                             the apt sources and the
+#                                             suite of HyprDebian
 #                 /etc/...                    the files in etc/, at the
 #                                             same path, 0755 when they are
 #                                             executable, 0440 for the

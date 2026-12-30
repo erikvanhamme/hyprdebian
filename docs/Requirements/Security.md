@@ -101,7 +101,7 @@ These hold across every area; the ADRs of §20 record the ones that need a reaso
 
 - **DOM-1** [2.0] The estate domain is the key `domain` of `hd-network` in `/etc/hyprdebian/config.json`, next to `interfaces` and `bridges`, never in package files. `hd_network.py` checks it (a valid domain name, lower case) and keeps it when it rewrites the key.
 - **DOM-2** [2.0] The installer sets it through the hd-network tools; its default answer stays the one in `scripts/defaults.sh`. On upgrade the postinst of hd-base fills it once from `hostname -d` when it is missing; after that the config is the source.
-- **DOM-3** [2.0] The anchors switch on estate mode, not the domain: until enrolment has installed `/etc/hyprdebian/ca/estate-root.pem`, no estate ssh config, apt `CAInfo`/`CRLFile`, https `hyprdebian.sources` or estate URL is written, and the system behaves as 1.x, even with a domain (ticket 15). Accepted: once a manager is enrolled, a plain ssh from it to a host not yet enrolled is refused; `enrol` still reaches it with its temporary `known_hosts`.
+- **DOM-3** [2.0] The anchors switch on estate mode, not the domain: until enrolment has installed `/etc/hyprdebian/ca/estate-root.pem`, no estate ssh config, apt `CAInfo`/`CRLFile`, https `hyprdebian.sources` or estate URL is written, and the system behaves as a system outside an estate, even with a domain (ticket 15). Accepted: once a manager is enrolled, a plain ssh from it to a host not yet enrolled is refused; `enrol` still reaches it with its temporary `known_hosts`.
 - **DOM-4** [2.0] Every estate HTTPS service is reached only by the full name of its machine: `https://repo.<domain>/` (with the ISO under `/iso/`), `https://repo-dev.<domain>/`, `https://dash.<domain>/`, `https://ca.<domain>/`. No aliases, no short names, no IP addresses.
 - **DOM-5** [2.0] `hd-agent` and `hd-manager` build their default URL from the domain; the domain leaves their `defaults.json`.
 - **DOM-6** [2.0] ssh certificates carry the short and the full host name as principals; X.509 certificates carry only the full name.
@@ -322,7 +322,7 @@ One command for a new install and a 1.x machine alike; `--address` when DNS does
 ### What carries over from 1.x
 
 - **ENR-10** [2.0] Only the Secure Boot keys, untouched on their machine; the dashboard pins them from the first 2.0 report. The host keys are replaced; the old repository key is replaced by the pushed keyring; the token is deleted by the 2.0 postinst of hd-agent; `known_hosts` entries are ignored for estate hosts and not cleaned up.
-- **ENR-11** [2.0] The 1.x `hd-link-repo` and `local-testvm/` keep working on a system without the anchors (DOM-3).
+- **ENR-11** [2.0] Without the anchors, `hd-link-repo` of 2.x shows the source and switches nothing; the 1.x baseline of `local-testvm/` runs the packages of 1.x (DOM-3).
 
 ### Lists by hand
 

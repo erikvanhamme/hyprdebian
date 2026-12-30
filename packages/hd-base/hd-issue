@@ -9,8 +9,9 @@ so the banner has the host key that sshd has now.
 
 The banner is "HyprDebian <version> · <suite> · <tty>": the version of HyprDebian from
 /etc/hyprdebian/version.json, the suite of the HyprDebian packages from their apt source, and the
-console. A system that is not linked to a HyprDebian repository, as after an installation, has
-no such source; then the suite is the first one of the Debian source. Below it is
+console. A system that is not linked to a HyprDebian repository, as after an installation or a
+standalone system, has no such source; then the suite is the first one of the Debian source, from
+the module sources of the Python package hyprdebian, which hd-link-repo uses too. Below it is
 "Host key SHA256:<fingerprint> (ED25519)", the fingerprint of the Ed25519 host key of sshd as
 ssh-keygen -l shows it, 43 characters after SHA256: on one line, without the randomart, so it can
 be compared with that of ssh-keyscan before the first ssh connection. agetty replaces \\e{...}
@@ -29,14 +30,16 @@ import binascii
 import hashlib
 import json
 import os
-import re
 import sys
 import tempfile
 
+sys.dont_write_bytecode = True
+from hyprdebian import sources  # noqa: E402
+
 ISSUE = "/etc/issue"
 VERSION = "/etc/hyprdebian/version.json"
-SOURCES = "/etc/apt/sources.list.d/hyprdebian.sources"
-DEBIAN_SOURCES = "/etc/apt/sources.list.d/debian.sources"
+SOURCES = sources.SOURCES
+DEBIAN_SOURCES = sources.DEBIAN_SOURCES
 HOST_KEY = "/etc/ssh/ssh_host_ed25519_key.pub"
 HOST_KEY_TYPE = "ssh-ed25519"
 UNKNOWN = "unknown"
@@ -54,26 +57,10 @@ def version():
         return UNKNOWN
 
 
-def first_suite(path):
-    """The first suite of an apt source in the deb822 format, or None."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                match = re.match(r"Suites:\s*(\S+)", line)
-                if match:
-                    return match.group(1)
-    except OSError:
-        pass
-    return None
-
-
 def suite():
-    """The suite of the HyprDebian packages, or else the first suite of Debian."""
-    for path in (SOURCES, DEBIAN_SOURCES):
-        value = first_suite(path)
-        if value:
-            return value
-    return UNKNOWN
+    """The suite of the HyprDebian packages, or else the first suite of Debian, as hd-link-repo
+    shows it too."""
+    return sources.suite(SOURCES, DEBIAN_SOURCES) or UNKNOWN
 
 
 def fingerprint(path=None):

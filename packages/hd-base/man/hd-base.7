@@ -64,9 +64,9 @@ of hd-desktop in a Hyprland session and with
 .B systemctl
 otherwise,
 .BR hd-link-repo (8),
-which switches the HyprDebian repository and suite of apt, in an estate
-between repo and repo-dev of the domain, and without one copies the
-repository key with scp as the user who ran sudo,
+which shows the HyprDebian repository and suite of apt and, in an estate,
+switches between repo and repo-dev of the domain and the suite; without the
+anchors of an estate it refuses every switch,
 .BR hd-firmware (8),
 which finds and installs the firmware packages that the hardware needs,
 .BR hd-harden (8),
@@ -646,8 +646,8 @@ Writes the login banner in
 .IR /etc/issue .
 .TP
 .I /usr/sbin/hd-link-repo
-Switches the HyprDebian repository and suite of apt, and copies the
-repository key over scp.
+Shows the HyprDebian repository and suite of apt, and switches them in an
+estate.
 .TP
 .I /usr/sbin/hd-network-render
 .TQ
@@ -885,6 +885,15 @@ and
 .BR hd-cert-renew (8)
 import as
 .BR hyprdebian.estate .
+.TP
+.I /usr/lib/python3/dist\-packages/hyprdebian/sources.py
+The apt sources and the suite of HyprDebian: that of the HyprDebian source, or
+else the first suite of the Debian source, which
+.BR hd-issue (8)
+and
+.BR hd-link-repo (8)
+import as
+.BR hyprdebian.sources .
 .TP
 .I /run/hd\-work.lock
 The work lock.

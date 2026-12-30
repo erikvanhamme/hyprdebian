@@ -1,7 +1,7 @@
 ## Introduction
 The package `hd-base` depends on the packages that every hyprdebian system has, so that they are installed with it and stay installed. Besides the settings below, a package it pulls in is set up the way that package does it.
 
-It installs `hd-up`, which upgrades the system after a ZFS snapshot, by hand and every week, `hd-rollback`, which undoes an upgrade from the recovery rows of the boot menu, `hd-reboot-check`, which tells whether a reboot is needed, as after a new kernel, `hd-reboot` and `hd-poweroff`, which reboot and power off the system on a desktop and without one, `hd-issue`, which writes the login banner, `hd-link-repo`, which switches the HyprDebian repository and suite of apt and copies the repository key with scp, `hd-firmware`, which finds and installs the firmware packages that the hardware needs, `hd-harden`, which hardens the SSH server and the `~/.ssh` of the users, the kernel, the home directories and the firewall and sets the recovery password, `hd-zfs-passphrase`, which changes the passphrase of an encrypted ZFS pool, `hd-zfs-load-keys`, which loads the pool keys of the data pools at boot, see [Pool keys](#pool-keys), `hd-revocation-fetch` and `hd-cert-renew`, which fetch the revocation lists and renew the certificates of the Estate CA on a system in an estate, see [Estate anchors and timers](#estate-anchors-and-timers), `hd-enrol-system`, the system's half of an enrolment, which `hd-manager enrol` copies to the system and runs there, see [Enrolment](#enrolment), the files that new users get in their home directory, from `/etc/skel`, with `hd-sync-skel`, which brings them into an existing home directory, and a few settings of the system. The files of the package are in `etc/` and `usr/` in this repository, at the path they are installed to; those in `etc/` are conffiles.
+It installs `hd-up`, which upgrades the system after a ZFS snapshot, by hand and every week, `hd-rollback`, which undoes an upgrade from the recovery rows of the boot menu, `hd-reboot-check`, which tells whether a reboot is needed, as after a new kernel, `hd-reboot` and `hd-poweroff`, which reboot and power off the system on a desktop and without one, `hd-issue`, which writes the login banner, `hd-link-repo`, which shows the HyprDebian repository and suite of apt and switches them in an estate, `hd-firmware`, which finds and installs the firmware packages that the hardware needs, `hd-harden`, which hardens the SSH server and the `~/.ssh` of the users, the kernel, the home directories and the firewall and sets the recovery password, `hd-zfs-passphrase`, which changes the passphrase of an encrypted ZFS pool, `hd-zfs-load-keys`, which loads the pool keys of the data pools at boot, see [Pool keys](#pool-keys), `hd-revocation-fetch` and `hd-cert-renew`, which fetch the revocation lists and renew the certificates of the Estate CA on a system in an estate, see [Estate anchors and timers](#estate-anchors-and-timers), `hd-enrol-system`, the system's half of an enrolment, which `hd-manager enrol` copies to the system and runs there, see [Enrolment](#enrolment), the files that new users get in their home directory, from `/etc/skel`, with `hd-sync-skel`, which brings them into an existing home directory, and a few settings of the system. The files of the package are in `etc/` and `usr/` in this repository, at the path they are installed to; those in `etc/` are conffiles.
 
 It also holds the parts that every hyprdebian system shares, each with a page of its own:
 - [hd-config](hd-config.md): the hyprdebian configuration in `/etc/hyprdebian/config.json`, where hyprdebian packages keep their settings, and that of each user in `~/.config/hyprdebian/config.json`, with `hd-config-update` and `hd-config-remove`;
@@ -60,6 +60,7 @@ packages/hd-base/lib/hyprdebian/job.py
 packages/hd-base/lib/hyprdebian/work.py
 packages/hd-base/lib/hyprdebian/issuance.py
 packages/hd-base/lib/hyprdebian/ca_request.py
+packages/hd-base/lib/hyprdebian/sources.py
 packages/hd-base/etc/skel/.bash_aliases
 packages/hd-base/etc/skel/.config/nano/nanorc
 packages/hd-base/etc/profile.d/local-bin-path.sh
@@ -129,7 +130,7 @@ The installer starts from the minimal base of Debian, the `minbase` variant of d
 | hyprdebian | `python3` and `sudo`, for `hd-up`; `python3-jinja2`, for `hd-link-repo`, `hd-harden` and `hd-network-render`; `kbd`, for Num Lock on the console; `kmod`, for `hd-firmware`; `libmd4c0`, `libstdc++6`, `libgcc-s1` and `libc6`, for `hd-mdview`, and `libcrypt1`, for `hd-recovery-check`, which `dpkg-shlibdeps` finds. |
 | Init | `systemd`, also for the network, `systemd-sysv` and `udev`. |
 | Secure Boot | `openssl`, `efitools` and `sbsigntool`, which make the keys, enroll them and sign EFI files with them; see [hd-secboot](hd-secboot.md). |
-| Remote access and firewall | `openssh-server` and `openssh-client`, the ssh server and client, which `openssh-server` no longer pulls in, and with which `hd-link-repo` copies the repository key; `kitty-terminfo` so that the kitty terminal works over ssh; `ufw`, the firewall; `curl`, the one download tool of HyprDebian, as for the live ISO from the repository, chosen over wget, see [ADR 0013](../adr/0013-curl-not-wget.md). |
+| Remote access and firewall | `openssh-server` and `openssh-client`, the ssh server and client, which `openssh-server` no longer pulls in; `kitty-terminfo` so that the kitty terminal works over ssh; `ufw`, the firewall; `curl`, the one download tool of HyprDebian, as for the live ISO from the repository, chosen over wget, see [ADR 0013](../adr/0013-curl-not-wget.md). |
 | Network | `iproute2` and `iputils-ping`, with `linux-sysctl-defaults`, which lets every user ping; `netbase`. |
 | ZFS | `zfs-dkms` or the prebuilt ZFS module of a HyprDebian kernel, `zfs-modules` of [hd-kernel](hd-kernel.md); `zfsutils-linux` and `zfs-initramfs`; `zfs-zed`, the event daemon that reports pool errors, resilvers and scrubs; `initramfs-tools` for the initrd, and `zstd` to compress it. DKMS builds the ZFS module with the compiler that the kernel headers bring along; there is no `build-essential`. |
 | Boot | `efibootmgr` for the boot entries of the firmware. |
@@ -278,15 +279,21 @@ sudo hd-issue
 
 ## hd-link-repo
 ```
-hd-link-repo [--dev | --no-dev] [--suite trixie|unstable]     in an estate
-hd-link-repo [<url>] [--suite trixie|unstable]                without the anchors
+hd-link-repo [--dev | --no-dev] [--suite trixie|unstable]
 ```
 
-`hd-link-repo` links the system to a HyprDebian repository, the one apt gets the hd-* packages from, and to a suite of it. Without arguments it shows the current repository and suite, from `/etc/apt/sources.list.d/hyprdebian.sources`.
+`hd-link-repo` links the system to a HyprDebian repository of its estate, the one apt gets the hd-* packages from, and to a suite of it. Without arguments it shows the current repository, from `/etc/apt/sources.list.d/hyprdebian.sources`, and the suite as `hd-issue` finds it: that of that source, or else the first suite of `/etc/apt/sources.list.d/debian.sources`; both use `suite()` of `lib/hyprdebian/sources.py`, so the two commands agree. A system without a HyprDebian source shows `Repository: none`. Showing needs no root.
 
 ### In an estate
-On a system with the estate root in `/etc/hyprdebian/ca`, `hd-link-repo` copies nothing and takes no URL (BLD-4): it switches locally between `https://repo.<domain>/` and `https://repo-dev.<domain>/` of the estate domain, the key `hd-network` of `/etc/hyprdebian/config.json`, and the suite. `--dev` switches to `repo-dev`, `--no-dev` to `repo`, and without either it keeps the one the source has; a source of another URL, as one left from 1.x, becomes `repo`. The keyring is the one that enrolment pushed or that [hd-archive-keyring](hd-archive-keyring.md) installed, `/usr/share/keyrings/hd-archive-keyring.pgp` for `repo` and `hd-dev-archive-keyring.pgp` for `repo-dev`, which `Signed-By` of the source names; without it it stops. A switch writes the apt source and `/etc/apt/apt.conf.d/60hyprdebian-estate` from the template `hyprdebian-estate.apt.conf.j2`, with `Acquire::https::<host>::CAInfo` set to the estate root and `CRLFile` to `/etc/hyprdebian/ca/crl.pem` for both names, so apt trusts only the estate root for them and refuses a revoked server certificate; a public certificate for those names is worthless to apt. Then it checks the source and puts the old files back when that fails, as below. A URL is refused.
+On a system with the estate root in `/etc/hyprdebian/ca`, `hd-link-repo` copies nothing and takes no URL (BLD-4): it switches locally between `https://repo.<domain>/` and `https://repo-dev.<domain>/` of the estate domain, the key `hd-network` of `/etc/hyprdebian/config.json`, and the suite. `--dev` switches to `repo-dev`, `--no-dev` to `repo`, and without either it keeps the one the source has; a source of another URL, as one left from 1.x, becomes `repo`. The keyring is the one that enrolment pushed or that [hd-archive-keyring](hd-archive-keyring.md) installed, `/usr/share/keyrings/hd-archive-keyring.pgp` for `repo` and `hd-dev-archive-keyring.pgp` for `repo-dev`, which `Signed-By` of the source names; without it it stops. A URL is refused. A switch:
+1. writes `/etc/apt/apt.conf.d/60hyprdebian-estate` from the template `hyprdebian-estate.apt.conf.j2`, with `Acquire::https::<host>::CAInfo` set to the estate root and `CRLFile` to `/etc/hyprdebian/ca/crl.pem` for both names, so apt trusts only the estate root for them and refuses a revoked server certificate; a public certificate for those names is worthless to apt;
+2. writes the apt source from the jinja2 template `/usr/share/hd-base/templates/hyprdebian.sources.j2`;
+3. updates the package lists of that source alone, and puts the old files back when that fails;
+4. updates all package lists, and writes the login banner again with `hd-issue`, which shows the suite.
+
+It does not upgrade the packages; run `hd-up` for that. Run it with sudo to switch.
 ```
+hd-link-repo
 sudo hd-link-repo --dev
 sudo hd-link-repo --no-dev --suite trixie
 ```
@@ -294,25 +301,14 @@ sudo hd-link-repo --no-dev --suite trixie
 Enrolment writes the same files with `hd-enrol-system install`, see [Enrolment](#enrolment).
 
 ### Without the anchors
-On a system without the estate root it works as in 1.x (ENR-11), and `--dev` and `--no-dev` are refused. With a URL it switches to the repository there, and with `--suite` to another suite; what is left out stays as it is. A switch:
-1. with a URL, also the URL of the current repository, copies the repository key with scp from `/var/lib/hd-repo/hyprdebian-archive-keyring.pgp` on the host of the URL, where `hd-repo-update` of [hd-repo](hd-repo.md) of 1.x exports it, and stops when that fails, with nothing changed. The key replaces `/usr/share/keyrings/hd-archive-keyring.pgp`;
-2. with only `--suite`, keeps the key on the system and copies nothing, and stops when the system has no key yet: then give the URL;
-3. writes the apt source from the jinja2 template `/usr/share/hd-base/templates/hyprdebian.sources.j2`;
-4. updates the package lists of that source alone, and puts the old source and key back when that fails;
-5. updates all package lists, and writes the login banner again with `hd-issue`, which shows the suite.
-
-scp runs as the user who ran sudo, from `SUDO_USER`, and logs in under that same name, so that user needs an ssh login on the repository host. The ssh keys, the ssh config and the `known_hosts` of that user apply, and ssh asks about an unknown host key as it always does; `hd-link-repo` adds no options. The host of the URL is a name or an address, an IPv6 address in brackets, without a user. The key never comes over HTTP, only the package lists and the packages, which it checks, so someone who can change that traffic cannot hand the system a key of their own; see `docs/adr/0005-repository-key-over-scp.md`. A repository of hd-repo 0.8 or later exports no key: a system links to it by its enrolment, see [In an estate](#in-an-estate).
-
-It does not upgrade the packages; run `hd-up` for that. Run it with sudo to switch. Run as root without sudo, a switch with a URL stops: root does not log in over ssh.
+On a system without the estate root, a [standalone system](../HyprDebian/Glossary.md) or one that is not enrolled yet, `hd-link-repo` only shows the source (ENR-11). A URL, `--suite`, `--dev` and `--no-dev` are refused before anything changes, also without root:
 ```
-hd-link-repo
-sudo hd-link-repo http://repo.example/ --suite unstable
-sudo hd-link-repo --suite trixie
+Error: There is no estate root in /etc/hyprdebian/ca: the system is not in an estate, and hd-link-repo switches only between the repositories of an estate.
 ```
 
-There is no rollover to another key: a new key means a new repository, linked with `sudo hd-link-repo <url>` again. Systems linked before hd-base 1.136 downloaded the key over HTTP and keep it until `sudo hd-link-repo <url>` is run on them once; nothing migrates them.
+A system gets its repository and its keyring with its enrolment; a standalone system has neither, and gets its hd-\* packages from a live ISO.
 
-The repository signs its indices again every day, and each `Release` file is valid for 7 days. When it is not signed again in time, `apt-get update` fails for the HyprDebian source, so `hd-up` and the upgrade jobs fail until it is; see [hd-repo](hd-repo.md#signing-again-every-day). The tests in `packages/hd-base/tests/test_link_repo.py` cover, without the anchors, when the key is copied, kept or refused, and that a failed scp or check changes nothing; in an estate, the switch between `repo` and `repo-dev` without scp, the apt settings for both names, a refused URL, and the files put back after a failed check.
+The repository signs its indices again every day, and each `Release` file is valid for 7 days. When it is not signed again in time, `apt-get update` fails for the HyprDebian source, so `hd-up` and the upgrade jobs fail until it is; see [hd-repo](hd-repo.md#signing-again-every-day). The tests in `packages/hd-base/tests/test_link_repo.py` cover, without the anchors, what it shows, with a source, without one and without any, the same suite as `hd-issue`, and that every switch is refused and changes no file; in an estate, the switch between `repo` and `repo-dev`, the apt settings for both names, a refused URL, and the files put back after a failed check.
 
 ## hd-harden
 ```
@@ -454,7 +450,7 @@ Services are enabled on their installation as on Debian: a package that comes wi
 | `/usr/bin/hd-reboot`, `/usr/bin/hd-poweroff` | Reboot and power off the system. |
 | `/usr/bin/hd-sync-skel` | Brings the files of `/etc/skel` into the home directory. |
 | `/usr/sbin/hd-issue` | Writes the login banner in `/etc/issue`. |
-| `/usr/sbin/hd-link-repo` | Switches the HyprDebian repository and suite of apt. |
+| `/usr/sbin/hd-link-repo` | Shows the HyprDebian repository and suite of apt, and switches them in an estate. |
 | `/usr/sbin/hd-firmware` | Finds and installs the firmware packages that the hardware needs. |
 | `/usr/sbin/hd-harden` | Hardens the SSH server, the kernel, the home directories and the firewall, and sets the recovery password. |
 | `/usr/sbin/hd-zfs-passphrase` | Changes the passphrase of an encrypted ZFS pool. |
@@ -566,7 +562,7 @@ Every request has `kind`, `time`, when it was signed, a Unix timestamp, and `non
 The tests in `packages/hd-base/tests/test_ca_request.py` check the fields of every kind and sign requests with test keys that they make in a temporary directory, also one in the namespace of the jobs.
 
 ## Estate anchors and timers
-A system is in the estate once the anchors are in `/etc/hyprdebian/ca`: enrolment from a manager installs them, and `hd-ca init` on `ca`. The X.509 root of the Estate CA, `estate-root.pem`, switches estate mode on, not the estate domain; without it the system behaves as 1.x, also with a domain. Next to it are the combined CRL file `crl.pem`, the KRLs `host.krl` and `user.krl`, and `host-ca.pub` and `user-ca.pub`, each with the online and then the standby ssh CA key, all readable by everyone; the machine key and certificate are in `machine/`, root 0600. The server key and certificate of a role are in the folder of the service that uses them, readable by it alone: `/var/lib/hd-ca/server` of `hd-ca.service` on `ca`, `/etc/hyprdebian/ca/server`, root 0700, for the other roles.
+A system is in the estate once the anchors are in `/etc/hyprdebian/ca`: enrolment from a manager installs them, and `hd-ca init` on `ca`. The X.509 root of the Estate CA, `estate-root.pem`, switches estate mode on, not the estate domain; without it the system behaves as a system outside an estate, also with a domain. Next to it are the combined CRL file `crl.pem`, the KRLs `host.krl` and `user.krl`, and `host-ca.pub` and `user-ca.pub`, each with the online and then the standby ssh CA key, all readable by everyone; the machine key and certificate are in `machine/`, root 0600. The server key and certificate of a role are in the folder of the service that uses them, readable by it alone: `/var/lib/hd-ca/server` of `hd-ca.service` on `ca`, `/etc/hyprdebian/ca/server`, root 0700, for the other roles.
 
 Two timers of hd-base work with them. They are enabled on every system, but their services have a `ConditionPathExists` on the root, and the commands check it too, so they do nothing until the anchors are installed.
 

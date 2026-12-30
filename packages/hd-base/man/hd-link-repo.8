@@ -6,22 +6,23 @@ hd-link-repo \- switch the HyprDebian repository of apt
 .RB [ \-\-dev " | " \-\-no\-dev ]
 .RB [ \-\-suite
 .IR suite ]
-.br
-.B hd-link-repo
-.RI [ url ]
-.RB [ \-\-suite
-.IR suite ]
 .SH DESCRIPTION
 .B hd-link-repo
-links the system to a HyprDebian repository, the one apt gets the hd-*
-packages from, and to a suite of it.
-Without arguments it shows the current repository and suite, from
-.IR /etc/apt/sources.list.d/hyprdebian.sources .
+links the system to a HyprDebian repository of its estate, the one apt gets
+the hd-* packages from, and to a suite of it.
+Without arguments it shows the current repository, from
+.IR /etc/apt/sources.list.d/hyprdebian.sources ,
+and the suite, as
+.BR hd-issue (8)
+finds it: that of that source, or else the first suite of the Debian source
+.IR /etc/apt/sources.list.d/debian.sources .
+A system without a HyprDebian source shows
+.BR "Repository: none" .
+Showing needs no root.
 .SS In an estate
 On a system with the estate root
 .IR /etc/hyprdebian/ca/estate\-root.pem ,
-it copies nothing and takes no
-.IR url :
+it copies nothing and takes no URL:
 it switches between
 .BI https://repo. domain /
 and
@@ -53,65 +54,20 @@ for
 which
 .B Signed\-By
 of the source names; without it, it stops.
-A switch writes the apt source and
+A switch:
+.IP 1. 4
+writes
 .IR /etc/apt/apt.conf.d/60hyprdebian\-estate ,
 with which apt trusts only the estate root for both names
 .RB ( CAInfo )
 and checks the CRL file of the Estate CA
 .RB ( CRLFile ),
-then checks the source and puts the old files back when that fails, and
-updates the package lists and the login banner, as below.
-.SS Without the anchors
-On a system without the estate root it works as in 1.x, and
-.B \-\-dev
-and
-.B \-\-no\-dev
-are refused.
-With a
-.I url
-it switches to the repository there, and with
-.B \-\-suite
-to another suite; what is left out stays as it is.
-A switch:
-.IP 1. 4
-with a
-.IR url ,
-also the URL of the current repository, copies the repository key with
-.BR scp (1)
-from
-.I /var/lib/hd-repo/hyprdebian\-archive\-keyring.pgp
-on the host of the
-.IR url ,
-where
-.B hd-repo-update
-of 1.x exports it, and stops when that fails, with nothing changed.
-A repository of hd-repo 0.8 or later exports no key: a system links to it by
-its enrolment.
-scp runs as the user who ran
-.BR sudo (8),
-from
-.BR SUDO_USER ,
-and logs in under that same name, so that user needs an ssh login on the
-repository host.
-The ssh keys, the ssh config and the
-.I known_hosts
-of that user apply, and ssh asks about an unknown host key as it always
-does; hd-link-repo adds no options.
-The key replaces
-.IR /usr/share/keyrings/hd\-archive\-keyring.pgp ;
-.IP 2. 4
-with only
-.BR \-\-suite ,
-keeps the key on the system and copies nothing, and stops when the system has
-no key yet: then give the
-.IR url ;
-.IP 3. 4
-writes the apt source from the template
+and the apt source from the template
 .IR /usr/share/hd-base/templates/hyprdebian.sources.j2 ;
-.IP 4. 4
-updates the package lists of that source alone, and puts the old source and
-key back when that fails;
-.IP 5. 4
+.IP 2. 4
+updates the package lists of that source alone, and puts the old files back
+when that fails;
+.IP 3. 4
 updates all package lists, and writes the login banner again with
 .BR hd-issue (8),
 which shows the suite.
@@ -122,23 +78,22 @@ for that.
 Run it with
 .B sudo
 to switch.
-Run as root without sudo, a switch with a
-.I url
-stops: root does not log in over ssh.
+.SS Without the anchors
+On a system without the estate root, such as a standalone system or one that
+is not enrolled yet, it only shows the source.
+A URL,
+.BR \-\-suite ,
+.B \-\-dev
+and
+.B \-\-no\-dev
+are refused before anything changes, with:
 .PP
-The key never comes over HTTP, only the package lists and the packages, which
-it checks: someone who can change that traffic cannot hand the system a key of
-their own.
-There is no rollover to another key: a new key means a new repository, linked
-with
-.B hd-link-repo
-.I url
-again.
-Systems linked before hd-base 1.136 downloaded the key over HTTP and keep it
-until
-.B hd-link-repo
-.I url
-is run on them once.
+.RS
+There is no estate root in /etc/hyprdebian/ca: the system is not in an
+estate, and hd-link-repo switches only between the repositories of an estate.
+.RE
+.PP
+A system gets its repository with its enrolment.
 .SH OPTIONS
 .TP
 .BR \-\-dev ", " \-\-no\-dev
@@ -147,14 +102,6 @@ In an estate: switch to
 or to
 .B repo
 of the estate domain.
-.TP
-.I url
-Without the anchors of an estate: the URL of the repository, starting with
-.B http://
-or
-.BR https:// .
-Its host is a name or an address, an IPv6 address in brackets, without a
-user; a port and a path may follow.
 .TP
 .BR \-s ", " \-\-suite " " \fIsuite\fR
 The suite of the hd-* packages:
@@ -165,8 +112,8 @@ or
 .BR \-h ", " \-\-help
 Show a short help and exit.
 .SH EXIT STATUS
-0 when the repository and suite were shown or switched, 1 when the switch
-failed, with the old source and key in place, and 2 for wrong arguments.
+0 when the repository and suite were shown or switched, 1 when the switch was
+refused or failed, with the old files in place, and 2 for wrong arguments.
 .SH EXAMPLES
 In an estate, switch to the dev repository, and back to the repository and to
 trixie:
@@ -186,16 +133,7 @@ hd-link-repo
 .fi
 .RE
 .PP
-Switch to another repository, and to unstable, copying its key as the user
-who runs sudo:
-.PP
-.RS
-.nf
-sudo hd-link-repo http://repo.example/ \-\-suite unstable
-.fi
-.RE
-.PP
-Switch to trixie, keeping the repository and its key:
+In an estate, switch to trixie, keeping the repository:
 .PP
 .RS
 .nf
@@ -206,6 +144,10 @@ sudo hd-link-repo \-\-suite trixie
 .TP
 .I /etc/apt/sources.list.d/hyprdebian.sources
 The apt source of the HyprDebian repository.
+.TP
+.I /etc/apt/sources.list.d/debian.sources
+The apt source of Debian, whose first suite is shown without a HyprDebian
+source.
 .TP
 .I /usr/share/keyrings/hd\-archive\-keyring.pgp
 The signing key of the repository, which the source names in
@@ -220,19 +162,12 @@ In an estate, the apt settings of the repositories of the estate, from
 .TP
 .I /etc/hyprdebian/ca/estate\-root.pem
 The estate root, which switches estate mode on.
-.SH ENVIRONMENT
-.TP
-.B SUDO_USER
-The user who copies the key with scp, set by
-.BR sudo (8).
 .SH SEE ALSO
 .BR hd-archive-keyring (7),
 .BR hd-base (7),
 .BR hd-issue (8),
 .BR hd-up (1),
 .BR hd-repo (7),
-.BR hd-repo-update (1),
-.BR scp (1),
 .BR sources.list (5)
 .SH AUTHOR
 Erik Van Hamme <erik.vanhamme@gmail.com>

@@ -7,10 +7,13 @@ import importlib.util
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
-HD_ISSUE = os.path.join(os.path.dirname(__file__), '..', 'hd-issue')
+HERE = os.path.dirname(__file__)
+sys.path.insert(0, os.path.join(HERE, '..', 'lib'))
+HD_ISSUE = os.path.join(HERE, '..', 'hd-issue')
 
 
 def load_hd_issue():

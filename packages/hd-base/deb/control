@@ -49,9 +49,9 @@ Description: HyprDebian base system
  After a login it shows the HyprDebian banner and the state of the system:
  the pools, the RAID arrays and the failed units. Above the login prompt it
  shows the version and the suite, written in
- /etc/issue by hd-issue. hd-link-repo switches the HyprDebian repository and
- suite that apt gets the hd-* packages from, and copies the repository key
- with scp. hd-harden hardens the SSH
+ /etc/issue by hd-issue. hd-link-repo shows the HyprDebian repository and
+ suite that apt gets the hd-* packages from, and in an estate switches
+ between repo and repo-dev and the suite. hd-harden hardens the SSH
  server, the kernel, the home directories and the firewall, each on request.
  .
  It keeps the hyprdebian configuration in /etc/hyprdebian/config.json, where
