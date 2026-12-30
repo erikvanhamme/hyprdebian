@@ -3,7 +3,7 @@ Version: @VERSION@
 Architecture: all
 Maintainer: Erik Van Hamme <erik.vanhamme@gmail.com>
 Installed-Size: @INSTALLED_SIZE@
-Depends: python3, openssl (>= 3.4), openssh-client, age, systemd, hd-base (>= 2.2)
+Depends: python3, openssl (>= 3.4), openssh-client, age, systemd, hd-base (>= 2.43)
 Section: admin
 Priority: optional
 Description: HyprDebian issuer of the Estate CA
@@ -16,8 +16,8 @@ Description: HyprDebian issuer of the Estate CA
  .
  hd-ca.service serves it over HTTPS on port 443, TLS 1.3 only: the lists and
  the log to anyone, renewals to systems proven by their machine certificate,
- and enrolments, cut-offs and revocations on requests signed by a manager
- key. hd-ca init sets it up on a fresh ca from the export of a session of
+ session certificates on a touch of a FIDO2 key of the owner, and
+ enrolments, cut-offs and revocations on requests signed by a manager key. hd-ca init sets it up on a fresh ca from the export of a session of
  the offline vault, which the vault is never opened on ca for.
  .
  The command hd-ca vault does the steps of a session of the offline vault,

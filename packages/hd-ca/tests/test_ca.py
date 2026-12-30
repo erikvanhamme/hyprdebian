@@ -4,7 +4,9 @@
 # issuer on a state folder there. The certificates it issues are checked with openssl verify
 # against the test root and with ssh-keygen -L, the combined CRL with openssl crl, openssl verify
 # -crl_check_all and curl --crlfile against a local TLS server, the KRLs with ssh-keygen -Q, and the
-# issuance log with hyprdebian.issuance. Also the refusals of CA-10.
+# issuance log with hyprdebian.issuance. Also the refusals of CA-10, and the session certificates of
+# ADR 0016 on signatures of the fake FIDO2 key of hd-base/tests/sk_fixture.py, with every check of
+# a session request.
 
 import base64
 import hashlib
@@ -25,8 +27,10 @@ PACKAGES_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..
 # The modules of this repository, also when hd-base or hd-ca is installed.
 sys.path.insert(0, os.path.join(PACKAGES_DIR, 'hd-base', 'lib'))
 sys.path.insert(0, os.path.join(PACKAGES_DIR, 'hd-ca', 'lib'))
+sys.path.insert(0, os.path.join(PACKAGES_DIR, 'hd-base', 'tests'))
 import hd_ca  # noqa: E402
-from hyprdebian import issuance  # noqa: E402
+from hyprdebian import issuance, session_request  # noqa: E402
+from sk_fixture import FakeSecurityKey  # noqa: E402
 
 DOMAIN = "hdtest.internal"
 SSH_KEYGEN = hd_ca.SSH_KEYGEN
@@ -635,6 +639,216 @@ class TestRules(Vault):
         key = make_key()
         with self.assertRaises(hd_ca.RefusedError):
             later.issue_x509("machine", f"beast.{DOMAIN}", csr_for(key), "machine:" + machine.entry["serial"])
+
+
+class TestSession(Vault):
+    """Session certificates (ADR 0016)."""
+
+    def setUp(self):
+        super().setUp()
+        self.fido = FakeSecurityKey("fido-a")
+        self.login = self.issuer.issue_login("rsq", "fido-a", self.fido.public_key, "console")
+        machine, _ = self.machine()
+        self.serial = machine.entry["serial"]
+        self.namespace = session_request.namespace(DOMAIN)
+
+    def session_key(self):
+        return make_ssh_key(self.dir, f"session-{time.monotonic_ns()}")[1]
+
+    def signed(self, key_id="rsq@fido-a", fido=None, public_key=None, now=None, namespace=None,
+               message=None, **sign):
+        """A session request signed by the FIDO2 key; message is what is signed in place of the
+        request."""
+        request = session_request.new(key_id, public_key or self.session_key(),
+                                      time.time() if now is None else now)
+        signature = (fido or self.fido).sign(message or session_request.canonical(request),
+                                             namespace or self.namespace, **sign)
+        return {"request": request, "signature": signature}
+
+    def log_entries(self):
+        with open(os.path.join(self.state, "log"), "rb") as f:
+            return issuance.verify(f.read()).entries
+
+    def refused(self, signed, message, issuer=None):
+        with self.assertRaisesRegex(hd_ca.RefusedError, message):
+            (issuer or self.issuer).session(self.serial, signed)
+
+    def test_session_certificate(self):
+        signed = self.signed()
+        issued = self.issuer.session(self.serial, signed)
+        listing = self.ssh_certificate(issued)
+        self.assertIn("Type: ssh-ed25519-cert-v01@openssh.com user certificate", listing)
+        self.assertIn('Key ID: "session:rsq@fido-a"', listing)
+        self.assertRegex(listing, r"Principals: \n\s+rsq\n\s+Critical Options: \(none\)")
+        extensions = re.findall(r"^\s+(permit-\S+|no-\S+)$", listing.split("Extensions:")[1], re.M)
+        self.assertEqual(sorted(extensions), sorted(hd_ca.LOGIN_PERMITS))
+        self.assertNotIn("permit-agent-forwarding", listing)
+        self.assertIn(f"Signing CA: ED25519 {self.issuer.ssh_ca_fingerprint('user')}", listing)
+        entry = issued.entry
+        self.assertEqual(entry["not_after"] - entry["time"], 120)
+        self.assertEqual(entry["time"] - entry["not_before"], hd_ca.SESSION_BACKDATE)
+        self.assertLessEqual(hd_ca.SESSION_BACKDATE, hd_ca.BACKDATE)
+        self.assertEqual((entry["type"], entry["name"], entry["principals"]),
+                         ("session", "session:rsq@fido-a", ["rsq"]))
+        self.assertEqual(entry["signed_by"], self.login.entry["key"])
+        self.assertEqual(entry["counter"], self.fido.counter)
+        self.assertEqual(entry["authorised_by"], "machine:" + self.serial)
+        self.assertNotIn("system", entry)
+        self.assertEqual(entry["public_key"], signed["request"]["public_key"])
+        # It is in the issuance log, as the last entry.
+        self.assertEqual(self.log_entries()[-1], entry)
+
+    def test_key_id_never_that_of_a_login_identity(self):
+        with self.assertRaises(hd_ca.IssuerError):
+            self.issuer.issue_login("session:rsq", "fido-a", self.session_key(), "console")
+        self.assertNotRegex("session:rsq@fido-a", hd_ca.KEY_ID)
+
+    def test_signing_key_not_enrolled_for_the_key_id(self):
+        other = FakeSecurityKey("fido-b")
+        # A FIDO2 key the managers never enrolled.
+        self.refused(self.signed(fido=other), "is no FIDO2 key enrolled with the Key ID rsq@fido-a")
+        # One enrolled with another Key ID.
+        self.issuer.issue_login("rsq", "fido-b", other.public_key, "console")
+        self.refused(self.signed(fido=other), "is no FIDO2 key enrolled with the Key ID rsq@fido-a")
+        self.refused(self.signed("rsq@fido-b"), "is no FIDO2 key enrolled with the Key ID rsq@fido-b")
+        self.issuer.session(self.serial, self.signed("rsq@fido-b", fido=other))
+        # An upload certificate alone, as the build server has, is no login certificate.
+        build = FakeSecurityKey("build")
+        self.issuer.issue_upload("hd-buildserver@build", build.public_key, "console", f"build.{DOMAIN}")
+        self.refused(self.signed("hd-buildserver@build", fido=build), "is no FIDO2 key enrolled")
+
+    def test_signing_key_not_a_fido2_key(self):
+        path, public = make_ssh_key(self.dir, "plain")
+        self.issuer.issue_login("rsq", "plain", public, "console")
+        request = session_request.new("rsq@plain", self.session_key())
+        data = self.write("request.json", session_request.canonical(request))
+        run([SSH_KEYGEN, "-Y", "sign", "-n", self.namespace, "-f", path, data], check=True)
+        with open(data + ".sig") as f:
+            self.refused({"request": request, "signature": f.read()}, "is of type ssh-ed25519, not a FIDO2 key")
+
+    def test_revoked_login_certificate(self):
+        self.issuer.revoke_key(self.fido.public_key, "console")
+        self.refused(self.signed(), "the login certificate of rsq@fido-a is revoked")
+
+    def test_another_namespace(self):
+        for namespace in ("hd-ca", "hd-job", "hd-session@other.internal", "file"):
+            with self.subTest(namespace=namespace):
+                self.refused(self.signed(namespace=namespace), f"namespace {namespace}, not {self.namespace}")
+
+    def test_another_message(self):
+        signed = self.signed()
+        # The signature over another session key, or another time, does not certify this one.
+        for field, value in (("public_key", self.session_key()), ("time", signed["request"]["time"] - 1)):
+            with self.subTest(field=field):
+                changed = dict(signed, request=dict(signed["request"], **{field: value}))
+                self.refused(changed, "does not verify over the session request")
+        self.refused(self.signed(message=b"something else"), "does not verify")
+        # A signature of another FIDO2 key, with the public key of this one put in its place,
+        # does not verify either.
+        forger = FakeSecurityKey()
+        other = self.signed(fido=forger)
+        armored = other["signature"].splitlines()
+        blob = bytearray(base64.b64decode("".join(armored[1:-1])))
+        old = base64.b64decode(forger.public_key.split()[1])
+        new = base64.b64decode(self.fido.public_key.split()[1])
+        # The key follows the magic SSHSIG, the version and the length of the key.
+        start = 6 + 4 + 4
+        self.assertEqual(bytes(blob[start:start + len(old)]), old)
+        blob[start:start + len(old)] = new
+        text = base64.b64encode(bytes(blob)).decode()
+        forged = "-----BEGIN SSH SIGNATURE-----\n" + text + "\n-----END SSH SIGNATURE-----\n"
+        self.refused(dict(other, signature=forged), "does not verify")
+
+    def test_user_presence_not_set(self):
+        for flags in (0x00, 0x04):
+            with self.subTest(flags=flags):
+                self.refused(self.signed(flags=flags), "user-presence flag of the signature is not set")
+        self.issuer.session(self.serial, self.signed(flags=0x05))
+
+    def test_timestamp(self):
+        now = time.time()
+        for offset in (-62, 62, -3600):
+            with self.subTest(offset=offset):
+                self.refused(self.signed(now=now + offset), "more than 60 seconds off the clock")
+        fixed = hd_ca.Issuer(self.state, clock=lambda: now)
+        for offset in (-60, 60):
+            fixed.session(self.serial, self.signed(now=now + offset))
+
+    def test_counter(self):
+        self.issuer.session(self.serial, self.signed(counter=10))
+        for counter in (10, 9, 0):
+            with self.subTest(counter=counter):
+                self.refused(self.signed(counter=counter), f"counter {counter} is not above 10")
+        self.issuer.session(self.serial, self.signed(counter=11))
+        # The last counter is in the log: a new issuer on the same state, as after a restart,
+        # refuses it too.
+        restarted = hd_ca.Issuer(self.state)
+        self.refused(self.signed(counter=11), "is not above 11", restarted)
+        restarted.session(self.serial, self.signed(counter=4294967295))
+        # The counter is per FIDO2 key.
+        other = FakeSecurityKey("fido-b")
+        self.issuer.issue_login("rsq", "fido-b", other.public_key, "console")
+        self.issuer.session(self.serial, self.signed("rsq@fido-b", fido=other, counter=1))
+
+    def test_refused_request_leaves_the_counter(self):
+        self.refused(self.signed(counter=50, namespace="hd-ca"), "namespace")
+        self.issuer.session(self.serial, self.signed(counter=20))
+
+    def test_session_key_certified_before(self):
+        public = self.session_key()
+        self.issuer.session(self.serial, self.signed(public_key=public))
+        self.refused(self.signed(public_key=public), "was certified before")
+        host = self.session_key()
+        self.issuer.issue_host(f"beast.{DOMAIN}", host, "console")
+        self.refused(self.signed(public_key=host), "was certified before")
+
+    def test_machine_certificate(self):
+        signed = self.signed()
+        with self.assertRaisesRegex(hd_ca.RefusedError, "never issued"):
+            self.issuer.session("abc", signed)
+        self.issuer.revoke_certificate(self.serial, "console")
+        self.refused(signed, "is revoked")
+
+    def test_malformed(self):
+        signed = self.signed()
+        for wrong in (None, {"request": signed["request"]}, dict(signed, signature="x"),
+                      dict(signed, request=dict(signed["request"], public_key=self.fido.public_key)),
+                      dict(signed, request=dict(signed["request"], key_id="root@fido-a")),
+                      dict(signed, request=dict(signed["request"], key_id="rsq"))):
+            with self.subTest(signed=wrong), self.assertRaises(hd_ca.IssuerError) as caught:
+                self.issuer.session(self.serial, wrong)
+            self.assertNotIsInstance(caught.exception, hd_ca.RefusedError)
+
+    def test_never_renewed(self):
+        issued = self.issuer.session(self.serial, self.signed())
+        for type_ in ("login", "upload", "host"):
+            with self.subTest(type=type_), \
+                    self.assertRaisesRegex(hd_ca.RefusedError, "session certificate, which is never renewed"):
+                self.issuer.renew(self.serial, type_, issued.entry["public_key"])
+        # The FIDO2 key itself still renews.
+        self.issuer.renew(self.serial, "login", self.fido.public_key)
+
+    def test_never_in_a_krl(self):
+        issued = self.issuer.session(self.serial, self.signed())
+        for krl in (None, "user", "host"):
+            with self.subTest(krl=krl), \
+                    self.assertRaisesRegex(hd_ca.RefusedError, "never put in a KRL"):
+                self.issuer.revoke_key(issued.entry["public_key"], "console", krl)
+        # Revoking the FIDO2 key does not put the session key in the KRL.
+        self.issuer.revoke_key(self.fido.public_key, "console")
+        key_file = self.write("session.pub", issued.entry["public_key"] + "\n")
+        result = run([SSH_KEYGEN, "-Q", "-f", os.path.join(self.state, "user.krl"), key_file])
+        self.assertIn("ok", result.stdout)
+        self.assertNotIn("REVOKED", result.stdout)
+        self.assertFalse(any(entry["event"] == "revoke" and entry["key"] == issued.entry["key"]
+                             for entry in self.log_entries()))
+
+    def test_certificates_lists_it(self):
+        issued = self.issuer.session(self.serial, self.signed())
+        found = self.issuer.certificates("session:rsq@fido-a")
+        self.assertEqual([entry["state"] for entry in found], ["valid"])
+        later = hd_ca.Issuer(self.state, clock=lambda: issued.entry["not_after"])
+        self.assertEqual([entry["state"] for entry in later.certificates("session:rsq@fido-a")], ["expired"])
 
 
 class TestLog(Vault):

@@ -24,7 +24,8 @@ X.509 is done with
 the ssh certificates and the KRLs with
 .BR ssh-keygen (1).
 .SH CERTIFICATES
-Every certificate lasts 12 weeks and starts 5 minutes before it is signed.
+Every certificate but a session certificate lasts 12 weeks and starts 5
+minutes before it is signed.
 .TP
 .B machine
 From the newest valid intermediate: subject and SAN the full host name,
@@ -56,6 +57,16 @@ never
 From the user CA: principal
 .B hd-repo-upload
 only, no permits.
+.TP
+.B session
+From the user CA, for a new Ed25519 key, on a session request signed by a
+FIDO2 key of the owner (see SERVICE): Key ID
+.BI session: user @ key-name\fR,
+after the FIDO2 key, which no login certificate can have; the principal and
+the permits of a
+.B login
+certificate; valid from 1 minute before it is signed until 2 minutes after.
+Its key is never renewed and never put in a KRL.
 .PP
 What authorises a request goes into the log:
 .BR console ,
@@ -75,6 +86,7 @@ identity), never certifies an ssh key in a KRL or the key of a revoked X.509
 certificate, and refuses a request authorised by a machine certificate in the
 CRL, expired, or never issued.
 A renewal of an X.509 certificate needs a new key.
+A renewal or a revocation of the key of a session certificate is refused.
 .SH LISTS
 Lists never expire and nothing is ever taken off them.
 Every revocation writes them again, through a rename, with a higher CRL Number
@@ -127,6 +139,32 @@ The answer has
 and
 .BR not_after .
 .TP
+.B POST /session
+A session certificate, with the current machine certificate of the system as
+client certificate:
+.B {\(dqrequest\(dq: {\(dqkey_id\(dq: \(dq\fIuser\fB@\fIkey-name\fB\(dq, \(dqpublic_key\(dq: \(dq\fIline\fB\(dq, \(dqtime\(dq: \fIseconds\fB}, \(dqsignature\(dq: \(dq\fIPEM\fB\(dq}\fR,
+in the format of the module
+.B hyprdebian.session_request
+of hd-base, signed by
+.B ssh-keygen \-Y sign \-n hd-session@\fIdomain\fR
+with the FIDO2 key over the canonical JSON of the request.
+Issued only when the signing key is an
+.B sk-ssh-ed25519@openssh.com
+key of a login certificate of that Key ID that is not revoked, the signature
+is in the namespace
+.BI hd-session@ domain\fR,
+has the user-presence flag set and a FIDO signature counter above the last
+one logged for the key, and verifies over exactly that request, the time is at
+most 60 seconds off the clock, and the session key was never certified.
+The issuer reads the flags and the counter from the signature.
+A refusal, 403, names the check that failed.
+The answer has
+.BR type ,
+.BR certificate ,
+.B serial
+and
+.BR not_after .
+.TP
 .B POST /request
 A request signed by a key of
 .B manager_keys
@@ -151,8 +189,9 @@ context) and
 A POST answers JSON, with 200, or with
 .B {\(dqerror\(dq: \(dq\fIreason\fB\(dq}
 and 400, 403, 411, 413 or 500.
-Every renewal and request gives a line in the journal that names the caller:
-its address and its machine certificate or manager key.
+Every renewal, session request and request gives a line in the journal that
+names the caller: its address and its machine certificate or manager key, and
+for a refusal the check that failed.
 .B systemctl reload hd-ca
 makes a new TLS context with the CRL file and the server certificate as they
 are.
@@ -206,6 +245,13 @@ when the certificate belongs to one, and, for ssh,
 .B principals
 and
 .BR public_key .
+A session certificate, type
+.BR session ,
+also has
+.BR signed_by ,
+the fingerprint of the FIDO2 key, and
+.BR counter ,
+the signature counter, of which the issuer takes the last per FIDO2 key.
 A request has
 .BR kind ,
 .B name

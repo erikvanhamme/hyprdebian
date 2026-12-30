@@ -7,7 +7,8 @@
 # test root by the name ca.hdtest.internal, with a machine certificate as client certificate for a
 # renewal, and with requests signed by a test manager key. They cover the open reads, TLS 1.3 only,
 # each kind of request, the time and the nonce, a signature in the namespace of the jobs, the
-# renewals and their refusals, the cut-off, the log entries, the lines of the journal, the deadline
+# renewals and their refusals, the session requests signed by a fake FIDO2 key and their refusals,
+# the cut-off, the log entries, the lines of the journal, the deadline
 # of a connection that covers the handshake, and the cap on connections.
 
 import base64
@@ -29,11 +30,13 @@ PACKAGES_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..
 # The modules of this repository, also when hd-base or hd-ca is installed.
 sys.path.insert(0, os.path.join(PACKAGES_DIR, 'hd-base', 'lib'))
 sys.path.insert(0, os.path.join(PACKAGES_DIR, 'hd-ca', 'lib'))
+sys.path.insert(0, os.path.join(PACKAGES_DIR, 'hd-base', 'tests'))
 import hd_ca  # noqa: E402
 import hd_ca_init  # noqa: E402
 import hd_ca_service  # noqa: E402
 import hd_ca_vault  # noqa: E402
-from hyprdebian import ca_request, issuance, job  # noqa: E402
+from hyprdebian import ca_request, issuance, job, session_request  # noqa: E402
+from sk_fixture import FakeSecurityKey  # noqa: E402
 
 DOMAIN = "hdtest.internal"
 CA = f"ca.{DOMAIN}"
@@ -484,6 +487,107 @@ class TestRenewal(Estate):
                             for line in lines), lines)
         self.assertTrue(any(f"renew server of client.{DOMAIN} by machine {serial}: refused: " in line
                             for line in lines), lines)
+
+
+class TestSession(Estate):
+    """Session requests over mTLS (ADR 0016)."""
+
+    def setUp(self):
+        super().setUp()
+        self.fido = FakeSecurityKey("fido-a")
+        status, answer = self.ask("enrol-key", {"key_id": "rsq@fido-a", "public_key": self.fido.public_key})
+        self.assertEqual(status, 200, answer)
+        answer, keys = self.enrolled()
+        self.machine = (answer["machine"], keys["machine"][0])
+        self.serial = hd_ca.Certificate(answer["machine"]).serial
+
+    def session_signed(self, **sign):
+        _, public = self.ssh_key(f"session-{time.monotonic_ns()}")
+        request = session_request.new("rsq@fido-a", public)
+        return {"request": request,
+                "signature": self.fido.sign(session_request.canonical(request),
+                                            session_request.namespace(DOMAIN), **sign)}
+
+    def session(self, body, machine=None):
+        return self.call("POST", "/session", body, *(machine or self.machine))
+
+    def test_session_certificate(self):
+        signed = self.session_signed()
+        status, answer = self.session(signed)
+        self.assertEqual(status, 200, answer)
+        self.assertEqual(sorted(answer), ["certificate", "not_after", "serial", "type"])
+        self.assertEqual(answer["type"], "session")
+        listing = run([SSH_KEYGEN, "-L", "-f", self.write("s-cert.pub", answer["certificate"])]).stdout
+        self.assertIn('Key ID: "session:rsq@fido-a"', listing)
+        self.assertIn(f"Serial: {answer['serial']}", listing)
+        entry = self.log()[-1]
+        self.assertEqual((entry["type"], entry["serial"], entry["counter"], entry["authorised_by"]),
+                         ("session", answer["serial"], self.fido.counter, f"machine:{self.serial}"))
+        self.assertEqual(entry["not_after"] - entry["time"], 120)
+        self.assertTrue(any(f"127.0.0.1 - session of rsq@fido-a on client.{DOMAIN} by machine "
+                            f"{self.serial}: issued {answer['serial']}, counter {self.fido.counter}, until "
+                            in line for line in self.out.getvalue().splitlines()), self.out.getvalue())
+
+    def test_refusal_names_the_check(self):
+        cases = [(self.session_signed(flags=0), "user-presence flag of the signature is not set"),
+                 (self.session_signed(counter=0), "counter 0 is not above")]
+        self.assertEqual(self.session(self.session_signed(counter=5))[0], 200)
+        for signed, message in cases:
+            status, answer = self.session(signed)
+            self.assertEqual(status, 403, answer)
+            self.assertIn(message, answer["error"])
+            self.assertTrue(any(f"session of rsq@fido-a on client.{DOMAIN} by machine {self.serial}: "
+                                f"refused: " in line and message in line
+                                for line in self.out.getvalue().splitlines()), self.out.getvalue())
+
+    def test_counter_after_a_restart(self):
+        self.assertEqual(self.session(self.session_signed(counter=7))[0], 200)
+        self.server.shutdown()
+        self.start()
+        status, answer = self.session(self.session_signed(counter=7))
+        self.assertEqual(status, 403, answer)
+        self.assertIn("counter 7 is not above 7", answer["error"])
+        self.assertEqual(self.session(self.session_signed(counter=8))[0], 200)
+
+    def test_without_a_client_certificate(self):
+        status, answer = self.call("POST", "/session", self.session_signed())
+        self.assertEqual(status, 403)
+        self.assertIn("needs the machine certificate", answer["error"])
+
+    def test_malformed(self):
+        signed = self.session_signed()
+        for body in ([], {"request": signed["request"]}, dict(signed, signature="x"),
+                     dict(signed, request=dict(signed["request"], key_id="x\ny"))):
+            status, _ = self.session(body)
+            self.assertEqual(status, 400, body)
+        status, _ = self.session(self.session_signed() | {"signature": self.fido.sign(
+            b"x", "hd-session@x\nforged line")})
+        self.assertEqual(status, 400)
+        self.assertNotIn("forged line", self.out.getvalue())
+        # A Key ID that is no Key ID is not written into the journal.
+        self.assertNotIn("x\ny", self.out.getvalue())
+        self.assertIn("session of ? on", self.out.getvalue())
+
+    def test_renew_refuses_the_session_key(self):
+        signed = self.session_signed()
+        self.assertEqual(self.session(signed)[0], 200)
+        status, answer = self.call("POST", "/renew", {"type": "login", "public_key": signed["request"]["public_key"]},
+                                   *self.machine)
+        self.assertEqual(status, 403)
+        self.assertIn("never renewed", answer["error"])
+
+    def test_cut_off_leaves_the_session_key_out_of_the_krl(self):
+        signed = self.session_signed()
+        self.assertEqual(self.session(signed)[0], 200)
+        status, answer = self.ask("cut-off", {"name": f"client.{DOMAIN}"})
+        self.assertEqual(status, 200, answer)
+        status, answer = self.ask("revoke-key", {"key_id": "rsq@fido-a"})
+        self.assertEqual(status, 200, answer)
+        session_key = ca_request.key_fingerprint(signed["request"]["public_key"])
+        self.assertNotIn(session_key, [revoked.get("key") for revoked in answer["revoked"]])
+        key_file = self.write("session.pub", signed["request"]["public_key"] + "\n")
+        result = run([SSH_KEYGEN, "-Q", "-f", self.path("state", "user.krl"), key_file])
+        self.assertNotIn("REVOKED", result.stdout)
 
 
 class TestRequests(Estate):

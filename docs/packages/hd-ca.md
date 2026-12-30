@@ -1,7 +1,7 @@
 ## Introduction
 The package `hd-ca` is the issuer of the Estate CA, see [ADR 0008](../adr/0008-always-on-issuer-with-offline-root.md). It runs on the system `ca` of the estate and nowhere else. It issues the certificates of the estate from the X.509 intermediate and the online ssh CA keys, revokes them, writes the combined CRL file and the two KRLs that every system fetches, and keeps the issuance log, see [ADR 0011](../adr/0011-issuance-log-is-the-source-of-truth.md).
 
-`hd-ca.service` serves it over HTTPS on port 443 (TLS-2): the lists and the log to anyone (CA-11), renewals to every system proven by its current machine certificate (CA-8), and enrolments, cut-offs and revocations on requests signed by a manager key (CA-9). `hd-ca init` sets it up on the console of a fresh `ca` from the export of a session of the offline vault (CA-15), `hd-ca update` takes the new intermediate of the yearly renewal from the export of that session, and `hd-ca vault` does the steps of a session of the offline vault, see [Offline vault](../HyprDebian/Offline%20vault.md) for the procedures.
+`hd-ca.service` serves it over HTTPS on port 443 (TLS-2): the lists and the log to anyone (CA-11), renewals and session certificates to every system proven by its current machine certificate (CA-8, [ADR 0016](../adr/0016-one-touch-opens-the-estate-for-2-minutes.md)), and enrolments, cut-offs and revocations on requests signed by a manager key (CA-9). `hd-ca init` sets it up on the console of a fresh `ca` from the export of a session of the offline vault (CA-15), `hd-ca update` takes the new intermediate of the yearly renewal from the export of that session, and `hd-ca vault` does the steps of a session of the offline vault, see [Offline vault](../HyprDebian/Offline%20vault.md) for the procedures.
 
 The package comes with the man pages `man 7 hd-ca`, its files and formats, and `man 8 hd-ca`, the command.
 
@@ -12,7 +12,7 @@ cd packages/hd-ca
 make deb
 ```
 
-This builds `build/hd-ca_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `openssl` 3.4 or later, `openssh-client` for `ssh-keygen`, `age`, to decrypt the export of the offline vault for `hd-ca init` and `hd-ca update`, `systemd`, and `hd-base` 2.2 or later, which depends on `openssl` and `openssh-client` itself, so hd-ca brings only `age` of its own. The offline vault is never opened on `ca`. hd-base has the modules `hyprdebian.issuance`, the format of the issuance log, and `hyprdebian.ca_request`, the format of the manager requests, see [hd-base](hd-base.md#issuance-log). The postinst enables `hd-ca.service` and (re)starts it, which does nothing until `hd-ca init` has made the server certificate; the prerm stops it on a removal; the postrm masks it on a removal, and on a purge removes the settings, the key `hd-ca` of `/etc/hyprdebian/config.json`. Nothing of the state folder is ever removed, not even on a purge. Install it with:
+This builds `build/hd-ca_<version>_all.deb`, with the version from `version.json`. Raise the version there for every package that is handed out. It depends on `python3`, `openssl` 3.4 or later, `openssh-client` for `ssh-keygen`, `age`, to decrypt the export of the offline vault for `hd-ca init` and `hd-ca update`, `systemd`, and `hd-base` 2.43 or later, which depends on `openssl` and `openssh-client` itself, so hd-ca brings only `age` of its own. The offline vault is never opened on `ca`. hd-base has the modules `hyprdebian.issuance`, the format of the issuance log, `hyprdebian.ca_request`, the format of the manager requests, and `hyprdebian.session_request`, the format of the session requests, see [hd-base](hd-base.md#issuance-log). The postinst enables `hd-ca.service` and (re)starts it, which does nothing until `hd-ca init` has made the server certificate; the prerm stops it on a removal; the postrm masks it on a removal, and on a purge removes the settings, the key `hd-ca` of `/etc/hyprdebian/config.json`. Nothing of the state folder is ever removed, not even on a purge. Install it with:
 ```
 sudo apt install ./build/hd-ca_<version>_all.deb
 ```
@@ -44,7 +44,7 @@ packages/hd-ca/tests/test_vault.py
 | File | Installed as | |
 | --- | --- | --- |
 | `hd-ca` | `/usr/sbin/hd-ca` | The command. Run from the repository, it takes the library from `lib/` and the `hyprdebian` modules from `../hd-base/lib`. |
-| `lib/hd_ca.py` | `/usr/lib/hd-ca/hd_ca.py` | The library of the issuer. It imports `hyprdebian.issuance` and `hyprdebian.ca_request` of hd-base only when it reads or writes the issuance log or carries out a request. |
+| `lib/hd_ca.py` | `/usr/lib/hd-ca/hd_ca.py` | The library of the issuer. It imports `hyprdebian.issuance`, `hyprdebian.ca_request` and `hyprdebian.session_request` of hd-base only when it reads or writes the issuance log or carries out a request. |
 | `lib/hd_ca_service.py` | `/usr/lib/hd-ca/hd_ca_service.py` | The HTTPS service of `hd-ca serve`. |
 | `lib/hd_ca_init.py` | `/usr/lib/hd-ca/hd_ca_init.py` | What `hd-ca init` and `hd-ca update` do. |
 | `lib/hd_ca_vault.py` | `/usr/lib/hd-ca/hd_ca_vault.py` | What the steps of `hd-ca vault` do, on the folder of the offline vault. |
@@ -81,7 +81,7 @@ Everything of the issuer is in `/var/lib/hd-ca`, which only root can read (0700)
 Every file is written whole or not at all, through a temporary file and a rename; the log only by appending a line. The issuer keeps no other record: what it issued and revoked is read from the log, after its chain is checked, so a broken log stops it.
 
 ## Certificates
-Every certificate lasts 12 weeks from the time it is signed, and starts 5 minutes before it, for clocks that are a little behind; an X.509 certificate ends no later than its intermediate. Every request names what authorises it, which goes into the log: `console`, the owner at the console of `ca`; `machine:<serial>`, the current machine certificate of a system, which must be one the issuer issued, unexpired and not revoked; or `manager:<fingerprint>`, a manager key by its `SHA256:` fingerprint.
+Every certificate but a session certificate lasts 12 weeks from the time it is signed, and starts 5 minutes before it, for clocks that are a little behind; an X.509 certificate ends no later than its intermediate. Every request names what authorises it, which goes into the log: `console`, the owner at the console of `ca`; `machine:<serial>`, the current machine certificate of a system, which must be one the issuer issued, unexpired and not revoked; or `manager:<fingerprint>`, a manager key by its `SHA256:` fingerprint.
 
 A certificate also records the system it belongs to, by its full name, when it has one: the machine, server and host certificates of a system, and the upload certificate of a build server, Key ID `hd-buildserver@<host>`. The certificates of the owner's FIDO2 keys belong to no system. A renewal is for the identities of its own system, and a cut-off takes every certificate of the system.
 
@@ -92,6 +92,7 @@ A certificate also records the system it belongs to, by its full name, when it h
 | `host` | the online host CA | Ed25519 | the full host name | a host certificate; principals the short and the full name; Key ID the full name |
 | `login` | the online user CA | Ed25519, or Ed25519 on a security key | Key ID `<user>@<key name>` | a user certificate; the login name as only principal, never `root` or `repo`; the permits `permit-X11-forwarding`, `permit-port-forwarding`, `permit-pty` and `permit-user-rc`: the standard ones without `permit-agent-forwarding`, and never `no-touch-required` |
 | `upload` | the online user CA | the same | the Key ID of the key | a user certificate; `hd-repo-upload` as only principal, no permits |
+| `session` | the online user CA | Ed25519, a new key | Key ID `session:<user>@<key name>`, after the FIDO2 key that signed the request | a login certificate of 2 minutes, see [Session certificates](#session-certificates): the principal and the permits of a `login` certificate |
 
 Of a certificate signing request only the public key and its signature count: the issuer sets the name and everything else. A server presents the certificate followed by its intermediate, which is what the library returns for X.509. An X.509 serial is a random 159-bit number, unique in the log; an ssh serial a random 63-bit number, unique among the ssh certificates. A new X.509 key at every renewal (CRT-3) is up to the caller.
 
@@ -102,6 +103,7 @@ The issuer refuses (CA-10):
 - A request authorised by a machine certificate whose serial is in a CRL, that has expired, or that it never issued.
 - A renewal of an X.509 certificate for a key it certified before (CRT-3), and a renewal of an identity the system does not hold: see [Renewals](#renewals).
 - A manager request more than 5 minutes off its clock, or whose nonce it has seen: see [Manager requests](#manager-requests).
+- A session request that fails one of its checks, and a renewal or a revocation of the key of a session certificate: see [Session certificates](#session-certificates).
 
 A revocation is authorised by `console` or a manager key, never by a machine certificate.
 
@@ -109,7 +111,7 @@ A revocation is authorised by `console` or a manager key, never by a machine cer
 Lists never expire, and nothing is ever taken off them (REV-1). Every revocation writes them all again, each through a rename, with the CRL Number and the `krl_version` one higher than the last.
 
 - **`crl.pem`**: the CRL of the root, as it came from the vault, followed by one CRL per intermediate, signed by it, with the serials it issued that are revoked, `nextUpdate` 9999-12-31 23:59:59 and the CRL Number of the issuer, the same for all of them. apt, curl and nginx check the whole chain, so they need all of them.
-- **`host.krl`** and **`user.krl`**: written by `ssh-keygen -k`, each with the revoked public keys of its kind and the `krl_version`. A key is revoked by its public key (REV-3), so every certificate for it is revoked, one of the standby CA too. A host key goes into the host KRL, a login or upload key into the user KRL. With nothing revoked a KRL is empty, but always there.
+- **`host.krl`** and **`user.krl`**: written by `ssh-keygen -k`, each with the revoked public keys of its kind and the `krl_version`. A key is revoked by its public key (REV-3), so every certificate for it is revoked, one of the standby CA too. A host key goes into the host KRL, a login or upload key into the user KRL; the key of a session certificate never goes into a KRL. With nothing revoked a KRL is empty, but always there.
 
 Check them with:
 ```
@@ -125,8 +127,8 @@ The issuance log, `log`, has one entry per issue and per revocation (AUD-1), and
 
 | Field | `issue` | `revoke` of an X.509 certificate | `revoke` of an ssh key |
 | --- | --- | --- | --- |
-| `type` | `machine`, `server`, `host`, `login` or `upload` | the type of the certificate | `host-key` or `user-key` |
-| `name` | the full name, or for `login` and `upload` the Key ID | the name of the certificate | the name of the first certificate of the key |
+| `type` | `machine`, `server`, `host`, `login`, `upload` or `session` | the type of the certificate | `host-key` or `user-key` |
+| `name` | the full name, or for `login`, `upload` and `session` the Key ID | the name of the certificate | the name of the first certificate of the key |
 | `principals` | ssh only: the principals | | |
 | `serial` | X.509: in lower-case hex; ssh: in decimal, as `ssh-keygen -L` and sshd print it | the serial | |
 | `fingerprint` | what a report names the certificate by: X.509 its serial; ssh the SHA-256 of the certificate blob in lower-case hex, the base64 of the `-cert.pub` file decoded | the same | |
@@ -136,7 +138,9 @@ The issuance log, `log`, has one entry per issue and per revocation (AUD-1), and
 | `issuer` | X.509: the serial of the intermediate; ssh: the fingerprint of the CA key | X.509: the intermediate | |
 | `not_before`, `not_after` | the validity, Unix timestamps | | |
 | `authorised_by` | `console`, `machine:<serial>` or `manager:<fingerprint>` | `console` or `manager:<fingerprint>` | the same |
-| `system` | the full name of the system the certificate belongs to; left out for the keys of the owner | | |
+| `system` | the full name of the system the certificate belongs to; left out for the keys of the owner and the session keys | | |
+| `signed_by` | `session` only: the fingerprint of the FIDO2 key that signed the session request | | |
+| `counter` | `session` only: the FIDO signature counter of that signature | | |
 
 A manager request the issuer carried out is an entry with `event` `request`, written before the issues and revocations it led to, which name the same manager key:
 
@@ -171,6 +175,7 @@ issuer.revoke_certificate(serial, "manager:SHA256:...")
 issuer.revoke_key(public_key, "manager:SHA256:...")
 issuer.certificates("desk.example.net")
 issued = issuer.renew(machine_serial, "machine", csr_pem)   # a renewal, see Renewals
+issued = issuer.session(machine_serial, signed)            # a session certificate
 answer = issuer.request(request, "SHA256:...")             # a verified manager request
 ```
 
@@ -209,9 +214,10 @@ It refuses an export of another root, and a CRL of the root older than the one t
 | --- | --- | --- |
 | `GET /crl.pem`, `/host.krl`, `/user.krl`, `/log` | anyone, no client certificate | The combined CRL file, the KRLs and the issuance log, as in the state folder (CA-11). |
 | `POST /renew` | a machine certificate | A renewal, see [Renewals](#renewals). |
+| `POST /session` | a machine certificate, and a signature of a FIDO2 key of the owner | A session certificate, see [Session certificates](#session-certificates). |
 | `POST /request` | a manager key | A manager request, see [Manager requests](#manager-requests). |
 
-Everything else is 404. A POST answers JSON: the answer with 200, or `{"error": "<reason>"}` with 400 for a malformed body or something the issuer cannot do, 403 for a refusal, 411, 413 for a body over 64 KiB, or 500 when the issuer fails. Every renewal and request writes one line in the journal with the address of the caller, the machine certificate or manager key behind it, and what the issuer issued, revoked or refused (AUD-5):
+Everything else is 404. A POST answers JSON: the answer with 200, or `{"error": "<reason>"}` with 400 for a malformed body or something the issuer cannot do, 403 for a refusal, 411, 413 for a body over 64 KiB, or 500 when the issuer fails. Every renewal, session request and request writes one line in the journal with the address of the caller, the machine certificate or manager key behind it, and what the issuer issued, revoked or refused, with the check that refused it (AUD-5):
 ```
 journalctl -u hd-ca.service
 ```
@@ -257,6 +263,29 @@ sudo systemctl restart hd-ca.service
 
 The answer is `{"type": ..., "certificate": ..., "serial": ..., "not_after": ...}`: the PEM of the certificate followed by its intermediate, or the line of the ssh certificate. The login and upload certificates of the owner are what `hd-ssh-renew` asks for on a system with hd-desktop; every system with a valid machine certificate may ask for them, as they are worth nothing without the FIDO2 key. A system whose machine certificate expired or was revoked renews nothing: the handshake refuses it, and so does the issuer (CRT-6).
 
+## Session certificates
+`POST /session` gives a session certificate, see [ADR 0016](../adr/0016-one-touch-opens-the-estate-for-2-minutes.md): a login certificate of 2 minutes for an Ed25519 key that the desktop made in memory, on one touch of a FIDO2 key of the owner. It comes from a system proven by its current, unrevoked machine certificate, as a renewal does, through `hd-ssh-renew` of hd-desktop. That proves the machine, not the owner: the signature of the FIDO2 key, with the flag of its touch, is what the issuer takes as the owner's consent. The body is a session request in the format of [hd-base](hd-base.md#session-requests):
+```
+{"request": {"key_id": "rsq@fido-a", "public_key": "ssh-ed25519 AAAA...", "time": 1795000000},
+ "signature": "-----BEGIN SSH SIGNATURE-----\n..."}
+```
+
+`key_id` is the Key ID of the FIDO2 key, `public_key` the session public key and `time` when it was signed; the signature is made with `ssh-keygen -Y sign -n hd-session@<domain>` and the FIDO2 key over the canonical JSON of the request. The issuer signs the session certificate only when, in this order:
+
+1. the signing key, read from the signature, is an `sk-ssh-ed25519@openssh.com` key;
+2. it is the key of a login certificate of that Key ID, of the owner and not of a system, by the issuance log;
+3. that key is not revoked;
+4. the signature is made in the namespace `hd-session@<domain>`;
+5. the user-presence flag of the signature is set: the key was touched;
+6. `time` is at most 60 seconds off the issuer's clock;
+7. the FIDO signature counter is above the last one logged for that FIDO2 key, if one is;
+8. the signature verifies with `ssh-keygen -Y verify`, with that key, in that namespace, over exactly that request;
+9. the session key is new: the issuer never certified it, for a session or anything else.
+
+`ssh-keygen -Y verify` checks the signature with its flags and counter, but neither prints them nor refuses a signature without the flag of a touch: the issuer reads the flags and the counter from the signature. The counter of every session certificate is in the issuance log, and the last one per FIDO2 key is read from there, so a restart of the issuer forgets nothing; a refused request logs nothing. A refusal is 403, with the check that failed in the error and in the line of the journal; a malformed request is 400.
+
+The session certificate has Key ID `session:<user>@<key name>`, which no login certificate can have, as a Key ID of a key of the owner has no `:`. Its only principal is the login name of the Key ID, its permits those of a login certificate (SSH-5), so no `permit-agent-forwarding`, and it is valid from 1 minute before it was signed, as far as the time of a request may be off, until 2 minutes after. The answer is `{"type": "session", "certificate": ..., "serial": ..., "not_after": ...}`. Its key is never renewed: `/renew` refuses it for every type. It is never put in a KRL: a revocation of it is refused, and neither a cut-off nor `revoke-key` of the FIDO2 key takes it, as it ends within 2 minutes; revoking the FIDO2 key stops any new one.
+
 ## Manager requests
 `POST /request` carries out what only a manager may ask (CA-9): a request in the format of [hd-base](hd-base.md#ca-requests), signed with `ssh-keygen -Y sign` in the namespace `hd-ca` by a key of `manager_keys`. A signature in another namespace, such as that of a job, `hd-job`, is refused, and so is the reverse. The issuer refuses a request whose time is more than 5 minutes off its clock, or whose nonce it has seen: in its log, or in memory for one it refused. It writes every request it carries out into the log, then does it, all under the lock of the state folder.
 
@@ -299,8 +328,8 @@ cd packages/hd-ca
 make test
 ```
 
-The tests need `ssh-keygen`, `openssl` and `curl`, and take the `hyprdebian` modules from `../hd-base/lib`. They make a test vault in a temporary directory with `openssl` and `ssh-keygen`, a root for `hdtest.internal` with its CRL, intermediates and ssh CA keys, check that a certificate read back keeps every extension, its DER and its signature, and check each certificate type with `openssl verify` against the test root and with `ssh-keygen -L`; the combined CRL with `openssl crl`, `openssl verify -crl_check_all` and `curl --crlfile` against a local TLS server, which it refuses once its certificate is revoked; the KRLs with `ssh-keygen -Q`, also for a certificate of a standby CA; the refusals of the rules; and that an edited or removed entry of the log is found.
+The tests need `ssh-keygen`, `openssl` and `curl`, and take the `hyprdebian` modules from `../hd-base/lib`. They make a test vault in a temporary directory with `openssl` and `ssh-keygen`, a root for `hdtest.internal` with its CRL, intermediates and ssh CA keys, check that a certificate read back keeps every extension, its DER and its signature, and check each certificate type with `openssl verify` against the test root and with `ssh-keygen -L`; the combined CRL with `openssl crl`, `openssl verify -crl_check_all` and `curl --crlfile` against a local TLS server, which it refuses once its certificate is revoked; the KRLs with `ssh-keygen -Q`, also for a certificate of a standby CA; the refusals of the rules; the session certificates, on signatures of the fake FIDO2 key of `packages/hd-base/tests/sk_fixture.py`, with `ssh-keygen -L` and the log entry, and each check of a session request: a key that is no FIDO2 key, one not enrolled with the Key ID or only with an upload certificate, a revoked login certificate, another namespace, another request or a forged signature, the flags without the touch, a time 62 seconds off and 60 seconds off, a counter not above the last one, also on a new issuer on the same state, a session key certified before, a revoked or unknown machine certificate, malformed requests, a renewal and a revocation of the session key, and that it is never in the KRL; and that an edited or removed entry of the log is found.
 
 `tests/test_vault.py` makes an offline vault with `hd-ca vault init` in a temporary directory and checks the root, the intermediates and the root CRL with `openssl`, the name constraint with a certificate outside the domain, that the issuer of the library takes over the files of the offline vault and signs with the newest intermediate, the renewal and the removal of expired intermediates, the manifest and the comparison of copies, the break-glass certificate with `ssh-keygen -L` and a login to an `sshd` of the user on a free port that trusts only the standby user CA, the compromise with `openssl verify -crl_check`, the export (what it holds and never holds, the anchors from it, the refusal of an archive with `root.key`, a standby private key or another file, and an export made with `age -p` in a pseudo terminal under the passphrase `age` makes, decrypted with it and refused with another), the keys of the repositories (the primary only certifies and the subkey only signs, a rollover, a revocation, the export with what it holds and never holds, the export archive with `keys.pgp` and the stored package byte for byte for both repositories, the package next to it and another file there refused, the package of the keyrings with `dpkg-deb -f` and `-c` (the two keyrings and the man page, nothing secret, no maintainer script, a new version at each step, only the latest kept, two refused, nothing changed without `dpkg-deb`), the package of the anchors byte for byte, without loose keyrings, the summary, the primary keys on paper, a restore with the version of the package, given or asked, and the keyring made from the primary key after it, and the commands), and the paper copy: the archive, the checks of typed lines and the QR codes, and a paper copy made with `age -p` in a pseudo terminal and restored from the text and from the QR codes. The login test is skipped without `/usr/sbin/sshd`, the export with `age` without `age`, and the paper copy test without `age`, `qrencode` or `zbarimg`.
 
-`tests/test_service.py` makes an offline vault with `hd_ca_vault` and runs `hd-ca init` on its export, not encrypted, with the anchors, the server certificate, the host key and the configuration in the temporary directory, then runs the service on a free port of localhost in a thread. It checks the files and modes of `init`, that the key of the root never reaches the issuer, the certificates of `ca` with `openssl verify` and `ssh-keygen -L`, and its refusals: another host name, another domain, bad manager keys, a missing export and a file that is not one, a second run; `hd-ca update` with a new intermediate, an export of another root, and before `init`; the open reads with Python's `ssl` and `curl --cacert`, a client limited to TLS 1.2 refused; each type of renewal and its refusals (the same X.509 key, a server or host certificate the system does not hold, the upload key of another system, a key nobody enrolled, no client certificate, the server certificate of `ca`, a certificate of another root, a revoked and an expired machine certificate); each kind of request with its log entries and lines of the journal, the refusals of `enrol` with and without `replace`, `enrol-key`, `revoke-key` and `cut-off`; a request 301 seconds off the clock, a nonce seen before (also after a restart, from the log), a signature in the namespace `hd-job` and a key that is not a manager key; the deadline of a connection that never starts its handshake, the read timeout in the handshake, the cap on connections, a reload with a new server certificate and one that keeps the old context; and the settings.
+`tests/test_service.py` makes an offline vault with `hd_ca_vault` and runs `hd-ca init` on its export, not encrypted, with the anchors, the server certificate, the host key and the configuration in the temporary directory, then runs the service on a free port of localhost in a thread. It checks the files and modes of `init`, that the key of the root never reaches the issuer, the certificates of `ca` with `openssl verify` and `ssh-keygen -L`, and its refusals: another host name, another domain, bad manager keys, a missing export and a file that is not one, a second run; `hd-ca update` with a new intermediate, an export of another root, and before `init`; the open reads with Python's `ssl` and `curl --cacert`, a client limited to TLS 1.2 refused; each type of renewal and its refusals (the same X.509 key, a server or host certificate the system does not hold, the upload key of another system, a key nobody enrolled, no client certificate, the server certificate of `ca`, a certificate of another root, a revoked and an expired machine certificate); a session request over mTLS with its answer, log entry and line of the journal, refusals that name their check in the error and the journal, a counter refused after a restart of the service, no client certificate, malformed requests and a Key ID that never reaches the journal, `/renew` of the session key, and a cut-off and `revoke-key` that leave the session key out of the KRL; each kind of request with its log entries and lines of the journal, the refusals of `enrol` with and without `replace`, `enrol-key`, `revoke-key` and `cut-off`; a request 301 seconds off the clock, a nonce seen before (also after a restart, from the log), a signature in the namespace `hd-job` and a key that is not a manager key; the deadline of a connection that never starts its handshake, the read timeout in the handshake, the cap on connections, a reload with a new server certificate and one that keeps the old context; and the settings.

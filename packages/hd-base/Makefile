@@ -143,6 +143,10 @@
 #                                             ca_request.py, the format of
 #                                             the manager requests to
 #                                             hd-ca and their signatures,
+#                                             session_request.py, the
+#                                             format of the session
+#                                             requests to hd-ca and the
+#                                             check of their signatures,
 #                                             estate.py, the anchors of
 #                                             the estate, its lists and
 #                                             the issuer, and sources.py,

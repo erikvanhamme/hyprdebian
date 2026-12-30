@@ -60,6 +60,7 @@ packages/hd-base/lib/hyprdebian/job.py
 packages/hd-base/lib/hyprdebian/work.py
 packages/hd-base/lib/hyprdebian/issuance.py
 packages/hd-base/lib/hyprdebian/ca_request.py
+packages/hd-base/lib/hyprdebian/session_request.py
 packages/hd-base/lib/hyprdebian/sources.py
 packages/hd-base/etc/skel/.bash_aliases
 packages/hd-base/etc/skel/.config/nano/nanorc
@@ -113,6 +114,7 @@ packages/hd-base/tests/test_job.py
 packages/hd-base/tests/test_work.py
 packages/hd-base/tests/test_issuance.py
 packages/hd-base/tests/test_ca_request.py
+packages/hd-base/tests/test_session_request.py
 packages/hd-base/tests/test_enrol_system.py
 packages/hd-base/tests/test_zfs_passphrase.py
 packages/hd-base/tests/test_zfs_load_keys.py
@@ -560,6 +562,27 @@ Every request has `kind`, `time`, when it was signed, a Unix timestamp, and `non
 - `off_the_clock` is true for a request more than `CLOCK_LIMIT`, 5 minutes, off a clock. The issuer refuses such a request, and one whose nonce it has seen.
 
 The tests in `packages/hd-base/tests/test_ca_request.py` check the fields of every kind and sign requests with test keys that they make in a temporary directory, also one in the namespace of the jobs.
+
+## Session requests
+The module `hyprdebian.session_request`, since 2.43, holds the format of the session requests to the issuer of the Estate CA and the check of their signature, see [ADR 0016](../adr/0016-one-touch-opens-the-estate-for-2-minutes.md). A session request asks for a session certificate, a login certificate of 2 minutes for a key the desktop made in memory, on one touch of a FIDO2 key of the owner; the issuer of [hd-ca](hd-ca.md#session-certificates) checks it and signs the certificate. It is signed with the FIDO2 key in a namespace of its own, for the one estate:
+```json
+{
+    "request": {"key_id": "rsq@fido-a", "public_key": "ssh-ed25519 AAAA...", "time": 1795000000},
+    "signature": "-----BEGIN SSH SIGNATURE-----\n...\n-----END SSH SIGNATURE-----\n"
+}
+```
+
+`key_id` is the Key ID of the FIDO2 key, `<user>@<key name>` as in its login certificate, `public_key` the session public key, an `ssh-ed25519` key, and `time` when it was signed, a Unix timestamp; no other field.
+
+- `check` checks the fields, and `new` makes a request at the time of the clock.
+- `canonical` gives its canonical JSON, which is what is signed: sorted keys, no spaces, ASCII only.
+- `namespace` gives the namespace of an estate, `hd-session@<domain>`: no other namespace of the estate, `hd-ca` or `hd-job`, nor that of another estate, makes a signature that is taken.
+- `split_signed` gives the request and the signature of a signed request, checked for form.
+- `parse_signature` reads an SSHSIG signature without checking it: the public key that made it, its type, the namespace, the hash algorithm, and for a FIDO2 key, `sk-ssh-ed25519@openssh.com`, the flags of the authenticator and its signature counter. `ssh-keygen -Y verify` checks a signature with its flags and counter, but neither prints them nor refuses one without `FLAG_USER_PRESENCE`, the flag of a touch: the issuer reads them here.
+- `verify` checks with `ssh-keygen -Y verify` that a signature was made with one key, in the namespace of the domain, over the canonical JSON of the request, and raises `SignatureError` when it was not.
+- `off_the_clock` is true for a request more than `CLOCK_LIMIT`, 60 seconds, off a clock.
+
+The tests in `packages/hd-base/tests/test_session_request.py` check the fields, the canonical JSON and the namespace, read the flags and the counter of signatures, and verify them, also over another request, in another namespace or domain, and of another key. No test has a FIDO2 key: `tests/sk_fixture.py` makes an `sk-ssh-ed25519@openssh.com` key whose Ed25519 key `openssl` makes, and signs with it as `ssh-keygen -Y sign` does with a FIDO2 key, with the flags and the counter of the test, which `ssh-keygen -Y verify` takes as it takes those of a real key; the tests of hd-ca use it too.
 
 ## Estate anchors and timers
 A system is in the estate once the anchors are in `/etc/hyprdebian/ca`: enrolment from a manager installs them, and `hd-ca init` on `ca`. The X.509 root of the Estate CA, `estate-root.pem`, switches estate mode on, not the estate domain; without it the system behaves as a system outside an estate, also with a domain. Next to it are the combined CRL file `crl.pem`, the KRLs `host.krl` and `user.krl`, and `host-ca.pub` and `user-ca.pub`, each with the online and then the standby ssh CA key, all readable by everyone; the machine key and certificate are in `machine/`, root 0600. The server key and certificate of a role are in the folder of the service that uses them, readable by it alone: `/var/lib/hd-ca/server` of `hd-ca.service` on `ca`, `/etc/hyprdebian/ca/server`, root 0700, for the other roles.

@@ -58,6 +58,13 @@ UPLOAD_PRINCIPAL = "hd-repo-upload"
 LOGIN_PERMITS = ["permit-X11-forwarding", "permit-port-forwarding", "permit-pty", "permit-user-rc"]
 # Login names that never get a login certificate (SSH-5).
 REFUSED_LOGINS = ["root", "repo", UPLOAD_PRINCIPAL]
+# A session certificate (ADR 0016): a login certificate of 2 minutes, for a key the desktop made
+# in memory, on a signature of a FIDO2 key of the owner. Its start lies a minute before the time
+# it is signed, as far as the time of the request may be off. Its Key ID is SESSION_PREFIX and the
+# Key ID of the FIDO2 key, which a login Key ID, of the characters of KEY_NAME, never is.
+SESSION_LIFETIME = 2 * 60
+SESSION_BACKDATE = 60
+SESSION_PREFIX = "session:"
 
 # The key types of ssh keys: the host key is Ed25519, a user key Ed25519 or Ed25519 on a security
 # key.
@@ -67,6 +74,8 @@ SSH_PUBLIC_KEY = re.compile(r"^([a-z0-9@.-]+) ([A-Za-z0-9+/]+={0,2})(?: [^\n\r]*
 LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 LOGIN = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 KEY_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+# A Key ID of a key of the owner, <user>@<key name>, each of the characters of KEY_NAME.
+KEY_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}@[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 # What authorises an issue or a revocation: the owner at the console of the issuer, the current
 # machine certificate of a system by its serial, or a manager key by its fingerprint.
 AUTHORISED_BY = re.compile(r"^(console|machine:[0-9a-f]{1,40}|manager:SHA256:[A-Za-z0-9+/]{43})$")
@@ -108,6 +117,13 @@ def ca_request_module():
     only when a request is carried out, as issuance_module."""
     from hyprdebian import ca_request
     return ca_request
+
+
+def session_request_module():
+    """The module hyprdebian.session_request of hd-base, the format of the session requests,
+    imported only when a session request is carried out, as issuance_module."""
+    from hyprdebian import session_request
+    return session_request
 
 
 def generalized_time(timestamp):
@@ -414,6 +430,10 @@ class Index:
         self.revoked_keys = {"host": {}, "user": {}}
         # The nonces of the manager requests the issuer carried out.
         self.nonces = set()
+        # The keys of the session certificates, and the highest signature counter logged per
+        # FIDO2 key that signed a session request, by its fingerprint.
+        self.session_keys = set()
+        self.session_counters = {}
         for entry in chain.entries:
             if entry["event"] == "request":
                 self.nonces.add(entry["nonce"])
@@ -424,6 +444,11 @@ class Index:
                     self.x509[entry["serial"]] = entry
                 else:
                     self.ssh_serials.add(entry["serial"])
+                if entry["type"] == "session":
+                    self.session_keys.add(entry["key"])
+                    signer = entry["signed_by"]
+                    self.session_counters[signer] = max(entry["counter"],
+                                                        self.session_counters.get(signer, -1))
             elif entry["event"] == "revoke":
                 if entry["type"] in X509_TYPES:
                     self.revoked_serials[entry["serial"]] = entry
@@ -458,7 +483,8 @@ class Index:
 
 def identity(type_, name):
     """The identity a certificate is for: its type and name, but one for the login and the upload
-    certificate of the same user key, by its Key ID."""
+    certificate of the same user key, by its Key ID. A session certificate is an identity of its
+    own, by its Key ID, which starts with SESSION_PREFIX."""
     if type_ in ("login", "upload"):
         return ("user", name)
     return (type_, name)
@@ -796,13 +822,21 @@ class Issuer:
             self._check_authority(index, authorised_by)
             return self._issue_ssh(index, type_, name, public, fingerprint, authorised_by, system)
 
-    def _issue_ssh(self, index, type_, name, public, fingerprint, authorised_by, system):
+    def _issue_ssh(self, index, type_, name, public, fingerprint, authorised_by, system,
+                   extra=None):
         """Signs an ssh certificate of a type for a public key that ssh_request checked, with the
-        lock held, on the index of the log as it is."""
+        lock held, on the index of the log as it is. extra holds more fields of the log entry,
+        or None."""
+        lifetime, backdate = LIFETIME, BACKDATE
         if type_ == "host":
             key_id, principals, options = name, [self._full_name(name), name], []
         elif type_ == "login":
             key_id, principals, options = name, [name.split("@", 1)[0]], ["clear"] + LOGIN_PERMITS
+        elif type_ == "session":
+            # The principal and the permits of the login certificate of the FIDO2 key.
+            key_id, principals, options = (name, [name[len(SESSION_PREFIX):].split("@", 1)[0]],
+                                           ["clear"] + LOGIN_PERMITS)
+            lifetime, backdate = SESSION_LIFETIME, SESSION_BACKDATE
         else:
             key_id, principals, options = name, [UPLOAD_PRINCIPAL], ["clear"]
         kind = "host" if type_ == "host" else "user"
@@ -814,8 +848,8 @@ class Issuer:
         while serial == 0 or str(serial) in index.ssh_serials:
             serial = secrets.randbits(63)
         now = self.now()
-        not_before = now - BACKDATE
-        not_after = now + LIFETIME
+        not_before = now - backdate
+        not_after = now + lifetime
         command = [SSH_KEYGEN, "-q", "-s", ca_file, "-I", key_id, "-n", ",".join(principals),
                    "-z", str(serial), "-V",
                    f"{generalized_time(not_before)}:{generalized_time(not_after)}"]
@@ -840,6 +874,7 @@ class Issuer:
                   "authorised_by": authorised_by}
         if system is not None:
             fields["system"] = system
+        fields.update(extra or {})
         entry = self._append(index.chain, "issue", fields)
         return Issued(f"{certificate[0]} {certificate[1]}\n", entry)
 
@@ -858,7 +893,11 @@ class Issuer:
         return entry
 
     def _revoke_key(self, index, public, fingerprint, authorised_by, krl=None):
-        """revoke_key with the lock held, without publishing the lists."""
+        """revoke_key with the lock held, without publishing the lists. The key of a session
+        certificate is refused: it ends within minutes, and is never put in a KRL."""
+        if fingerprint in index.session_keys:
+            raise RefusedError(f"the key {fingerprint} is the key of a session certificate, which "
+                               "is never put in a KRL")
         kinds = {KRL_OF[entry["type"]] for entry in index.issued
                  if entry["key"] == fingerprint and entry["type"] in KRL_OF}
         if krl is not None:
@@ -906,6 +945,9 @@ class Issuer:
             index = Index(self.chain())
             machine = self._check_authority(index, authorised_by)
             system = machine["name"]
+            if fingerprint in index.session_keys:
+                raise RefusedError(f"the key {fingerprint} is the key of a session certificate, "
+                                   "which is never renewed")
             if type_ in X509_TYPES:
                 # A new key at every renewal (CRT-3).
                 if fingerprint in index.identities:
@@ -930,6 +972,71 @@ class Issuer:
                 raise RefusedError(f"{system} holds no {type_} certificate for the key {fingerprint}")
             return self._issue_ssh(index, type_, held[-1]["name"], public, fingerprint,
                                    authorised_by, held[-1].get("system"))
+
+    # Session certificates (ADR 0016).
+
+    def session(self, machine_serial, signed):
+        """Signs a session certificate on a session request signed by a FIDO2 key of the owner,
+        signed as hyprdebian.session_request says, for the system proven by its current machine
+        certificate, by its serial: a login certificate of SESSION_LIFETIME for the session key,
+        with the principal and the permits of the login certificate of the FIDO2 key, and the Key
+        ID SESSION_PREFIX<Key ID>. The log entry has the fingerprint of the FIDO2 key, signed_by,
+        and the counter of the signature. Returns Issued. Raises RefusedError, naming the check
+        that failed, when the signing key is no enrolled FIDO2 key of the Key ID or its login
+        certificate is revoked, the signature is in another namespace, has no flag of a touch, has
+        a counter not above the last one logged for the key or does not verify over the request,
+        the request is off the clock, or the session key was certified before; IssuerError when
+        the request is malformed."""
+        session_request = session_request_module()
+        authorised_by = f"machine:{machine_serial}"
+        try:
+            request, armored = session_request.split_signed(signed)
+            signature = session_request.parse_signature(armored)
+        except session_request.RequestError as error:
+            raise IssuerError(str(error)) from None
+        key_id = request["key_id"]
+        # Checked before it is named in an error, which goes to the journal.
+        if not KEY_ID.match(key_id):
+            raise IssuerError("the Key ID is not of the form <user>@<key name>")
+        if signature.key_type != session_request.FIDO_KEY_TYPE:
+            raise RefusedError(f"the signing key is of type {signature.key_type}, not a FIDO2 key")
+        signer, fido_fingerprint = ssh_request("login", key_id, signature.public_key)
+        public, _, fingerprint = ssh_public_key(request["public_key"], HOST_KEY_TYPES)
+        with self.locked():
+            index = Index(self.chain())
+            self._check_authority(index, authorised_by)
+            if not any(entry["type"] == "login" and entry["name"] == key_id and "system" not in entry
+                       and entry["key"] == fido_fingerprint for entry in index.issued):
+                raise RefusedError(f"the signing key {fido_fingerprint} is no FIDO2 key enrolled "
+                                   f"with the Key ID {key_id}")
+            if index.key_revoked(fido_fingerprint):
+                raise RefusedError(f"the login certificate of {key_id} is revoked: its key "
+                                   f"{fido_fingerprint} is in the KRL")
+            namespace = session_request.namespace(self.domain())
+            if signature.namespace != namespace:
+                raise RefusedError(f"the signature is made in the namespace {signature.namespace}, "
+                                   f"not {namespace}")
+            if not signature.flags & session_request.FLAG_USER_PRESENCE:
+                raise RefusedError("the user-presence flag of the signature is not set: the "
+                                   "FIDO2 key was not touched")
+            if session_request.off_the_clock(request, self.now()):
+                raise RefusedError(f"the request was signed at {request['time']}, more than "
+                                   f"{session_request.CLOCK_LIMIT} seconds off the clock of the "
+                                   "issuer")
+            last = index.session_counters.get(fido_fingerprint)
+            if last is not None and signature.counter <= last:
+                raise RefusedError(f"the signature counter {signature.counter} is not above "
+                                   f"{last}, the last logged for the key {fido_fingerprint}")
+            try:
+                session_request.verify(request, armored, signer, self.domain())
+            except session_request.SignatureError:
+                raise RefusedError("the signature does not verify over the session request") from None
+            if fingerprint in index.identities or index.key_revoked(fingerprint):
+                raise RefusedError(f"the session key {fingerprint} was certified before; a "
+                                   "session needs a new key")
+            return self._issue_ssh(index, "session", SESSION_PREFIX + key_id, public, fingerprint,
+                                   authorised_by, None,
+                                   {"signed_by": fido_fingerprint, "counter": signature.counter})
 
     # Manager requests (CA-9).
 

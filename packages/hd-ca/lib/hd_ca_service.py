@@ -14,15 +14,21 @@ root and the combined CRL file of the issuer.
                      server, or {"type": "host", "public_key": "<.pub line>"}, the same for login
                      and upload; the answer is {"type": ..., "certificate": ..., "serial": ...,
                      "not_after": ...}
+    POST /session    a session request signed by a FIDO2 key of the owner, see
+                     hyprdebian.session_request (ADR 0016), for a system proven by its current
+                     machine certificate as client certificate, as a renewal: {"request":
+                     {"key_id": ..., "public_key": ..., "time": ...}, "signature": ...}; the
+                     answer is {"type": "session", "certificate": ..., "serial": ...,
+                     "not_after": ...}
     POST /request    a request signed by a manager key, see hyprdebian.ca_request (CA-9); the
                      answer is that of hd_ca.Issuer.request
 
 Every connection is served in a thread of its own, at most max_connections at the same time, and
 the TLS handshake runs in that thread: every read and write times out after read_seconds, and the
 socket is shut down connection_seconds after it was accepted, handshake included (EST-8). Every
-renewal and request gives one line in the journal with its caller (AUD-5). SIGHUP, which
-systemctl reload sends, and every request that changed the lists make a new TLS context, with the
-new CRL file and server certificate.
+renewal, session request and request gives one line in the journal with its caller (AUD-5); a
+refusal says which check failed. SIGHUP, which systemctl reload sends, and every request that
+changed the lists make a new TLS context, with the new CRL file and server certificate.
 """
 
 import json
@@ -267,13 +273,15 @@ class Handler(BaseHTTPRequestHandler):
             raise Refused(400, "the body is not JSON")
 
     def do_POST(self):
-        if self.path not in ("/renew", "/request"):
+        if self.path not in ("/renew", "/session", "/request"):
             return self.answer(404, {"error": "not found"})
         address = self.client_address[0]
         try:
             body = self.read_body()
             if self.path == "/renew":
                 answer = self.server.renew(address, self.request.getpeercert(binary_form=True), body)
+            elif self.path == "/session":
+                answer = self.server.session(address, self.request.getpeercert(binary_form=True), body)
             else:
                 answer = self.server.request(address, body)
         except Refused as refused:
@@ -355,15 +363,20 @@ class Server(ThreadingHTTPServer):
 
     # Renewals.
 
+    @staticmethod
+    def caller(certificate_der, what):
+        """The machine certificate of the client, a Certificate. Raises Refused."""
+        if not certificate_der:
+            raise Refused(403, f"a {what} needs the machine certificate as client certificate")
+        try:
+            return hd_ca.Certificate(ssl.DER_cert_to_PEM_cert(certificate_der))
+        except hd_ca.IssuerError:
+            raise Refused(400, "the client certificate cannot be read")
+
     def renew(self, address, certificate_der, body):
         """A renewal for the system of the client certificate. Returns the answer; raises
         Refused."""
-        if not certificate_der:
-            raise Refused(403, "a renewal needs the machine certificate as client certificate")
-        try:
-            caller = hd_ca.Certificate(ssl.DER_cert_to_PEM_cert(certificate_der))
-        except hd_ca.IssuerError:
-            raise Refused(400, "the client certificate cannot be read")
+        caller = self.caller(certificate_der, "renewal")
         name = caller.subject.removeprefix("CN=")
         type_ = body.get("type") if isinstance(body, dict) else None
         field = "csr" if type_ in hd_ca.X509_TYPES else "public_key"
@@ -386,6 +399,34 @@ class Server(ThreadingHTTPServer):
         entry = issued.entry
         self.log(f"{address} - {what}: issued {entry['serial']}, until {entry['not_after']}")
         return {"type": type_, "certificate": issued.certificate, "serial": entry["serial"],
+                "not_after": entry["not_after"]}
+
+    # Session requests.
+
+    def session(self, address, certificate_der, body):
+        """A session request for the system of the client certificate. Returns the answer;
+        raises Refused."""
+        caller = self.caller(certificate_der, "session request")
+        name = caller.subject.removeprefix("CN=")
+        request = body.get("request") if isinstance(body, dict) else None
+        key_id = request.get("key_id") if isinstance(request, dict) else None
+        key_id = key_id if isinstance(key_id, str) and hd_ca.KEY_ID.match(key_id) else "?"
+        what = f"session of {key_id} on {name} by machine {caller.serial}"
+        try:
+            issued = self.issuer.session(caller.serial, body)
+        except hd_ca.RefusedError as error:
+            self.log(f"{address} - {what}: refused: {error}")
+            raise Refused(403, str(error))
+        except hd_ca.IssuerError as error:
+            self.log(f"{address} - {what}: refused: {error}")
+            raise Refused(400, str(error))
+        except Exception as error:
+            self.log(f"{address} - {what}: failed: {error!r}")
+            raise Refused(500, "the issuer failed")
+        entry = issued.entry
+        self.log(f"{address} - {what}: issued {entry['serial']}, counter {entry['counter']}, "
+                 f"until {entry['not_after']}")
+        return {"type": "session", "certificate": issued.certificate, "serial": entry["serial"],
                 "not_after": entry["not_after"]}
 
     # Manager requests.

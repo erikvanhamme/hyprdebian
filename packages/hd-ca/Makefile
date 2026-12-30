@@ -10,7 +10,8 @@
 #                                             vault session, hd-ca vault
 #                 /usr/lib/hd-ca/hd_ca.py     lib/hd_ca.py, the library of
 #                                             the issuer: certificates,
-#                                             renewals, manager requests,
+#                                             renewals, session
+#                                             certificates, manager requests,
 #                                             revocations, the CRL file, the
 #                                             KRLs and the issuance log
 #                 /usr/lib/hd-ca/hd_ca_service.py
@@ -50,9 +51,9 @@
 #               the postrm masks it on a removal and on a purge removes the
 #               settings in /etc/hyprdebian/config.json. Nothing of the state
 #               folder is ever removed, not even on a purge. The modules of
-#               the issuance log and the manager requests,
-#               hyprdebian.issuance and hyprdebian.ca_request, are in
-#               hd-base. Raise the version in version.json for every package
+#               the issuance log, the manager requests and the session
+#               requests, hyprdebian.issuance, hyprdebian.ca_request and
+#               hyprdebian.session_request, are in hd-base. Raise the version in version.json for every package
 #               that is handed out.
 #   make deb-path
 #               print the path of the package that make deb builds,
@@ -60,7 +61,8 @@
 #   make test   run the unittest tests in tests/, which need Python,
 #               ssh-keygen, openssl, curl and dpkg-deb; they make a test vault in a
 #               temporary directory, and take the hyprdebian modules from
-#               ../hd-base/lib. The service runs on a free port of
+#               ../hd-base/lib and the fake FIDO2 key from
+#               ../hd-base/tests/sk_fixture.py. The service runs on a free port of
 #               localhost. The test of a login with a break-glass
 #               certificate runs sshd as the user and is skipped without
 #               sshd; that of the paper copy is skipped without age,
