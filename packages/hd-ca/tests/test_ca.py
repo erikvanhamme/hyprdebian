@@ -184,6 +184,66 @@ class Vault(unittest.TestCase):
         return result.stdout
 
 
+def der_of(pem):
+    """The DER of the first certificate in a PEM text."""
+    return subprocess.run([OPENSSL, "x509", "-outform", "DER"], input=pem.encode(),
+                          capture_output=True, check=True).stdout
+
+
+class TestCertificate(unittest.TestCase):
+    """Certificate keeps the certificate as it was signed: OpenSSL 4.0 prints a certificate read
+    with -ext with only the extensions it names, and with a signature that no longer verifies."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="hd-ca-test-")
+        self.addCleanup(self.directory.cleanup)
+        self.root, self.root_key = make_root()
+
+    def test_keeps_every_extension(self):
+        certificate = hd_ca.Certificate(self.root)
+        self.assertEqual(der_of(certificate.pem), der_of(self.root))
+        text = run([OPENSSL, "x509", "-noout", "-text"], input=certificate.pem).stdout
+        self.assertIn("X509v3 Key Usage: critical", text)
+        self.assertIn("X509v3 Subject Key Identifier:", text)
+        self.assertIn("X509v3 Name Constraints: critical", text)
+        self.assertIn("X509v3 Basic Constraints: critical", text)
+
+    def test_still_verifies(self):
+        certificate = hd_ca.Certificate(self.root)
+        path = os.path.join(self.directory.name, "root.pem")
+        with open(path, "w") as f:
+            f.write(certificate.pem)
+        result = run([OPENSSL, "verify", "-check_ss_sig", "-CAfile", path, path])
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_signs_an_intermediate(self):
+        root = hd_ca.Certificate(self.root)
+        intermediate, _ = make_intermediate(root.pem, self.root_key, "intermediate 1")
+        self.assertTrue(hd_ca.issued_by(hd_ca.Certificate(intermediate), root))
+
+    def test_fields(self):
+        certificate = hd_ca.Certificate(self.root)
+        self.assertTrue(certificate.ca)
+        self.assertIsNone(certificate.path_length)
+        self.assertEqual(certificate.permitted_dns, [DOMAIN])
+        self.assertEqual(certificate.serial, serial_of(self.root))
+        self.assertEqual(certificate.subject, "CN=HyprDebian Estate test root")
+        self.assertEqual(certificate.public_key,
+                         hd_ca.openssl(["x509", "-noout", "-pubkey"], input=self.root.encode()))
+
+    def test_normalised_pem(self):
+        """Text around the certificate, a second certificate after it and other line lengths give
+        the same PEM as the certificate alone."""
+        der = der_of(self.root)
+        body = base64.b64encode(der).decode()
+        long_lines = "\n".join(body[i:i + 76] for i in range(0, len(body), 76))
+        other, _ = make_root()
+        pem = ("subject=CN=HyprDebian Estate test root\n-----BEGIN CERTIFICATE-----\n" + long_lines
+               + "\n-----END CERTIFICATE-----\n" + other)
+        self.assertEqual(hd_ca.Certificate(pem).pem, hd_ca.Certificate(self.root).pem)
+        self.assertEqual(hd_ca.Certificate(self.root).pem, self.root)
+
+
 class TestX509(Vault):
 
     def test_machine_certificate(self):

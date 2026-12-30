@@ -179,15 +179,20 @@ def public_key_info(public_pem):
 class Certificate:
     """An X.509 certificate, as openssl reads it: pem, the certificate alone, serial in the form
     of the log, subject, not_before and not_after as Unix timestamps, ca and path_length of its
-    basic constraints, the DNS names its name constraint permits, and its public key, in PEM."""
+    basic constraints, the DNS names its name constraint permits, and its public key, in PEM.
+
+    pem is the first certificate of the input as openssl x509 prints it without other options:
+    the certificate as it was signed, in the PEM form of openssl, whatever the text around it and
+    the length of its lines. The fields are read with -noout: openssl 4.0 prints a certificate
+    read with -ext with only the extensions it names, and its signature no longer verifies."""
 
     def __init__(self, pem):
         if isinstance(pem, str):
             pem = pem.encode()
-        text = openssl(["x509", "-serial", "-subject", "-dates", "-dateopt", "iso_8601",
+        self.pem = openssl(["x509"], input=pem)
+        text = openssl(["x509", "-noout", "-serial", "-subject", "-dates", "-dateopt", "iso_8601",
                         "-nameopt", "RFC2253", "-ext", "basicConstraints,nameConstraints", "-pubkey"],
-                       input=pem)
-        self.pem = pem_blocks(text, "CERTIFICATE")[0]
+                       input=self.pem.encode())
         self.public_key = pem_blocks(text, "PUBLIC KEY")[0]
         self.serial = serial_hex(int(re.search(r"^serial=([0-9A-F]+)$", text, re.M).group(1), 16))
         self.subject = re.search(r"^subject=(.*)$", text, re.M).group(1)
