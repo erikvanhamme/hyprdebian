@@ -1,12 +1,25 @@
 #!/bin/sh
-# Adds the ZFS module to the module index of its kernel and to the initrd, which the initramfs
-# hook of hd-bootloader then puts in the UKI. The kernel package built the initrd before this
-# package was there.
+# Adds the ZFS module to the module index of its kernel, and to its initrd when the initrd is older
+# than the module, which the initramfs hook of hd-bootloader then puts in the UKI.
+#
+# In the usual order of an apt run, dpkg unpacks this package before it configures the kernel
+# package, whose postinst writes the module index and builds the initrd with the module already in
+# it, and the initrd needs no second build. When the initrd was built before this package was
+# there, its mtime is before the ctime of zfs.ko or spl.ko, which dpkg sets when it installs them
+# (their mtime is the time of the build), and it is built again: the rule of update-initrds of
+# hd-bootloader.
 set -e
 
 if [ "$1" = "configure" ]; then
     depmod -a @RELEASE@
-    if [ -x /usr/sbin/update-initramfs ] && [ -e /boot/initrd.img-@RELEASE@ ]; then
-        update-initramfs -u -k @RELEASE@
+    initrd=/boot/initrd.img-@RELEASE@
+    if [ -x /usr/sbin/update-initramfs ] && [ -e "${initrd}" ]; then
+        built="$(stat -c %Y "${initrd}")"
+        for module in @MODDIR@extra/zfs/zfs.ko @MODDIR@extra/zfs/spl.ko; do
+            if [ -e "${module}" ] && [ "$(stat -c %Z "${module}")" -ge "${built}" ]; then
+                update-initramfs -u -k @RELEASE@
+                break
+            fi
+        done
     fi
 fi

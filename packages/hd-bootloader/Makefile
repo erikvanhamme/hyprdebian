@@ -12,8 +12,9 @@
 #               EFI/BOOT/assets.efi, the stub with the config, the menu rows,
 #               the DKMS MOK (/var/lib/dkms/mok.pub) when there is one and the
 #               assets of that frontend added as sections; and the UKIs of the
-#               4 most recent kernels in /boot with a ZFS module. make esp ESP_PACKAGE=txt tries the text
-#               frontend.
+#               4 most recent kernels in /boot with a ZFS module, keeping the
+#               listings of their initrds in build/cache. make esp
+#               ESP_PACKAGE=txt tries the text frontend.
 #   make image  build build/esp.img (1GB FAT32) with build/esp/
 #   make deb    build build/hd-bootloader-<package>_$(DEB_VERSION)_amd64.deb
 #               for every package in PACKAGES, with the version from
@@ -57,10 +58,12 @@
 #                 /usr/share/man/man8/hd-bootloader-update.8.gz
 #                 /usr/share/man/man8/update-initrds.8.gz
 #                                                   the man pages in man/
-#               with the control file deb/<package>/control and the postinst
+#               with the control file deb/<package>/control, the postinst
 #               deb/postinst, which stores the default settings in the key
 #               hd-bootloader of /etc/hyprdebian/config.json with
-#               hd-config-update. It does not update the ESPs, but for a
+#               hd-config-update, and the postrm deb/postrm, which removes
+#               the listings of the initrds in /var/cache/hd-bootloader on
+#               purge. It does not update the ESPs, but for a
 #               switch of frontend, when it activates the trigger
 #               update-initramfs, whose hook updates them. The gfx
 #               package depends on hd-desktop for the theme of the system,
@@ -81,11 +84,19 @@
 #               test_table also on a table that tests/pack_table.py writes
 #               with table.py, test_inflate on an image that
 #               tests/pack_image.py writes with png2bin.py, as the graphical
-#               frontend does; then the unittest tests of update-bootloader.py
-#               in tests/test_*.py: the names of the UKIs, the check of the
+#               frontend does; then the unittest tests in tests/test_*.py: of
+#               update-bootloader.py the names of the UKIs, the check of the
 #               keys of the ZFS modules, which needs openssl and modinfo, the
 #               check of the initrds for the ZFS module and for pool keys, and
-#               in tests/test_update_initrds.py which initrds update-initrds
+#               in tests/test_passes.py, with the fake ukify, sbsign, sbverify
+#               and lsinitramfs of tests/fakes.py, which files a run builds,
+#               signs and writes by the manifests of the ESPs, the listings of
+#               the initrds it keeps, and that update-esps passes every ESP in
+#               one call; in tests/test_mkuki.py the .uname of a UKI and the
+#               extra profiles built once, with the ukify of this computer; in
+#               tests/test_graphical.py the images of the graphical frontend
+#               and its fingerprint, with python3-pil; and in
+#               tests/test_update_initrds.py which initrds update-initrds
 #               rebuilds
 #   make test-binaries
 #               compile the tests without running them, without a
@@ -306,7 +317,7 @@ esp: $(ESP_STAMP)
 $(ESP_STAMP): $(BUILD)/bootx64-$(ESP_FRONTEND).efi $(ASSETS_STUB) $(ESP_SOURCES) | $(BUILD)
 	rm -f $(BUILD)/esp-*.stamp
 	$(PYTHON) update-bootloader.py --esp $(ESP) --config $(ESP_CONFIG) \
-		--bootloader-dir $(BUILD) --assets-stub $(ASSETS_STUB)
+		--bootloader-dir $(BUILD) --assets-stub $(ASSETS_STUB) --cache-dir $(BUILD)/cache
 	touch $@
 
 image: $(IMAGE)
@@ -332,7 +343,7 @@ deb-path:
 $(BUILD)/$(DEB_NAME)-%_$(DEB_VERSION)_amd64.deb: version.json \
 		$(BUILD)/bootx64-$$(FRONTEND_$$*).efi $(ASSETS_STUB) $(CORE_SCRIPTS) \
 		$$(SCRIPTS_$$(FRONTEND_$$*)) update-esps update-initrds deb/%/control deb/%/defaults.json \
-		deb/postinst deb/copyright $(addprefix deb,$(DEB_HOOKS) $(DEB_APT_CONF)) $(MANPAGES) | $(BUILD)
+		deb/postinst deb/postrm deb/copyright $(addprefix deb,$(DEB_HOOKS) $(DEB_APT_CONF)) $(MANPAGES) | $(BUILD)
 	rm -rf $(BUILD)/deb-$*
 	install -d $(BUILD)/deb-$*/DEBIAN $(BUILD)/deb-$*$(DEB_LIB) $(BUILD)/deb-$*/usr/sbin \
 		$(BUILD)/deb-$*$(DEB_SHARE)
@@ -353,7 +364,7 @@ $(BUILD)/$(DEB_NAME)-%_$(DEB_VERSION)_amd64.deb: version.json \
 	sed -e 's/@VERSION@/$(DEB_VERSION)/' \
 		-e "s/@INSTALLED_SIZE@/$$(du -sk --apparent-size --exclude=DEBIAN $(BUILD)/deb-$* | cut -f1)/" \
 		deb/$*/control > $(BUILD)/deb-$*/DEBIAN/control
-	install -m 0755 deb/postinst $(BUILD)/deb-$*/DEBIAN/postinst
+	install -m 0755 deb/postinst deb/postrm $(BUILD)/deb-$*/DEBIAN/
 	dpkg-deb --root-owner-group --build $(BUILD)/deb-$* $@
 
 clean:

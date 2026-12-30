@@ -1,6 +1,6 @@
 .TH HD-BOOTLOADER-UPDATE 8 "December 2026" "hd-bootloader" "HyprDebian"
 .SH NAME
-hd-bootloader-update \- write the hyprdebian bootloader and its UKIs to an EFI system partition
+hd-bootloader-update \- write the hyprdebian bootloader and its UKIs to the EFI system partitions
 .SH SYNOPSIS
 .B hd-bootloader-update
 .RI [ options ]
@@ -10,7 +10,7 @@ reads the settings from the key
 .B hd-bootloader
 in
 .I /etc/hyprdebian/config.json
-and writes, below the EFI system partition given with
+and writes, below each EFI system partition (ESP) given with
 .B \-\-esp
 .RI ( /boot/efi
 by default):
@@ -26,7 +26,9 @@ firmware checks its signature under Secure Boot;
 .I EFI/Linux/HyprDebian\-Kernel\-x.y.z.efi
 multi-profile UKIs of the four kernels installed last in
 .I /boot
-with a ZFS module in their initrd, with a normal and a ZFS recovery profile;
+with a ZFS module in their initrd, with a normal and a ZFS recovery profile, and the version of
+the kernel in
+.BR .uname ;
 .I HyprDebian\-Kernel\-x.y.z\-build.efi
 for a kernel of
 .BR hd-kernel (7),
@@ -61,6 +63,10 @@ and there is a DKMS MOK: the initrd in the UKI holds the ZFS module.
 Its rows come below those of the other kernels, in the slots that they leave.
 The initrds are listed newest kernel first, and only as many as it takes to find four kernels, and
 those of the kernels with such a UKI.
+.TP
+.I EFI/hyprdebian/manifest.json
+the manifest: the fingerprint, the size and the signature of each of these files, see
+.BR "THE MANIFEST" .
 .PP
 Before it writes the UKI of a kernel of
 .BR hd-kernel (7),
@@ -96,7 +102,12 @@ The check goes by path, not by content.
 Without
 .BR zfs ,
 or with no pool imported, there are no key files to look for.
-Each initrd is listed once in a run, for both checks.
+Both checks run on the listing of the initrd, which is kept in
+.IR /var/cache/hd-bootloader ,
+.IR initrd.img\- version .json ,
+with the sha256 of the initrd: an initrd is listed again only when it changed, and the checks run on
+the kept listing in every run, so a changed keylocation is still checked.
+The listings of initrds that are gone are removed.
 An initrd that holds a key file is refused in the same way: no UKI of that
 kernel is written, a UKI of it already on the ESP stays as it is, and it fails
 with a message that names the kernel and the key files.
@@ -105,34 +116,98 @@ See
 .BR hd-bootloader (7)
 for the settings.
 Usually it is not run by hand, but by
-.I /usr/lib/hd-bootloader/update-esps
-for every ESP.
+.IR /usr/lib/hd-bootloader/update-esps ,
+with every ESP.
 .PP
 The files are written in an order that leaves a bootable ESP when it is
 interrupted: first the UKIs, then
 .I assets.efi
 and
 .IR BOOTX64.EFI ,
-and only then are the UKIs of older kernels removed.
-A file whose contents would not change is not rewritten.
+and only then are the UKIs of older kernels removed; with more than one ESP, each step on every ESP
+before the next.
 .PP
+Run it as root.
+.SH THE MANIFEST
+Each ESP holds
+.IR EFI/hyprdebian/manifest.json :
+for each file of
+.B hd-bootloader-update
+on it, by its path below the ESP, the fingerprint of the file, its size, and what it is signed
+with.
+The fingerprint is a sha256 over everything that goes into the file:
+.TP
+a UKI
+the sha256 of the kernel image and of the initrd, the version of the kernel, the command line of
+each profile, the sha256 of the systemd stub, the
+.I os-release
+file that
+.BR ukify (1)
+reads, ukify itself and its
+.IR ukify.conf ,
+the sha256 of
+.IR mkuki.py ,
+and how it is signed: the sha256 of the db certificate, or unsigned;
+.TP
+.I assets.efi
+the settings but
+.BR cmdline ,
+the menu rows, the DKMS MOK, the assets stub, the scripts that build it, ukify and how it is signed;
+for the graphical frontend also the theme of the system, and the background image and the font file
+that it picks, by their path, size and modification time;
+.TP
+.I BOOTX64.EFI
+the bootloader of the frontend, its SBAT, ukify and how it is signed.
+.PP
+A file whose entry holds its fingerprint and its size is left alone: it is not built, compared or
+verified.
+A run in which nothing changed writes nothing, and runs neither
+.BR ukify (1)
+nor
+.BR sbverify (1),
+so callers that run it once for every initrd, as
+.B update-initramfs \-u \-k all
+does through its hook, cost little more than one run.
+.PP
+A file whose fingerprint differs on any ESP is built and signed once, in a temporary folder in
+.IR /var/tmp ,
+and copied to each ESP where it differs.
+Where the ESP has no entry for it, or one with another fingerprint, it is first compared with the
+file on the ESP, and a file whose contents would not change is not rewritten, but gets its entry.
+So a missing or unreadable manifest costs one run that builds every file, and rewrites only those
+that change.
+An entry is written after its file: a run that is interrupted in between leaves an entry that no
+longer matches, and the next run builds the file again.
+The entries of removed files go with them.
+A UKI that stays as it is, of a kernel whose initrd lost its ZFS module or whose UKI is not written,
+is not built; it is checked with
+.BR sbverify (1)
+only when its entry does not say that it is signed with the db certificate of now.
+.PP
+The UKIs and
+.I BOOTX64.EFI
+are the same on every ESP.
+Which UKIs stay is decided per ESP, from what is on it, so the menu rows, and with them
+.IR assets.efi ,
+can differ; it is built once for each set of rows that an ESP needs.
+.SH SECURE BOOT
 When the Secure Boot keys of
 .BR hd-secboot (7)
 are in
 .IR /etc/hyprdebian/secboot ,
 the files are signed with the db key before they replace those on the ESP;
 a file that would not change is signed again when it does not verify with
-the db certificate.
+the db certificate, as after the keys were generated or replaced.
 Without the keys, the files are written unsigned, with a message saying so.
 The message of each file written says whether it is signed or unsigned.
-.PP
-Run it as root.
 .SH OPTIONS
 .TP
 .BI \-\-esp " dir"
-The root of the EFI system partition to write to;
+The root of an EFI system partition to write to;
 .I /boot/efi
 by default.
+It can be given more than once: each file is built and signed once, and copied to every ESP that
+needs it.
 .TP
 .BI \-\-config " file"
 Read the settings from the JSON object in
@@ -186,10 +261,16 @@ Where the compiled bootloaders and the assets stub are;
 .I /usr/lib/hd-bootloader
 by default.
 .TP
+.BI \-\-cache\-dir " dir"
+Where the listings of the initrds are kept;
+.I /var/cache/hd-bootloader
+by default.
+When it cannot be written, the listings are not kept.
+.TP
 .BR \-h ", " \-\-help
 Show the help and exit.
 .SH EXIT STATUS
-0 when the ESP was written, not 0 on an error, and when a kernel got no UKI as its ZFS module is signed
+0 when the ESPs were written, not 0 on an error, and when a kernel got no UKI as its ZFS module is signed
 with another key than the kernel, or as its initrd holds a pool key.
 .SH EXAMPLES
 Update the ESP in
@@ -199,18 +280,29 @@ Update the ESP in
 hd-bootloader-update
 .RE
 .PP
-Update the ESP in
-.IR /boot/efi2 :
+Update the ESPs in
+.I /boot/efi
+and
+.IR /boot/efi2 ,
+building each file once:
 .PP
 .RS
-hd-bootloader-update \-\-esp /boot/efi2
+hd-bootloader-update \-\-esp /boot/efi \-\-esp /boot/efi2
 .RE
+.SH FILES
+.TP
+.I EFI/hyprdebian/manifest.json
+The manifest, on each ESP.
+.TP
+.I /var/cache/hd-bootloader
+The listings of the initrds.
 .SH SEE ALSO
 .BR hd-bootloader (7),
 .BR hd-secboot (7),
 .BR hd-zfs-load-keys (8),
 .BR lsinitramfs (8),
 .BR modinfo (8),
+.BR sbverify (1),
 .BR update-initrds (8),
 .BR ukify (1),
 .BR sbsign (1)

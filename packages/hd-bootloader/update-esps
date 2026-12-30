@@ -6,7 +6,10 @@ packages run this after a kernel or initrd is installed or removed.
 The ESPs are /boot/efi and, on systems with mirrored drives, /boot/efi2 when it exists. Both may
 be automounted. All ESPs are checked before any is written, and a missing one fails this
 script, which makes the kernel package or apt fail: a system with a missing drive should not be
-upgraded.
+upgraded. hd-bootloader-update then gets all of them in one call, with --esp for each, so that
+each file that changed is built and signed once and copied to every ESP. A run in which nothing
+changed leaves every file alone by the manifest on each ESP, so callers that run this once for
+every initrd, as update-initramfs -k all does, cost little more than one run.
 
 While dpkg switches to the package of the other frontend, this does nothing: the settings are still
 those of the package that is gone until the postinst of the new one stores its own, so no frontend
@@ -89,11 +92,13 @@ def main():
 
     for esp in esps:
         check(esp)
+    print(f"hd-bootloader: updating {', '.join(esps)}", file=sys.stderr, flush=True)
+    command = [UPDATE]
     for esp in esps:
-        print(f"hd-bootloader: updating {esp}", file=sys.stderr, flush=True)
-        result = subprocess.run([UPDATE, "--esp", esp])
-        if result.returncode != 0:
-            sys.exit(result.returncode)
+        command += ["--esp", esp]
+    result = subprocess.run(command)
+    if result.returncode != 0:
+        sys.exit(result.returncode)
 
 
 if __name__ == "__main__":

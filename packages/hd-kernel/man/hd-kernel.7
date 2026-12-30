@@ -30,6 +30,16 @@ which
 .B zfs-initramfs
 takes in place of
 .BR zfs-dkms .
+Its postinst adds the module to the module index, and builds the initrd of
+the kernel again only when the initrd is older than the module: when the
+change time of
+.I zfs.ko
+or
+.IR spl.ko ,
+set when dpkg installed them, is not before the modification time of the
+initrd.
+In the usual order of an apt run the postinst of the kernel builds the
+initrd with the module already in it, and it is built once.
 .PP
 The headers of each kernel, for DKMS, are in
 .BI linux-headers- release\fR,

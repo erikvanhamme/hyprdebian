@@ -74,7 +74,6 @@ update-bootloader.py, and removed by the postinst.
 Needs python3-pil, and fontconfig for the font.
 """
 
-import io
 import json
 import os
 import re
@@ -98,6 +97,9 @@ DEFAULTS = {
 }
 # Those of its keys that are file paths.
 PATH_KEYS = []
+# The modules that build its sections, besides this one: a change of their code changes the
+# fingerprint of assets.efi in update-bootloader.py.
+MODULES = [menubox, png2bin, table, text2png]
 # The keys of earlier versions that the theme replaced.
 OBSOLETE = ["wallpaper", "font", "color", "selected_color", "border_width"]
 
@@ -197,10 +199,13 @@ def find_background(family, width, height):
 
 
 def to_bin(image):
-    """Converts a Pillow image to the bootloader's raw image format with png2bin.py, compressed."""
-    png = io.BytesIO()
-    image.save(png, "PNG")
-    return png2bin.compress(png2bin.convert(png.getvalue()))
+    """Converts a Pillow image to the bootloader's raw image format of png2bin.py, compressed.
+
+    The pixels come from Pillow as B, G, R, A, opaque for an image without alpha, which is what
+    convert of png2bin.py makes of the image saved as a PNG, without the round trip through it.
+    """
+    raw = struct.pack("<II", image.width, image.height) + image.convert("RGBA").tobytes("raw", "BGRA")
+    return png2bin.compress(raw)
 
 
 def scale_to_cover(image, width, height):
@@ -225,6 +230,29 @@ def cmdline(config):
     """Returns the arguments the frontend adds to the kernel command lines: the resolution of the bootloader."""
     res_x, res_y = resolution(config)
     return [f"video={res_x}x{res_y}"]
+
+
+def file_state(path):
+    """[path, size, mtime in nanoseconds] of the file path, or None when it is not there."""
+    try:
+        state = os.stat(path)
+    except OSError:
+        return None
+    return [str(path), state.st_size, state.st_mtime_ns]
+
+
+def fingerprint(config):
+    """What the sections take from outside the config and the labels, for the fingerprint of
+    assets.efi in update-bootloader.py: the theme of the system, the background image that it
+    picks and the font file of the theme, each by its path, size and mtime."""
+    res_x, res_y = resolution(config)
+    theme = system_theme()
+    background = find_background(theme["background"], res_x, res_y)
+    return {
+        "theme": theme,
+        "background": None if background is None else file_state(background),
+        "font": file_state(text2png.font_file(theme["font"])),
+    }
 
 
 def background_image(theme, res_x, res_y):

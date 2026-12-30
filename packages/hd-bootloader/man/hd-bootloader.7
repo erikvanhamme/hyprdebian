@@ -43,14 +43,22 @@ stays below 2 MB with four kernels.
 .I /usr/lib/hd-bootloader/update-esps
 runs
 .B hd-bootloader-update
-for
+once for
 .I /boot/efi
 and, when it exists,
-.IR /boot/efi2 .
+.IR /boot/efi2 ,
+which builds and signs each file that changed once and copies it to both.
 The kernel and initramfs hooks of the package run it when a kernel or an
 initrd is installed or removed.
 All ESPs are checked before any is written; a missing one makes the hook,
 and with it the kernel package or apt, fail.
+A manifest on each ESP,
+.IR EFI/hyprdebian/manifest.json ,
+holds the fingerprint of each file: everything that goes into it.
+A file whose fingerprint did not change is not built again, so a run in which
+nothing changed writes nothing, and
+.B update-initramfs \-u \-k all
+costs little more than one run, although its hook runs once for every initrd.
 .PP
 A kernel gets a UKI only when its initrd holds the ZFS module.
 DKMS may build the module after the initrd of the kernel was built, as when the
@@ -343,6 +351,13 @@ The DKMS MOK.
 .TQ
 .I /etc/hyprdebian/secboot/db.crt
 The Secure Boot db key and its certificate, when they are there.
+.TP
+.I /boot/efi/EFI/hyprdebian/manifest.json
+The fingerprints of the files of the bootloader on that ESP, and likewise on
+.IR /boot/efi2 .
+.TP
+.I /var/cache/hd-bootloader
+The listings of the initrds, by their sha256.
 .SH SEE ALSO
 .BR hd-bootloader-update (8),
 .BR hd-config (7),

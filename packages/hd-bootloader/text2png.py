@@ -17,6 +17,7 @@ Example:
 """
 
 import argparse
+import functools
 import math
 import subprocess
 from pathlib import Path
@@ -27,7 +28,9 @@ from PIL import Image, ImageDraw, ImageFont
 REFERENCE_SIZE = 1000
 
 
+@functools.cache
 def font_file(font):
+    """The font file of font, a font file or a fontconfig name; looked up once in a run."""
     if Path(font).is_file():
         return font
     result = subprocess.run(["fc-match", "-f", "%{file}", font], check=True, capture_output=True, text=True)

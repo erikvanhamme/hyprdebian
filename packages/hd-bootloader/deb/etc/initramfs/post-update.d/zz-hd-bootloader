@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Rebuilds the hyprdebian bootloader UKIs on every ESP after update-initramfs
 # wrote an initrd, as each UKI holds a copy of its initrd. update-initramfs
-# runs this with the kernel version and the initrd as arguments; all UKIs are
-# rebuilt, and those that would not change are left alone.
+# runs this with the kernel version and the initrd as arguments, and with
+# -k all once for every initrd; every UKI is checked, and only those whose
+# fingerprint changed, as that of the new initrd, are built and written.
 set -euo pipefail
 
 HELPER=/usr/lib/hd-bootloader/update-esps

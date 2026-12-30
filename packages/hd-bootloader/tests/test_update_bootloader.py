@@ -211,17 +211,21 @@ class TestRefusedKernel(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def build_ukis(self):
+        esp = ub.Esp(self.esp)
+        with mock.patch("sys.stdout"):
+            return ub.build_ukis(self.config, self.frontend, [esp], self.kernels, None, self.refused,
+                                 Path(self.tmp.name))[esp]
+
     def test_no_uki_without_an_old_one(self):
-        names = ub.build_ukis(self.config, self.frontend, self.esp, self.kernels, None, self.refused)
-        self.assertEqual(names, [])
-        self.assertEqual(list((self.esp / "EFI" / "Linux").iterdir()), [])
+        self.assertEqual(self.build_ukis(), [])
+        self.assertFalse((self.esp / "EFI" / "Linux").exists())
 
     def test_old_uki_stays(self):
         uki = self.esp / "EFI" / "Linux" / ub.uki_name(self.RELEASE)
         uki.parent.mkdir(parents=True)
         uki.write_bytes(b"the old UKI")
-        names = ub.build_ukis(self.config, self.frontend, self.esp, self.kernels, None, self.refused)
-        self.assertEqual(names, [uki.name])
+        self.assertEqual(self.build_ukis(), [uki.name])
         self.assertEqual(uki.read_bytes(), b"the old UKI")
 
 
@@ -419,8 +423,9 @@ class TestCheckKernels(PoolKeys):
         uki.write_bytes(b"the old UKI")
         config = {"cmdline": {"root": "ZFS=rpool/hyprdebian", "quiet": True, "splash": True, "extra": []}}
         frontend = type("Frontend", (), {"cmdline": staticmethod(lambda config: [])})
-        names = ub.build_ukis(config, frontend, esp, kernels, None, refused)
-        self.assertEqual(names, [uki.name])
+        with mock.patch("sys.stdout"):
+            names = ub.build_ukis(config, frontend, [ub.Esp(esp)], kernels, None, refused, self.dir)
+        self.assertEqual(list(names.values()), [[uki.name]])
         self.assertEqual(uki.read_bytes(), b"the old UKI")
         self.assertEqual(list(uki.parent.iterdir()), [uki])
 
@@ -463,7 +468,7 @@ class TestZfsInInitrd(PoolKeys):
         self.install(self.DEBIAN)
         uki = self.old_uki(self.DEBIAN)
         with mock.patch("sys.stdout"):
-            kept = ub.keep_ukis(self.esp, self.boot, self.modules, [], None)
+            kept = ub.keep_ukis(ub.Esp(self.esp), self.boot, self.modules, [], None)
         self.assertEqual(kept, [uki.name])
         self.assertEqual(uki.read_bytes(), b"the old UKI")
 
@@ -491,7 +496,7 @@ class TestZfsInInitrd(PoolKeys):
     def test_kernel_with_zfs_in_initrd_is_not_kept(self):
         self.install(self.DEBIAN, "usr/lib/modules/x/updates/dkms/zfs.ko\n")
         self.old_uki(self.DEBIAN)
-        self.assertEqual(ub.keep_ukis(self.esp, self.boot, self.modules, [], None), [])
+        self.assertEqual(ub.keep_ukis(ub.Esp(self.esp), self.boot, self.modules, [], None), [])
 
     def test_newest_first_and_no_more_listed_than_needed(self):
         versions = [f"6.12.{n}+deb13-amd64" for n in range(120, 126)]

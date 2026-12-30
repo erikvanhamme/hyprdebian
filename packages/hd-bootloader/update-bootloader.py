@@ -3,7 +3,8 @@
 
 Reads the settings from the key hd-bootloader in the hyprdebian configuration,
 /etc/hyprdebian/config.json, or from the JSON file given with --config, and
-writes, below the directory given with --esp (default: /boot/efi):
+writes, below each directory given with --esp (default: /boot/efi), which
+can be given more than once:
 
     EFI/BOOT/BOOTX64.EFI      the compiled bootloader of the frontend,
                               bootx64-<frontend>.efi in --bootloader-dir,
@@ -34,6 +35,9 @@ writes, below the directory given with --esp (default: /boot/efi):
                               has the same number of sections whatever the
                               number of kernels: the firmware of a Dell
                               laptop refused it under Secure Boot with 31.
+    EFI/hyprdebian/manifest.json
+                              the fingerprint of each of these files, see
+                              below
     EFI/Linux/HyprDebian-Kernel-x.y.z.efi
                               multi-profile UKIs (mkuki.py) of the 4 most
                               recent kernels in /boot with a ZFS module
@@ -66,13 +70,55 @@ Secure Boot on the firmware checks its signature as it does for BOOTX64.EFI,
 and reads the sections from the loaded image. As assets.efi names the UKIs,
 it changes with every new kernel, and is signed again with it, see below.
 ukify adds the sections, so that they are loaded into memory, and an SBAT
-entry to each file. A file whose contents would not change is not
-rewritten.
+entry to each file.
+
+Each ESP holds a manifest, EFI/hyprdebian/manifest.json: for each of the
+files above on that ESP, by its path below the ESP, the fingerprint of the
+file, its size, and what it is signed with. The fingerprint is a sha256
+over everything that goes into the file:
+
+    a UKI         the sha256 of the kernel image and of the initrd, the
+                  version of the kernel, the command line of each profile,
+                  the sha256 of the systemd stub, the os-release file that
+                  ukify reads, ukify (the sha256 of the program and its
+                  config file ukify.conf, if any), the sha256 of mkuki.py,
+                  and how it is signed: the sha256 of the db certificate,
+                  or unsigned
+    assets.efi    the settings but cmdline, the menu rows, the DKMS MOK,
+                  the sha256 of the assets stub, what the frontend takes
+                  from elsewhere (fingerprint() of its module: for the
+                  graphical one the theme of the system, and the background
+                  image and the font file that it picks, by path, size and
+                  mtime), the sha256 of this script, of the module of the
+                  frontend and of the modules that it uses (MODULES of its
+                  module), ukify and how it is signed
+    BOOTX64.EFI   the sha256 of the bootloader of the frontend, its SBAT
+                  text, ukify and how it is signed
+
+A file whose entry holds its fingerprint and its size is left alone: it is
+not built, compared or verified, so a run in which nothing changed writes
+nothing and runs neither ukify nor sbverify. A file whose fingerprint
+differs on any ESP is built and signed once, in a temporary folder in
+/var/tmp, and copied to each ESP where it differs. When the manifest has no
+entry for it, or one with another fingerprint, the file is first compared
+with the one on the ESP: a file whose contents would not change is not
+rewritten, but its entry is. A missing or unreadable manifest therefore
+costs one run that builds every file, and rewrites only those that change.
+An entry is written after its file, so a run that is interrupted in between
+leaves an entry that no longer matches, and the next run builds the file
+again. The entries of removed files go with them; a UKI that is kept (see
+below) is not built, and its entry stays as it is.
+
+The UKIs of a kernel are the same on every ESP, as is BOOTX64.EFI.
+Which UKIs are kept is decided per ESP, from what is on it, so the menu
+rows, and with them assets.efi, can differ between ESPs: assets.efi is
+built once for each set of rows that an ESP needs.
 
 The files are written in an order that leaves a bootable ESP if the script
 is interrupted: first the UKIs, then assets.efi and BOOTX64.EFI, and only
 then are the UKIs of older kernels removed, so assets.efi never names a UKI
-that is gone.
+that is gone. With more than one ESP, each step is done on every ESP before
+the next one.
 
 The most recent kernels are those installed last: their /boot/vmlinuz-* has the
 latest change time, as its modification time is that of the build of the kernel,
@@ -114,9 +160,16 @@ keylocation of an encryption root, from zfs list. An initrd that holds one
 is refused in the same way: its UKI is not written, a UKI of it already on
 the ESP stays as it is, and the script fails with a message that names the
 kernel and the key files. The check goes by path, not by content, and
-without zfs or an imported pool there are no key files to look for. Each
-initrd is listed at most once in a run, for both checks: whether it holds
-the ZFS module, and whether it holds a pool key.
+without zfs or an imported pool there are no key files to look for.
+
+Both checks of an initrd, whether it holds the ZFS module and whether it
+holds a pool key, run on its listing. The listing is kept in
+/var/cache/hd-bootloader (--cache-dir), initrd.img-<version>.json, with the
+sha256 of the initrd, so an initrd is listed with lsinitramfs only when it
+is new or changed, and at most once in a run; the checks themselves run in
+every run, so a changed keylocation is checked too. The listings of initrds
+that are no longer in --boot-dir are removed. When the folder cannot be
+written, the listings are not kept.
 
 Config keys of every frontend:
 
@@ -143,7 +196,9 @@ the package hd-base generates them, BOOTX64.EFI, assets.efi and the UKIs
 are signed with the db key (--db-key and --db-cert) by sbsign, before they
 replace the files on the ESP. A file whose contents would not change is
 still signed again when it does not verify with the db certificate, as after
-the keys were generated or replaced. Without the keys the files are written
+the keys were generated or replaced. That check, with sbverify, is only
+made for a file whose entry in the manifest does not say that it is signed
+with the db certificate of now. Without the keys the files are written
 unsigned, with a message saying so.
 
 Needs systemd-ukify, and for the UKIs systemd-boot-efi; modinfo of kmod
@@ -164,7 +219,9 @@ Example:
 """
 
 import argparse
+import contextlib
 import functools
+import hashlib
 import importlib
 import json
 import os
@@ -196,8 +253,14 @@ CONFIG_KEY = "hd-bootloader"
 #   DEFAULTS                  its config keys with their defaults
 #   PATH_KEYS                 those of its keys that are file paths, which
 #                             may be relative to the config file
+#   MODULES                   the modules that build its sections, besides
+#                             itself, whose code goes into the fingerprint
+#                             of assets.efi
 #   sections(config, labels)  builds its sections, the labels of the rows
 #                             in .labels, a table of table.py
+#   fingerprint(config)       what its sections take from outside the
+#                             config and the labels, as a JSON value, for
+#                             the fingerprint of assets.efi
 #   cmdline(config)           the arguments it adds to the kernel command
 #                             lines, before those of extra
 # A package installs only the module of its own frontend, so a module is only
@@ -244,6 +307,26 @@ ZFS_MODULE = re.compile(r"^zfs\.ko(\.[a-z0-9]+)?$")
 
 # Assets that earlier versions of this script wrote as loose files.
 OLD_ASSETS = ["EFI/BOOT/hyprdebian.conf", "EFI/background.bin", "EFI/banner.bin", "EFI/BOOT/tux.bin"]
+
+# The files of this script on an ESP, by their path below it, and the manifest with their
+# fingerprints.
+LINUX_DIR = "EFI/Linux"
+ASSETS = "EFI/BOOT/assets.efi"
+BOOTLOADER = "EFI/BOOT/BOOTX64.EFI"
+MANIFEST = "EFI/hyprdebian/manifest.json"
+
+# What ukify reads without being asked, for the fingerprint of a UKI: the stub, the first
+# os-release file that is there, and the first config file of ukify that is there.
+UKI_STUB = Path("/usr/lib/systemd/boot/efi/linuxx64.efi.stub")
+OS_RELEASE = [Path("/etc/os-release"), Path("/usr/lib/os-release")]
+UKIFY_CONFIGS = [Path(folder) / "ukify.conf"
+                 for folder in ("/etc/systemd", "/run/systemd", "/usr/local/lib/systemd", "/usr/lib/systemd")]
+
+# Where the files are built before they are copied to the ESPs: off the ESP, and on a disk, as a
+# UKI holds a whole initrd.
+WORK_PARENT = Path("/var/tmp")
+# Where the listings of the initrds are kept; None keeps none. main sets it from --cache-dir.
+listing_cache = None
 
 
 def read_config(path):
@@ -474,9 +557,74 @@ def pool_key_files():
 
 
 @functools.cache
+def file_sha256(path):
+    """The sha256 of the file path, in hex; None when it is not there. Each file is hashed once in a run."""
+    try:
+        with open(path, "rb") as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()
+    except FileNotFoundError:
+        return None
+
+
+def listing_file(initrd):
+    """The file in listing_cache that keeps the listing of initrd."""
+    return listing_cache / f"{initrd.name}.json"
+
+
+def kept_listing(initrd, digest):
+    """The kept listing of initrd when it is that of the initrd with the sha256 digest; else None."""
+    if listing_cache is None or digest is None:
+        return None
+    try:
+        data = json.loads(listing_file(initrd).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("sha256") != digest or not isinstance(data.get("files"), list):
+        return None
+    return frozenset(data["files"])
+
+
+def keep_listing(initrd, digest, files):
+    """Keeps the listing files of initrd, whose sha256 is digest, in listing_cache. When it cannot be
+    written, it is not kept."""
+    if listing_cache is None or digest is None:
+        return
+    target = listing_file(initrd)
+    temporary = target.with_name(f".{target.name}.tmp")
+    try:
+        listing_cache.mkdir(parents=True, exist_ok=True)
+        # Paths that are not UTF-8 are kept as the surrogates that the listing has, which JSON
+        # escapes.
+        temporary.write_text(json.dumps({"sha256": digest, "files": sorted(files)}), encoding="utf-8")
+        os.replace(temporary, target)
+    except OSError as error:
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        print(f"Not keeping the listing of {initrd}: {error}", flush=True)
+
+
+def remove_listings(boot_dir):
+    """Removes the kept listings of the initrds that are no longer in boot_dir."""
+    if listing_cache is None:
+        return
+    try:
+        for kept in listing_cache.glob("initrd.img-*.json"):
+            if not (boot_dir / kept.name.removesuffix(".json")).is_file():
+                kept.unlink()
+    except OSError as error:
+        print(f"Cannot remove the old listings in {listing_cache}: {error}", flush=True)
+
+
+@functools.cache
 def initrd_files(initrd):
     """The paths in the initrd, without a leading / or ./: those of the early microcode archive and those
-    of the compressed main archive, as lsinitramfs lists them. Each initrd is listed once in a run."""
+    of the compressed main archive, as lsinitramfs lists them. The listing is kept in listing_cache by
+    the sha256 of the initrd, so an initrd is listed only when it is new or changed, and at most once in a
+    run."""
+    digest = file_sha256(initrd)
+    kept = kept_listing(initrd, digest)
+    if kept is not None:
+        return kept
     lsinitramfs = tool("lsinitramfs")
     if lsinitramfs is None:
         sys.exit("lsinitramfs is missing; install initramfs-tools-core to check the initrds")
@@ -485,7 +633,9 @@ def initrd_files(initrd):
     )
     if result.returncode != 0:
         sys.exit(f"{initrd}: lsinitramfs cannot list it: {result.stderr.strip()}")
-    return frozenset(os.path.normpath(line).lstrip("/") for line in result.stdout.splitlines() if line)
+    files = frozenset(os.path.normpath(line).lstrip("/") for line in result.stdout.splitlines() if line)
+    keep_listing(initrd, digest, files)
+    return files
 
 
 def pool_keys_in(version, initrd, key_files):
@@ -584,55 +734,268 @@ def written(signing):
     return "unsigned" if signing is None else "signed"
 
 
-def build_ukis(config, frontend, esp, kernels, signing, refused):
-    """Writes the UKIs of the kernels that changed, signed if signing. Returns their file names, newest first.
+def signing_id(signing):
+    """How a file written with signing is signed, for the fingerprints and the manifest: the sha256 of
+    the db certificate, or unsigned."""
+    if signing is None:
+        return "unsigned"
+    return f"db {file_sha256(signing[1])}"
 
-    The arguments that the frontend adds to the command lines come before
-    those of extra, so that extra can override them. A kernel in refused
-    gets no UKI: the one on the ESP, if any, stays as it is, signed again
-    as in keep_ukis when it does not verify with the db key.
-    """
-    linux = esp / "EFI" / "Linux"
-    linux.mkdir(parents=True, exist_ok=True)
 
+def first_text(paths):
+    """The text of the first file of paths that is there; None when there is none."""
+    for path in paths:
+        if path.exists():
+            return path.read_text(encoding="utf-8", errors="surrogateescape")
+    return None
+
+
+@functools.cache
+def ukify():
+    """The path of ukify."""
+    found = tool("ukify")
+    if found is None:
+        sys.exit("ukify is missing; install systemd-ukify")
+    return found
+
+
+def ukify_inputs():
+    """What goes into every file that ukify builds: the program and its config file."""
+    return {"ukify": file_sha256(ukify()), "ukify.conf": first_text(UKIFY_CONFIGS)}
+
+
+def fingerprint(inputs):
+    """The fingerprint of a file: the sha256 of its inputs, a JSON value; paths count as their text."""
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def uki_fingerprint(version, vmlinuz, initrd, cmdlines, signing):
+    """The fingerprint of the UKI of a kernel, with the command lines of its profiles."""
+    return fingerprint({
+        "file": "uki",
+        "vmlinuz": file_sha256(vmlinuz),
+        "initrd": file_sha256(initrd),
+        "uname": version,
+        "cmdlines": cmdlines,
+        "stub": file_sha256(UKI_STUB),
+        "os-release": first_text(OS_RELEASE),
+        **ukify_inputs(),
+        "mkuki": file_sha256(Path(mkuki.__file__)),
+        "signing": signing_id(signing),
+    })
+
+
+def assets_fingerprint(stub, config, rows, mok, frontend, signing):
+    """The fingerprint of assets.efi with the menu rows (from menu_rows) and the sections mok."""
+    modules = [frontend, *frontend.MODULES]
+    return fingerprint({
+        "file": "assets",
+        "stub": file_sha256(stub),
+        "sbat": ASSETS_SBAT,
+        # The command lines are in the UKIs, not in assets.efi.
+        "config": {key: value for key, value in config.items() if key != "cmdline"},
+        "rows": rows,
+        "mok": {name: hashlib.sha256(data).hexdigest() for name, data in mok.items()},
+        "frontend": frontend.fingerprint(config),
+        "scripts": {
+            "update-bootloader.py": file_sha256(Path(__file__)),
+            **{Path(module.__file__).name: file_sha256(Path(module.__file__)) for module in modules},
+        },
+        **ukify_inputs(),
+        "signing": signing_id(signing),
+    })
+
+
+def bootloader_fingerprint(bootloader, signing):
+    """The fingerprint of BOOTX64.EFI, built from the bootloader of the frontend."""
+    return fingerprint({
+        "file": "bootloader",
+        "bootloader": file_sha256(bootloader),
+        "sbat": SBAT,
+        **ukify_inputs(),
+        "signing": signing_id(signing),
+    })
+
+
+class Esp:
+    """An ESP to write to, with its manifest, EFI/hyprdebian/manifest.json: {"files": {path: entry}},
+    an entry for each file of this script on the ESP, by its path below the ESP, of the form
+    {"fingerprint": ..., "size": ..., "signed": ...}: the fingerprint of what it was built from, the
+    size of the file, and how it is signed (signing_id)."""
+
+    def __init__(self, root):
+        self.root = root
+        self.manifest = root / MANIFEST
+        self.files = self.load()
+
+    def __str__(self):
+        return str(self.root)
+
+    def load(self):
+        try:
+            data = json.loads(self.manifest.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as error:
+            print(f"Cannot read {self.manifest}: {error}; every file is built", flush=True)
+            return {}
+        files = data.get("files") if isinstance(data, dict) else None
+        if not isinstance(files, dict):
+            print(f"{self.manifest} is not a manifest; every file is built", flush=True)
+            return {}
+        return {name: entry for name, entry in files.items() if isinstance(entry, dict)}
+
+    def size(self, name):
+        """The size of the file name; None when it is not there."""
+        try:
+            return (self.root / name).stat().st_size
+        except OSError:
+            return None
+
+    def current(self, name, fingerprint):
+        """True when the entry of name holds fingerprint and the size of the file."""
+        entry = self.files.get(name)
+        if entry is None or entry.get("fingerprint") != fingerprint:
+            return False
+        size = self.size(name)
+        return size is not None and entry.get("size") == size
+
+    def signed_as(self, name, signing):
+        """True when the entry of name says that the file is signed as signing, and has its size."""
+        entry = self.files.get(name)
+        if entry is None or entry.get("signed") != signing_id(signing):
+            return False
+        size = self.size(name)
+        return size is not None and entry.get("size") == size
+
+    def record(self, name, fingerprint, signing):
+        """Writes the entry of name: the file holds what fingerprint says, signed as signing."""
+        self.files[name] = {"fingerprint": fingerprint, "size": self.size(name), "signed": signing_id(signing)}
+        self.save()
+
+    def record_signed(self, name, signing):
+        """Writes in the entry of name that the file is signed as signing, keeping its fingerprint."""
+        entry = dict(self.files.get(name, {"fingerprint": None}))
+        entry.update(size=self.size(name), signed=signing_id(signing))
+        self.files[name] = entry
+        self.save()
+
+    def forget(self, name):
+        """Removes the entry of name, of a file that was removed."""
+        if self.files.pop(name, None) is not None:
+            self.save()
+
+    def save(self):
+        self.manifest.parent.mkdir(parents=True, exist_ok=True)
+        text = json.dumps({"files": self.files}, indent=2, sort_keys=True) + "\n"
+        write_file(self.manifest, lambda temporary: temporary.write_text(text, encoding="utf-8"))
+
+
+def write_file(target, write):
+    """Writes target through a temporary file next to it, which write(path) writes, flushed to the
+    disk before it replaces target."""
+    temporary = target.with_name(f".{target.name}.tmp")
+    try:
+        write(temporary)
+        fd = os.open(temporary, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def put(name, wanted, builders, signing, work):
+    """Writes the file name, a path below the ESP, to each ESP of wanted, {esp: fingerprint}, whose
+    manifest does not hold that fingerprint for it. builders holds for each fingerprint the function
+    that builds the file, unsigned, to the path it is given. Each fingerprint that an ESP needs is
+    built and signed once, in work."""
+    for fingerprint_ in dict.fromkeys(wanted.values()):
+        esps = []
+        for esp, wanted_fingerprint in wanted.items():
+            if wanted_fingerprint != fingerprint_:
+                continue
+            if esp.current(name, fingerprint_):
+                print(f"Unchanged {esp.root / name}", flush=True)
+            else:
+                esps.append(esp)
+        if not esps:
+            continue
+        built = work / Path(name).name
+        try:
+            builders[fingerprint_](built)
+            signed = False
+            for esp in esps:
+                target = esp.root / name
+                if unchanged(target, built, signing):
+                    print(f"Unchanged {target}", flush=True)
+                else:
+                    if not signed:
+                        sign(built, signing)
+                        signed = True
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    write_file(target, lambda temporary: shutil.copyfile(built, temporary))
+                    print(f"Wrote {written(signing)} {target}", flush=True)
+                esp.record(name, fingerprint_, signing)
+        finally:
+            built.unlink(missing_ok=True)
+
+
+def keep_signed(esp, name, signing):
+    """Signs the file name on esp again when it does not verify with the db key, as after the keys were
+    generated or replaced; checked only when its entry does not say it is signed as signing."""
+    if signing is None or esp.signed_as(name, signing):
+        return
+    target = esp.root / name
+    if not signed_with(target, signing):
+        sign(target, signing)
+        print(f"Signed {target}", flush=True)
+    esp.record_signed(name, signing)
+
+
+def command_lines(config, frontend):
+    """The command line of each profile of the UKIs. The arguments that the frontend adds come before
+    those of extra, so that extra can override them."""
     cmdline = config["cmdline"]
-    flags = ["--root", cmdline["root"]]
-    if not cmdline["quiet"]:
-        flags.append("--no-quiet")
-    if not cmdline["splash"]:
-        flags.append("--no-splash")
-    for extra in frontend.cmdline(config) + cmdline["extra"]:
-        flags += ["--extra", extra]
+    return mkuki.command_lines(
+        cmdline["root"], cmdline["quiet"], cmdline["splash"], frontend.cmdline(config) + cmdline["extra"]
+    )
 
-    names = []
+
+def build_ukis(config, frontend, esps, kernels, signing, refused, work):
+    """Writes the UKIs of the kernels whose fingerprint differs to the ESPs, signed if signing. Returns
+    {esp: their file names}, newest first.
+
+    A kernel in refused gets no UKI: the one on an ESP, if any, stays as it is, signed again as in
+    keep_ukis when it does not verify with the db key. The extra profiles are built once, in work.
+    """
+    cmdlines = command_lines(config, frontend)
+    profiles = work / "profiles"
+    names = {esp: [] for esp in esps}
     for version, vmlinuz, initrd in kernels:
         name = uki_name(version)
-        target = linux / name
+        path = f"{LINUX_DIR}/{name}"
         if version in refused:
-            if target.is_file():
-                if signing is not None and not signed_with(target, signing):
-                    sign(target, signing)
-                    print(f"Signed {target}", flush=True)
-                print(f"Keeping {target} as it is: the UKI of {version} is not written", flush=True)
-                names.append(name)
-            else:
-                print(f"No UKI of {version}", flush=True)
+            for esp in esps:
+                target = esp.root / path
+                if target.is_file():
+                    keep_signed(esp, path, signing)
+                    print(f"Keeping {target} as it is: the UKI of {version} is not written", flush=True)
+                    names[esp].append(name)
+                else:
+                    print(f"No UKI of {version} in {esp}", flush=True)
             continue
-        names.append(name)
-        temporary = linux / f".{name}.tmp"
-        try:
-            subprocess.run(
-                [sys.executable, SCRIPTS / "mkuki.py", vmlinuz, initrd, "--output", temporary, *flags],
-                check=True,
-            )
-            if unchanged(target, temporary, signing):
-                print(f"Unchanged {target}", flush=True)
-                continue
-            sign(temporary, signing)
-            os.replace(temporary, target)
-        finally:
-            temporary.unlink(missing_ok=True)
-        print(f"Wrote {written(signing)} {target}", flush=True)
+
+        def build(output, vmlinuz=vmlinuz, initrd=initrd, version=version):
+            profiles.mkdir(exist_ok=True)
+            mkuki.build(vmlinuz, initrd, output, version, cmdlines, profiles, ukify())
+
+        fingerprint_ = uki_fingerprint(version, vmlinuz, initrd, cmdlines, signing)
+        put(path, {esp: fingerprint_ for esp in esps}, {fingerprint_: build}, signing, work)
+        for esp in esps:
+            names[esp].append(name)
     return names
 
 
@@ -651,14 +1014,13 @@ def keep_ukis(esp, boot_dir, modules_dir, names, signing):
             break
         version = vmlinuz.name.removeprefix("vmlinuz-")
         name = uki_name(version)
-        uki = esp / "EFI" / "Linux" / name
+        path = f"{LINUX_DIR}/{name}"
+        uki = esp.root / path
         if name in names or name in kept or not uki.is_file():
             continue
         if has_zfs(modules_dir, version, boot_dir / f"initrd.img-{version}"):
             continue
-        if signing is not None and not signed_with(uki, signing):
-            sign(uki, signing)
-            print(f"Signed {uki}", flush=True)
+        keep_signed(esp, path, signing)
         print(f"Keeping {uki}: the ZFS module of its kernel is only in this UKI", flush=True)
         kept.append(name)
     return kept
@@ -684,10 +1046,12 @@ def mok_signature_list(path):
 
 
 def remove_old_ukis(esp, keep):
-    """Removes the HyprDebian-Kernel-*.efi files in EFI/Linux whose names are not in keep."""
-    for old in (esp / "EFI" / "Linux").glob(f"{UKI_PREFIX}*.efi"):
+    """Removes the HyprDebian-Kernel-*.efi files in EFI/Linux of esp whose names are not in keep, with
+    their entries."""
+    for old in (esp.root / LINUX_DIR).glob(f"{UKI_PREFIX}*.efi"):
         if old.name not in keep:
             old.unlink()
+            esp.forget(f"{LINUX_DIR}/{old.name}")
             print(f"Removed {old}", flush=True)
 
 
@@ -734,34 +1098,16 @@ def without_signature(data):
     return bytes(result).rstrip(b"\0")
 
 
-def build_efi(stub, target, sbat, sections, signing):
-    """Writes target: the PE file stub with an SBAT section and the given {name: data} sections added.
-
-    The new file is signed if signing. If target already holds that, it is
-    left alone, so that its Secure Boot signature stays valid: unsigned or
-    signed with any key without signing, signed with the db key with it.
-    """
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(f".{target.name}.tmp")
-    with tempfile.TemporaryDirectory() as tmp:
+def build_efi(stub, output, sbat, sections):
+    """Builds output: the PE file stub with an SBAT section and the given {name: data} sections added."""
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         options = []
         for name, data in sections.items():
             path = Path(tmp) / name.lstrip(".")
             path.write_bytes(data)
             options.append(f"--section={name}:@{path}")
-        try:
-            subprocess.run(
-                ["ukify", "build", f"--stub={stub}", *options, f"--sbat={sbat}", f"--output={temporary}"],
-                check=True,
-            )
-            if unchanged(target, temporary, signing):
-                print(f"Unchanged {target}", flush=True)
-                return
-            sign(temporary, signing)
-            os.replace(temporary, target)
-        finally:
-            temporary.unlink(missing_ok=True)
-    print(f"Wrote {written(signing)} {target}", flush=True)
+        subprocess.run([ukify(), "build", f"--stub={stub}", *options, f"--sbat={sbat}", f"--output={output}"],
+                       check=True)
 
 
 def main():
@@ -769,8 +1115,9 @@ def main():
     parser.add_argument(
         "--esp",
         type=Path,
-        default=Path("/boot/efi"),
-        help="root of the EFI system partition to write to (default: /boot/efi)",
+        action="append",
+        help="root of an EFI system partition to write to; can be given more than once, and each file is "
+        "built once for all of them (default: /boot/efi)",
     )
     parser.add_argument(
         "--config",
@@ -821,7 +1168,16 @@ def main():
         help="where the file lists of the installed packages are, to compare the keys of the modules "
         "(default: /var/lib/dpkg/info)",
     )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=Path("/var/cache/hd-bootloader"),
+        help="where the listings of the initrds are kept (default: /var/cache/hd-bootloader)",
+    )
     args = parser.parse_args()
+    global listing_cache
+    listing_cache = args.cache_dir
+    esps = [Esp(root) for root in dict.fromkeys(args.esp or [Path("/boot/efi")])]
 
     config, frontend = load_config(args.config)
     bootloader = args.bootloader_dir / f"bootx64-{config['frontend']}.efi"
@@ -837,52 +1193,68 @@ def main():
         print(f"No DKMS MOK: {args.mok} is missing", flush=True)
     signing = secure_boot_signing(args.db_key, args.db_cert)
 
-    config_text = f"timeout {config['timeout']}\n".encode()
+    WORK_PARENT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=WORK_PARENT, prefix="hd-bootloader-") as tmp:
+        refused = update(args, esps, config, frontend, bootloader, mok, signing, Path(tmp))
+    remove_listings(args.boot_dir)
+    if refused:
+        sys.exit(not_written(refused))
 
+
+def update(args, esps, config, frontend, bootloader, mok, signing, work):
+    """Writes the files to the ESPs, building them in work. Returns the refused kernels (check_kernels)."""
     # 1. The UKIs.
     kernels = find_kernels(args.boot_dir, args.modules_dir)
     if not kernels:
         sys.exit(f"no kernels with an initrd that holds a ZFS module found in {args.boot_dir}")
     # Why each refused kernel gets no UKI is in the message at the end of the run.
     refused = check_kernels(kernels, args.dpkg_info)
-    uki_names = build_ukis(config, frontend, args.esp, kernels, signing, refused)
-    # The module in a kept UKI is signed with the DKMS MOK.
-    if mok:
-        uki_names += keep_ukis(args.esp, args.boot_dir, args.modules_dir, uki_names, signing)
-    if not uki_names:
-        sys.exit("no UKI to put in the menu; the ESP is left as it is")
-    rows = menu_rows(uki_names)
+    uki_names = build_ukis(config, frontend, esps, kernels, signing, refused, work)
+    for esp in esps:
+        # The module in a kept UKI is signed with the DKMS MOK.
+        if mok:
+            uki_names[esp] += keep_ukis(esp, args.boot_dir, args.modules_dir, uki_names[esp], signing)
+        if not uki_names[esp]:
+            sys.exit(f"no UKI to put in the menu of {esp}; it is left as it is")
 
     # 2. The assets: the config, the menu rows, the DKMS MOK when there is
-    # one and the sections of the frontend.
-    boot = args.esp / "EFI" / "BOOT"
-    build_efi(
-        args.assets_stub,
-        boot / "assets.efi",
-        ASSETS_SBAT,
-        {
-            ".config": config_text,
-            ".slots": table.pack([f"{name} {profile}".encode() for name, profile, _ in rows]),
-            **mok,
-            **frontend.sections(config, [label for _, _, label in rows]),
-        },
-        signing,
-    )
+    # one and the sections of the frontend. The rows can differ per ESP, by
+    # the UKIs that it keeps; the frontend draws them only for an ESP that
+    # needs them.
+    config_text = f"timeout {config['timeout']}\n".encode()
+    wanted = {}
+    builders = {}
+    for esp in esps:
+        rows = menu_rows(uki_names[esp])
+        fingerprint_ = assets_fingerprint(args.assets_stub, config, rows, mok, frontend, signing)
+        wanted[esp] = fingerprint_
+
+        def build(output, rows=rows):
+            sections = {
+                ".config": config_text,
+                ".slots": table.pack([f"{name} {profile}".encode() for name, profile, _ in rows]),
+                **mok,
+                **frontend.sections(config, [label for _, _, label in rows]),
+            }
+            build_efi(args.assets_stub, output, ASSETS_SBAT, sections)
+
+        builders[fingerprint_] = build
+    put(ASSETS, wanted, builders, signing, work)
 
     # 3. The bootloader.
-    build_efi(bootloader, boot / "BOOTX64.EFI", SBAT, {}, signing)
+    fingerprint_ = bootloader_fingerprint(bootloader, signing)
+    put(BOOTLOADER, {esp: fingerprint_ for esp in esps},
+        {fingerprint_: lambda output: build_efi(bootloader, output, SBAT, {})}, signing, work)
 
     # 4. Only now that assets.efi no longer names them, the UKIs of older kernels.
-    remove_old_ukis(args.esp, set(uki_names))
-
-    for old in OLD_ASSETS:
-        path = args.esp / old
-        if path.exists():
-            path.unlink()
-            print(f"Removed {path}", flush=True)
-
-    if refused:
-        sys.exit(not_written(refused))
+    for esp in esps:
+        remove_old_ukis(esp, set(uki_names[esp]))
+        for old in OLD_ASSETS:
+            path = esp.root / old
+            if path.exists():
+                path.unlink()
+                print(f"Removed {path}", flush=True)
+    return refused
 
 
 if __name__ == "__main__":

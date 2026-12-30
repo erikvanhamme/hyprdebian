@@ -24,6 +24,9 @@ import table
 DEFAULTS = {}
 # Those of its keys that are file paths.
 PATH_KEYS = []
+# The modules that build its sections, besides this one, for the fingerprint of assets.efi in
+# update-bootloader.py.
+MODULES = [table]
 
 
 def to_ucs2(text, what):
@@ -37,6 +40,12 @@ def to_ucs2(text, what):
 def cmdline(config):
     """Returns the arguments the frontend adds to the kernel command lines: none."""
     return []
+
+
+def fingerprint(config):
+    """What the sections take from outside the config and the labels, for the fingerprint of
+    assets.efi in update-bootloader.py: nothing."""
+    return {}
 
 
 def sections(config, labels):
