@@ -132,7 +132,7 @@ class TestHttpsSourcesOnce(unittest.TestCase):
     def configure(self, previous):
         steps = ['mask_units', 'empty_motd', 'unmask_units', 'rename_sources', 'remove_excluded',
                  'fix_modes', 'link_resolv_conf', 'divert', 'enable_units', 'fill_domain',
-                 'https_sources', 'mask_sysupdate']
+                 'https_sources', 'mask_sysupdate', 'remove_old_keys_dir']
         mocks = {}
         with contextlib.ExitStack() as stack:
             for step in steps:
@@ -142,6 +142,7 @@ class TestHttpsSourcesOnce(unittest.TestCase):
             argv = ['postinst', 'configure'] + ([previous] if previous else [])
             stack.enter_context(mock.patch.object(sys, 'argv', argv))
             postinst.main()
+        self.mocks = mocks
         return mocks['https_sources'].called
 
     def fake_run(self, command, **kwargs):
@@ -170,6 +171,11 @@ class TestHttpsSourcesOnce(unittest.TestCase):
             self.commands = []
             self.configure(previous)
             self.assertIn([postinst.ESTATE_SSH], self.commands, previous)
+
+    def test_the_old_folder_of_the_pool_keys_on_every_installation(self):
+        for previous in ('', '2.39', '2.40'):
+            self.configure(previous)
+            self.assertTrue(self.mocks['remove_old_keys_dir'].called, previous)
 
     def test_a_failure_of_hd_estate_ssh_does_not_fail_the_installation(self):
         self.estate_ssh_code = 1

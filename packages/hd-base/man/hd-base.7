@@ -215,15 +215,25 @@ The timer is enabled on its first installation.
 .TP
 .I /usr/lib/systemd/system/hd\-zfs\-load\-keys.service
 Loads the pool keys of the data pools from
-.I /etc/zfs/keys
+.I /etc/hyprdebian/hd\-base/pool\-keys
 at boot, after the pools are imported and before their datasets are mounted
 and their zvols are waited for, with
 .BR hd-zfs-load-keys (8),
 so only the passphrase of the rpool is typed.
 Every data pool, a ZFS pool besides the rpool and the bpool that stays
 attached, is encrypted at its root with a pool key of 64 hex characters in
-.IR /etc/zfs/keys/<pool>.key ,
+.IR /etc/hyprdebian/hd\-base/pool\-keys/<pool>.key ,
 0440 root:sudo; the folder is 0750 root:sudo.
+It is not in
+.IR /etc/zfs ,
+which the zdev hook of zfs-initramfs copies into every initrd, and so onto
+the ESPs;
+.BR hd-bootloader-update (8)
+refuses an initrd that holds a pool key.
+The postinst removes
+.IR /etc/zfs/keys ,
+the folder of hd-base 2.36 to 2.39, when it is empty, and fails, naming what
+is in it, when it is not.
 A key that cannot be loaded fails the unit; the boot goes on.
 The unit is enabled on the installation that brings it, and not started then.
 .TP
@@ -773,7 +783,7 @@ Write the ssh config of the estate when its anchors change; see
 Load the pool keys of the data pools at boot; see
 .BR hd-zfs-load-keys (8).
 .TP
-.I /etc/zfs/keys
+.I /etc/hyprdebian/hd\-base/pool\-keys
 The pool keys of the data pools, readable by the group
 .BR sudo .
 .TP
@@ -888,7 +898,7 @@ until it can take it exclusively, and keeps it until the system goes down.
 Makes
 .I /run/hd\-work.lock
 and
-.IR /etc/zfs/keys ,
+.IR /etc/hyprdebian/hd\-base/pool\-keys ,
 0750 root:sudo,
 at boot; the installation of the package makes them too.
 .SH SEE ALSO

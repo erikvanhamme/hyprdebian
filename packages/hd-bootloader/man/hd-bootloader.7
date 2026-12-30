@@ -51,6 +51,13 @@ The kernel and initramfs hooks of the package run it when a kernel or an
 initrd is installed or removed.
 All ESPs are checked before any is written; a missing one makes the hook,
 and with it the kernel package or apt, fail.
+.PP
+An initrd that holds a pool key of a data pool, a file that the keylocation
+of an encryption root names, gets no UKI, as the ESP is not encrypted; the
+run, and with it apt or
+.BR update-initramfs (8),
+fails; see
+.BR hd-bootloader-update (8).
 .SH INSTALLATION
 The postinst stores the default settings of the package in the key
 .B hd-bootloader

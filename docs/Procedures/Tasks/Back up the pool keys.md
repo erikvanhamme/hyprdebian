@@ -1,4 +1,4 @@
-Backs up `/etc/zfs/keys`, the pool keys of the data pools of a system, with the owner's `hd-backup`, without sudo, to a carrier: a backup drive or a tape. The owner is in the group `sudo`, which reads the keys. Run it again after every new pool key.
+Backs up `/etc/hyprdebian/hd-base/pool-keys`, the pool keys of the data pools of a system, with the owner's `hd-backup`, without sudo, to a carrier: a backup drive or a tape. The owner is in the group `sudo`, which reads the keys. Run it again after every new pool key.
 
 ## Needs
 - The pool keys, from [Make a pool key](Make%20a%20pool%20key.md).
@@ -7,9 +7,13 @@ Backs up `/etc/zfs/keys`, the pool keys of the data pools of a system, with the 
 ## Steps
 1. The first time only, as the owner on the system, add the fileset, the backup and the carrier:
    ```
-   hd-backup add-fileset pool-keys /etc/zfs/keys
+   hd-backup add-fileset pool-keys /etc/hyprdebian/hd-base/pool-keys
    hd-backup add-backup pool-keys pool-keys
    hd-backup add-carrier pool-keys <label>
+   ```
+   A fileset `pool-keys` added before 2.40 names `/etc/zfs/keys`, where the keys were then; add the folder of now to it:
+   ```
+   hd-backup add-paths pool-keys /etc/hyprdebian/hd-base/pool-keys
    ```
 2. Scan the keys:
    ```
@@ -31,6 +35,6 @@ Backs up `/etc/zfs/keys`, the pool keys of the data pools of a system, with the 
    ```
 
 ## Done when
-The manifest lists `/etc/zfs/keys/<pool>.key` of every data pool of the system, and the carrier is back in its place.
+The manifest lists `/etc/hyprdebian/hd-base/pool-keys/<pool>.key` of every data pool of the system, and the carrier is back in its place.
 
 See [Pool keys](../../packages/hd-base.md#pool-keys) and `man hd-backup`.

@@ -70,8 +70,17 @@ services of the last two do nothing until the estate root is installed, so they 
 system and start their work once enrolment or hd-ca init installs the anchors.
 
 hd-zfs-load-keys.service, in BOOT_UNITS, gets the same steps, but is not started: it runs at boot,
-before the datasets are mounted, and its folder /etc/zfs/keys is made from TMPFILES. A pool that
-is imported after the boot gets its key with zfs load-key, by hand.
+before the datasets are mounted, and its folder /etc/hyprdebian/hd-base/pool-keys is made from
+TMPFILES. A pool that is imported after the boot gets its key with zfs load-key, by hand.
+
+hd-base 2.36 to 2.39 made the folder of the pool keys in /etc/zfs/keys, OLD_KEYS_DIR, which the zdev
+hook of zfs-initramfs copies into every initrd with all of /etc/zfs, and so onto the ESPs. On every
+installation and upgrade, the postinst removes it when it is an empty folder. When it holds
+anything, the postinst fails and names what is in it, as hd-bootloader-update catches only a file
+that the keylocation of an encryption root names; nothing is moved or changed. The message says
+that the initrds built before still hold what was there until they are built again: once a key
+file has moved and its keylocation with it, the check of hd-bootloader-update no longer finds the
+old path in them.
 
 hd-estate-ssh.path gets the same steps. It runs hd-estate-ssh whenever the host CA, the host KRL or
 the host certificate changes. The postinst also runs hd-estate-ssh on every installation and
@@ -93,8 +102,8 @@ a version before INITRDS_SINCE activates the trigger hd-base-initrds of hd-base 
 rebuilds the initrds of all kernels once dpkg is done with the packages. A first installation does
 not need it: the kernels come after it or get their initrd from the other trigger.
 
-systemd-tmpfiles makes the lock file of the work lock and the folder of the pool keys, /etc/zfs/keys,
-0750 root:sudo, at boot, from TMPFILES; the postinst runs it on every installation and upgrade, so
+systemd-tmpfiles makes the lock file of the work lock and the folder of the pool keys,
+/etc/hyprdebian/hd-base/pool-keys, 0750 root:sudo, at boot, from TMPFILES; the postinst runs it on every installation and upgrade, so
 they are there without a reboot. It leaves a lock file that exists in place, so work that holds the
 lock keeps it, and sets the mode and owner of the folder, but not those of the keys in it.
 
@@ -205,6 +214,10 @@ NETWORK_DOMAIN = "/usr/sbin/hd-network-domain"
 DEBIAN_SOURCES = "/etc/apt/sources.list.d/debian.sources"
 DEBIAN_URIS = ["http://deb.debian.org/", "http://security.debian.org/"]
 HTTPS_SINCE = "1.146"
+
+# The folder of the pool keys of hd-base 2.36 to 2.39, inside /etc/zfs, which the zdev hook of
+# zfs-initramfs copies into every initrd.
+OLD_KEYS_DIR = "/etc/zfs/keys"
 
 # The tmpfiles.d file of the work lock and of the folder of the pool keys.
 TMPFILES = "hd-base.conf"
@@ -442,6 +455,27 @@ def fix_modes():
             print(f"Took the write permission of the group and others off {path}.")
 
 
+def remove_old_keys_dir():
+    """Removes OLD_KEYS_DIR when it is an empty folder. When it holds anything, names what is in it
+    and exits with 1, leaving it as it is."""
+    if os.path.islink(OLD_KEYS_DIR) or not os.path.isdir(OLD_KEYS_DIR):
+        return
+    entries = []
+    for root, dirs, files in os.walk(OLD_KEYS_DIR):
+        entries += [os.path.join(root, name) for name in sorted(dirs + files)]
+    if not entries:
+        os.rmdir(OLD_KEYS_DIR)
+        print(f"Removed the empty folder {OLD_KEYS_DIR}; the pool keys are in "
+              "/etc/hyprdebian/hd-base/pool-keys.")
+        return
+    print(f"{OLD_KEYS_DIR} is not empty: {', '.join(entries)}. The zdev hook of zfs-initramfs "
+          "copies all of /etc/zfs into every initrd, and so onto the ESPs, which are not encrypted. "
+          "The pool keys belong in /etc/hyprdebian/hd-base/pool-keys; move what is in "
+          f"{OLD_KEYS_DIR} out of /etc/zfs, and configure hd-base again; the initrds built before "
+          "still hold it until update-initramfs -u -k all builds them again.", file=sys.stderr)
+    sys.exit(1)
+
+
 def enable_units():
     for unit in UNITS + BOOT_UNITS:
         subprocess.run(["deb-systemd-helper", "unmask", unit], stdout=subprocess.DEVNULL)
@@ -493,6 +527,7 @@ def main():
         fill_domain()
     if previous != "" and older_than(previous, HTTPS_SINCE):
         https_sources()
+    remove_old_keys_dir()
     subprocess.run(["systemd-tmpfiles", "--create", TMPFILES], check=True)
     link_resolv_conf()
     divert(UNAME, UNAME_DIVERTED)

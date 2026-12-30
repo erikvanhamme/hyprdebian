@@ -73,6 +73,23 @@ It writes everything else, and then fails with a message that names the release 
 that called it fails too.
 The ZFS module of DKMS, signed with the DKMS MOK, is not checked.
 .PP
+No pool key of a data pool may be in a UKI, as the ESP is not encrypted.
+Before it writes the UKI of a kernel, it lists the initrd with
+.BR lsinitramfs (8),
+and compares its paths with the key files of the imported pools: the path of
+every
+.B file://
+keylocation of an encryption root, from
+.BR "zfs list" .
+The check goes by path, not by content.
+Without
+.BR zfs ,
+or with no pool imported, there are no key files and no initrd is listed;
+else each initrd is listed once in a run.
+An initrd that holds a key file is refused in the same way: no UKI of that
+kernel is written, a UKI of it already on the ESP stays as it is, and it fails
+with a message that names the kernel and the key files.
+.PP
 See
 .BR hd-bootloader (7)
 for the settings.
@@ -162,7 +179,7 @@ by default.
 Show the help and exit.
 .SH EXIT STATUS
 0 when the ESP was written, not 0 on an error, and when a kernel got no UKI as its ZFS module is signed
-with another key than the kernel.
+with another key than the kernel, or as its initrd holds a pool key.
 .SH EXAMPLES
 Update the ESP in
 .IR /boot/efi :
@@ -180,6 +197,8 @@ hd-bootloader-update \-\-esp /boot/efi2
 .SH SEE ALSO
 .BR hd-bootloader (7),
 .BR hd-secboot (7),
+.BR hd-zfs-load-keys (8),
+.BR lsinitramfs (8),
 .BR modinfo (8),
 .BR ukify (1),
 .BR sbsign (1)

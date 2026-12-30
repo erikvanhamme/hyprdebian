@@ -99,8 +99,9 @@
 #                 /usr/lib/hd-base/hd-zfs-load-keys
 #                                             loads the pool keys of the
 #                                             data pools from
-#                                             /etc/zfs/keys at boot, run
-#                                             by hd-zfs-load-keys.service
+#                                             /etc/hyprdebian/hd-base/
+#                                             pool-keys at boot, run by
+#                                             hd-zfs-load-keys.service
 #                 /usr/share/initramfs-tools/hooks/hd-base
 #                                             initramfs/hd-base, which
 #                                             puts it, and the hash of the
@@ -183,7 +184,8 @@
 #                                             interfaces by their path, and
 #                                             the tmpfiles.d file that
 #                                             makes the work lock and
-#                                             /etc/zfs/keys
+#                                             /etc/hyprdebian/hd-base/
+#                                             pool-keys
 #                 /usr/share/man/man*/*.gz    the man pages in man/
 #               with the control file deb/control, whose Depends are the
 #               packages of the base system and the libraries of hd-mdview

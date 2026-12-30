@@ -25,15 +25,15 @@ This builds `build/hd-bootloader-gfx_<version>_amd64.deb` and `build/hd-bootload
 
 | Package | Depends on |
 | --- | --- |
-| `hd-bootloader-gfx` | `python3`, `python3-pil`, `systemd-ukify`, `systemd-boot-efi`, `kmod`, `fontconfig`, `hd-base`, `hd-desktop` |
-| `hd-bootloader-txt` | `python3`, `systemd-ukify`, `systemd-boot-efi`, `kmod`, `hd-base` |
+| `hd-bootloader-gfx` | `python3`, `python3-pil`, `systemd-ukify`, `systemd-boot-efi`, `kmod`, `initramfs-tools-core`, `fontconfig`, `hd-base`, `hd-desktop` |
+| `hd-bootloader-txt` | `python3`, `systemd-ukify`, `systemd-boot-efi`, `kmod`, `initramfs-tools-core`, `hd-base` |
 
 Both recommend `dkms`. Install one of them with:
 ```
 sudo apt install ./build/hd-bootloader-gfx_<version>_amd64.deb
 ```
 
-`make test` runs the tests in `tests/`, compiled in a container of `hd-build:trixie`: `test_table.cpp` checks how the bootloader reads the tables of `assets.efi`, also one that `table.py` wrote, and `test_inflate.cpp` how it inflates the compressed images, also one that `png2bin.py` compressed as the graphical frontend does. They run on the computer itself and need only `python3` and the C library. `test_update_bootloader.py` then checks `update-bootloader.py`: the names of the UKIs, and the check of the keys of the ZFS module on modules that it signs with `openssl` as `sign-file` does, which needs `openssl` and `modinfo` (kmod) and is skipped without them.
+`make test` runs the tests in `tests/`, compiled in a container of `hd-build:trixie`: `test_table.cpp` checks how the bootloader reads the tables of `assets.efi`, also one that `table.py` wrote, and `test_inflate.cpp` how it inflates the compressed images, also one that `png2bin.py` compressed as the graphical frontend does. They run on the computer itself and need only `python3` and the C library. `test_update_bootloader.py` then checks `update-bootloader.py`: the names of the UKIs, the check of the keys of the ZFS module on modules that it signs with `openssl` as `sign-file` does, which needs `openssl` and `modinfo` (kmod) and is skipped without them, and the check of the initrds for pool keys, with `lsinitramfs` and `zfs` replaced by scripts of the test: which keylocations count, that an initrd with a key file gets no UKI and leaves the old one, the message, and that each initrd is listed once.
 
 For development, `make esp` writes the bootloader and the UKIs of the kernels in `/boot` to `build/esp/` with the defaults of `deb/gfx/defaults.json`, and `make image` makes `build/esp.img`, a FAT32 image to boot in QEMU. `make esp ESP_PACKAGE=txt` uses the text frontend.
 
@@ -186,6 +186,13 @@ Under Secure Boot the kernel loads only modules signed with its own key, and an 
 When the keys differ, the UKI of that kernel is not written: a UKI of it already on the ESP stays as it is, in its place in the menu, and everything else is written. Then `hd-bootloader-update` fails with a message that names the release and the keys, so the apt run that called it fails, before a reboot into a system that does not boot. The ZFS module of DKMS for the kernel of Debian is signed with the DKMS MOK on purpose, and is not checked.
 
 `apt install --reinstall` of the `linux-image-<release>` and `zfs-modules-<release>` of the same build puts the pair together again; the postinst of `zfs-modules` then writes the UKI.
+
+## No pool key in a UKI
+A UKI holds its initrd, and the ESPs are FAT, not encrypted, so a pool key of a data pool in an initrd would open that pool to whoever has a drive with an ESP (STOR-6 of [Security](../Requirements/Security.md#21-data-pools)). The `zdev` hook of Debian's `zfs-initramfs` copies all of `/etc/zfs` into every initrd, which is why hd-base keeps the pool keys in `/etc/hyprdebian/hd-base/pool-keys`, see [Pool keys](hd-base.md#pool-keys); any other hook could copy a key as well, and no hook can be sure to run after all the others, so the check is here.
+
+Before it writes the UKI of a kernel, `hd-bootloader-update` lists its initrd with `lsinitramfs` of `initramfs-tools-core`, the early microcode archive and the compressed main archive, and compares the paths with the key files of the imported pools: the path of every `file://` keylocation of an encryption root, from one `zfs list -o name,encryptionroot,keylocation`. A keylocation `prompt`, and that of a dataset that is not an encryption root, do not count. The check goes by path, not by the contents of the files. Without `zfs`, without the ZFS module or with no pool imported there are no key files, and no initrd is listed; else each initrd is listed once in a run.
+
+An initrd that holds a key file is refused in the same way as a ZFS module signed with another key: its UKI is not written, a UKI of it already on the ESP stays as it is, everything else is written, and `hd-bootloader-update` fails with a message that names the kernel and the key files, so the apt run or the `update-initramfs` that called it fails too. Taking the key out of the initrd, by moving its file out of what the hooks copy and setting the keylocation to the new place, and then `sudo update-initramfs -u -k all`, writes the UKI.
 
 ## The way back
 Every build of a kernel of [hd-kernel](hd-kernel.md) has a UKI of its own, so a new build or another kind of kernel does not replace the UKI of the one that runs, as long as it is one of the four installed last.

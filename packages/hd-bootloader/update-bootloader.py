@@ -98,6 +98,19 @@ written, and the script fails with a message that names the release and
 the keys, so the apt run that called it fails too. The ZFS module of DKMS,
 signed with the DKMS MOK, is not checked: its key differs on purpose.
 
+A UKI holds its initrd, and the ESP is not encrypted, so no pool key of a
+data pool may be in an initrd (STOR-6 of Security in the docs): the zdev
+hook of zfs-initramfs copies all of /etc/zfs into every initrd, and any
+other hook could copy a key as well. So before it writes the UKI of a
+kernel, the files of its initrd, as lsinitramfs lists them, are compared
+with the key files of the imported pools: the path of every file://
+keylocation of an encryption root, from zfs list. An initrd that holds one
+is refused in the same way: its UKI is not written, a UKI of it already on
+the ESP stays as it is, and the script fails with a message that names the
+kernel and the key files. The check goes by path, not by content, and
+without zfs or an imported pool there are no key files to look for. Each
+initrd is listed at most once in a run.
+
 Config keys of every frontend:
 
     frontend        what shows the menu: graphical, or text for the text
@@ -127,7 +140,8 @@ the keys were generated or replaced. Without the keys the files are written
 unsigned, with a message saying so.
 
 Needs systemd-ukify, and for the UKIs systemd-boot-efi; modinfo of kmod
-for the check of the keys. Signing needs sbsigntool. The graphical frontend
+for the check of the keys, and lsinitramfs of initramfs-tools-core for the
+check of the initrds. Signing needs sbsigntool. The graphical frontend
 needs python3-pil and fontconfig.
 
 The packages hd-bootloader-gfx (graphical) and hd-bootloader-txt (text) install
@@ -143,6 +157,7 @@ Example:
 """
 
 import argparse
+import functools
 import importlib
 import json
 import os
@@ -210,6 +225,13 @@ CERT_X509_GUID = uuid.UUID("a5c059a1-94e4-4aa7-87b5-ab155c2bf072")
 # The owner of the MOK in the signature list: SHIM_LOCK_GUID, as shim and
 # mokutil use for MOKs.
 MOK_OWNER_GUID = uuid.UUID("605dab50-e046-4300-abb6-3dd810dd8b23")
+
+# Where the commands of the sbin directories are, when PATH does not have them.
+SBIN = "/usr/sbin:/sbin"
+# The device of ZFS: without it the module is not loaded, and no pool is imported.
+DEV_ZFS = Path("/dev/zfs")
+# The start of a keylocation that is a file.
+KEY_FILE_PREFIX = "file://"
 
 # Assets that earlier versions of this script wrote as loose files.
 OLD_ASSETS = ["EFI/BOOT/hyprdebian.conf", "EFI/background.bin", "EFI/banner.bin", "EFI/BOOT/tux.bin"]
@@ -336,9 +358,14 @@ def uki_name(version):
     return f"{UKI_PREFIX}{short}.efi"
 
 
+def tool(name):
+    """The path of the command name, also when PATH does not have the sbin directories; None when it is missing."""
+    return shutil.which(name) or shutil.which(name, path=SBIN)
+
+
 def modinfo():
-    """The path of modinfo, also when PATH does not have the sbin directories."""
-    found = shutil.which("modinfo") or shutil.which("modinfo", path="/usr/sbin:/sbin")
+    """The path of modinfo."""
+    found = tool("modinfo")
     if found is None:
         sys.exit("modinfo is missing; install kmod to check the keys of the ZFS modules")
     return found
@@ -392,6 +419,85 @@ def key_mismatch(version, dpkg_info):
         f"kernel: {', '.join(wrong)}, the modules of linux-image-{version} with {own}; under Secure "
         "Boot the kernel does not load it"
     )
+
+
+def pool_key_files():
+    """The key files of the pool keys: {path without its leading /: encryption root}.
+
+    Every file:// keylocation of an encryption root of an imported pool, from
+    one zfs list. Empty when zfs is missing or no pool is imported.
+    """
+    zfs = tool("zfs")
+    if zfs is None:
+        return {}
+    result = subprocess.run(
+        [zfs, "list", "-H", "-t", "filesystem,volume", "-o", "name,encryptionroot,keylocation"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        if not DEV_ZFS.exists():
+            return {}
+        sys.exit(f"zfs cannot list the datasets, to find the pool keys: {result.stderr.strip()}")
+    files = {}
+    for line in result.stdout.splitlines():
+        fields = line.split("\t")
+        if len(fields) != 3:
+            continue
+        name, root, location = fields
+        if name != root or not location.startswith(KEY_FILE_PREFIX):
+            continue
+        files[os.path.normpath(location.removeprefix(KEY_FILE_PREFIX)).lstrip("/")] = name
+    return files
+
+
+@functools.cache
+def initrd_files(initrd):
+    """The paths in the initrd, without a leading / or ./: those of the early microcode archive and those
+    of the compressed main archive, as lsinitramfs lists them. Each initrd is listed once in a run."""
+    lsinitramfs = tool("lsinitramfs")
+    if lsinitramfs is None:
+        sys.exit("lsinitramfs is missing; install initramfs-tools-core to check the initrds")
+    result = subprocess.run(
+        [lsinitramfs, initrd], capture_output=True, text=True, encoding="utf-8", errors="surrogateescape"
+    )
+    if result.returncode != 0:
+        sys.exit(f"{initrd}: lsinitramfs cannot list it: {result.stderr.strip()}")
+    return frozenset(os.path.normpath(line).lstrip("/") for line in result.stdout.splitlines() if line)
+
+
+def pool_keys_in(version, initrd, key_files):
+    """Why the UKI of the kernel version must not be written, as its initrd holds a file of key_files
+    (from pool_key_files), or None when it may. Without key files the initrd is not listed."""
+    if not key_files:
+        return None
+    files = initrd_files(initrd)
+    found = sorted(path for path in key_files if path in files)
+    if not found:
+        return None
+    keys = ", ".join(f"/{path} of {key_files[path]}" for path in found)
+    what = "the pool key" if len(found) == 1 else "the pool keys"
+    return f"{version}: its initrd {initrd} holds {what} {keys}; its UKI would put {'it' if len(found) == 1 else 'them'} on the ESP"
+
+
+def check_kernels(kernels, dpkg_info):
+    """Returns {version: [why]} of the kernels whose UKI must not be written: those whose ZFS module
+    is signed with another key than the kernel, and those whose initrd holds a pool key."""
+    key_files = pool_key_files()
+    refused = {}
+    for version, _, initrd in kernels:
+        problems = [key_mismatch(version, dpkg_info), pool_keys_in(version, initrd, key_files)]
+        problems = [problem for problem in problems if problem is not None]
+        if problems:
+            refused[version] = problems
+    return refused
+
+
+def not_written(refused):
+    """The message that ends a run with refused kernels (from check_kernels): every reason."""
+    lines = [f"Not written: the UKI of {', '.join(refused)}:"]
+    lines += [f"  {problem}" for problems in refused.values() for problem in problems]
+    return "\n".join(lines)
 
 
 def same_efi(a, b):
@@ -715,12 +821,8 @@ def main():
     kernels = find_kernels(args.boot_dir, args.modules_dir)
     if not kernels:
         sys.exit(f"no kernels with an initrd and a ZFS module found in {args.boot_dir}")
-    refused = {}
-    for version, _, _ in kernels:
-        problem = key_mismatch(version, args.dpkg_info)
-        if problem is not None:
-            print(problem, file=sys.stderr, flush=True)
-            refused[version] = problem
+    # Why each refused kernel gets no UKI is in the message at the end of the run.
+    refused = check_kernels(kernels, args.dpkg_info)
     uki_names = build_ukis(config, frontend, args.esp, kernels, signing, refused)
     # The module in a kept UKI is signed with the DKMS MOK.
     if mok:
@@ -758,8 +860,7 @@ def main():
             print(f"Removed {path}", flush=True)
 
     if refused:
-        sys.exit(f"Not written, as the ZFS module is signed with another key than its kernel: the UKI of "
-                 f"{', '.join(refused)}")
+        sys.exit(not_written(refused))
 
 
 if __name__ == "__main__":

@@ -82,7 +82,7 @@ State-level attackers are out of scope.
 - **ACC-7** Packages can be downloaded by any machine on the LAN, a cut-off one included: the repository has no client certificates (REV-9).
 - **ACC-8** A loss of both vault places, home and work, at once (ticket 24).
 - **ACC-9** Running sessions and `ControlMaster`s of a revoked ssh *client* to a cut-off host are not ended (REV-8).
-- **ACC-10** A process of a member of the group `sudo` reads the pool keys without a password, as group permissions need no `sudo`, so the owner's `hd-backup` backs them up (STOR-2, STOR-4). A pool key is of use only together with a drive of its pool.
+- **ACC-10** A process of a member of the group `sudo` reads the pool keys in `/etc/hyprdebian/hd-base/pool-keys/` without a password, as group permissions need no `sudo`, so the owner's `hd-backup` backs them up (STOR-2, STOR-4). A pool key is of use only together with a drive of its pool.
 
 ## 3. Rules
 
@@ -458,9 +458,10 @@ Written after 2.0:
 
 Added on 2026-12-26 with [ADR 0015](../adr/0015-data-pools-encrypted-at-the-root.md): §2 took the disks of the VMs and their backups to be on the encrypted rpool, while a VM host may keep them on other pools. A data pool is a ZFS pool of a physical system besides its rpool and bpool that stays attached, such as one with the disks of the VMs or their backups; a backup drive of `hd-backup-prep` is not one (K11). The tasks are in [Procedures and tasks](../Procedures/Procedures%20and%20tasks.md#data-pools).
 
-- **STOR-1** [2.36] Every data pool is encrypted, with the pool as its encryption root: `encryption=aes-256-gcm`, `keyformat=hex`, `keylocation=file:///etc/zfs/keys/<pool>.key`, inherited by every dataset in it. A pool that is not encrypted is emptied, created again encrypted and filled again; it is not encrypted dataset by dataset.
-- **STOR-2** [2.36] The pool key is 64 hex characters from the random source of the kernel, in `/etc/zfs/keys/<pool>.key` on the encrypted rpool, `0440 root:sudo`; the folder is `0750 root:sudo`, made by hd-base (ACC-10).
+- **STOR-1** [2.36] Every data pool is encrypted, with the pool as its encryption root: `encryption=aes-256-gcm`, `keyformat=hex`, `keylocation=file:///etc/hyprdebian/hd-base/pool-keys/<pool>.key` (`/etc/zfs/keys/<pool>.key` from 2.36 to 2.39), inherited by every dataset in it. A pool that is not encrypted is emptied, created again encrypted and filled again; it is not encrypted dataset by dataset.
+- **STOR-2** [2.36] The pool key is 64 hex characters from the random source of the kernel, in `/etc/hyprdebian/hd-base/pool-keys/<pool>.key` on the encrypted rpool, `0440 root:sudo`; the folder is `0750 root:sudo`, made by hd-base (ACC-10). It was `/etc/zfs/keys` from 2.36 to 2.39.
 - **STOR-3** [2.36] The pool keys load at boot without a question, after the pools are imported and before their datasets are mounted and libvirt starts: `hd-zfs-load-keys.service` of hd-base, before `zfs-mount.service` and `zfs-volume-wait.service`, and the drop-in of hd-qemu-kvm, which starts libvirtd after it and after `zfs-volumes.target`. A key that cannot be loaded fails the unit, naming its pool, so the host is red; the other keys load and the boot goes on.
-- **STOR-4** [2.36] Each pool key is in the owner's `hd-backup`, the folder `/etc/zfs/keys` in a fileset backed up without `sudo` to a carrier, and printed on paper, on a sheet of its own kept next to the paper copy of the offline vault. The procedures of the vault do not change.
+- **STOR-4** [2.36] Each pool key is in the owner's `hd-backup`, the folder `/etc/hyprdebian/hd-base/pool-keys` in a fileset backed up without `sudo` to a carrier, and printed on paper, on a sheet of its own kept next to the paper copy of the offline vault. The procedures of the vault do not change.
 - **STOR-5** [2.36] A disk that once held plaintext data is wiped before it leaves the house; an SSD is discarded before its pool is created again encrypted, as creating it again does not erase the old blocks.
+- **STOR-6** [2.40] No pool key is ever in an initrd, a UKI or on an ESP: the pool keys live in `/etc/hyprdebian/hd-base/pool-keys/`, which no initramfs hook copies, and `hd-bootloader-update` refuses an initrd that holds a file named by the keylocation of an encryption root, and writes no UKI from it. The zdev hook of Debian's `zfs-initramfs` copies all of `/etc/zfs` into every initrd, and the ESPs are not encrypted, so a pool key in `/etc/zfs` would open its pool to whoever has a drive with an ESP (threat e).
 

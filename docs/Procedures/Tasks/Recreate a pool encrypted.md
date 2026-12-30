@@ -4,7 +4,7 @@ The copy is a stream file per top-level dataset, not a received copy: a copy rec
 
 ## Needs
 - Full backups of what is on the pool, see [Encrypt a data pool](../Encrypt%20a%20data%20pool.md).
-- The pool key `/etc/zfs/keys/<pool>.key`, from [Make a pool key](Make%20a%20pool%20key.md), printed and backed up.
+- The pool key `/etc/hyprdebian/hd-base/pool-keys/<pool>.key`, from [Make a pool key](Make%20a%20pool%20key.md), printed and backed up.
 - A folder `<temp>` on another encrypted pool, the rpool or a data pool, with more room free than the `logicalused` of the pool: `zfs list -o name,logicalused,avail` shows both.
 - A time when everything that uses the pool may stop, and the system may reboot.
 

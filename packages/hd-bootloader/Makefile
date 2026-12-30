@@ -71,8 +71,9 @@
 #               with table.py, test_inflate on an image that
 #               tests/pack_image.py writes with png2bin.py, as the graphical
 #               frontend does; then the unittest tests of update-bootloader.py
-#               in tests/test_*.py: the names of the UKIs and the check of the
-#               keys of the ZFS modules, which needs openssl and modinfo
+#               in tests/test_*.py: the names of the UKIs, the check of the
+#               keys of the ZFS modules, which needs openssl and modinfo, and
+#               the check of the initrds for pool keys
 #   make test-binaries
 #               compile the tests without running them, without a
 #               container; make test runs it in the container

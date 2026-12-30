@@ -1,5 +1,5 @@
-# Loads the pool keys of the data pools at boot, from /etc/zfs/keys on the rpool, after the pools
-# are imported and before their datasets are mounted and their zvols are waited for (ADR 0015).
+# Loads the pool keys of the data pools at boot, from /etc/hyprdebian/hd-base/pool-keys on the
+# rpool, after the pools are imported and before their datasets are mounted and their zvols are waited for (ADR 0015).
 # Debian masks zfs-load-key.service, and zfs-mount.service mounts without loading keys. A key that
 # cannot be loaded fails the unit, naming its pool; the other keys are loaded and the boot goes on.
 # Installed by hd-base.

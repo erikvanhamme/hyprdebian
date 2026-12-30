@@ -8,11 +8,11 @@ Prints the pool key of a data pool on a sheet of its own, which is kept next to 
 ## Steps
 1. On the computer with the printer, print the key in four lines of four groups, with the name of the pool, the system and the date:
    ```
-   { printf 'Pool key of <pool> on <host>, %s\n\n' "$(date +%F)"; ssh <host> cat /etc/zfs/keys/<pool>.key | fold -w 16 | sed 's/..../& /g'; } | lp
+   { printf 'Pool key of <pool> on <host>, %s\n\n' "$(date +%F)"; ssh <host> cat /etc/hyprdebian/hd-base/pool-keys/<pool>.key | fold -w 16 | sed 's/..../& /g'; } | lp
    ```
 2. Check the print against the screen, character by character:
    ```
-   ssh <host> cat /etc/zfs/keys/<pool>.key | fold -w 16 | sed 's/..../& /g'
+   ssh <host> cat /etc/hyprdebian/hd-base/pool-keys/<pool>.key | fold -w 16 | sed 's/..../& /g'
    ```
    Every character is readable and the same as on the screen. Print again when one is not.
 3. Remove a file of the print queue as well, if the printer left one.
@@ -24,10 +24,10 @@ The sheet is checked and kept with the paper copy of the vault.
 ## Using the sheet
 To put a lost key back on the rebuilt rpool, type it without the spaces, then Enter and Ctrl-D:
 ```
-sudo sh -c 'set -C; umask 0377; cat > /etc/zfs/keys/<pool>.key'
-sudo chown root:sudo /etc/zfs/keys/<pool>.key
-sudo chmod 0440 /etc/zfs/keys/<pool>.key
-grep -Ecx '[0-9a-f]{64}' /etc/zfs/keys/<pool>.key
+sudo sh -c 'set -C; umask 0377; cat > /etc/hyprdebian/hd-base/pool-keys/<pool>.key'
+sudo chown root:sudo /etc/hyprdebian/hd-base/pool-keys/<pool>.key
+sudo chmod 0440 /etc/hyprdebian/hd-base/pool-keys/<pool>.key
+grep -Ecx '[0-9a-f]{64}' /etc/hyprdebian/hd-base/pool-keys/<pool>.key
 ```
 `grep` prints `1`. Then `sudo zfs load-key <pool>` and `sudo zfs mount -a` unlock the pool.
 

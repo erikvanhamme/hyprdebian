@@ -147,7 +147,7 @@ class TestMaskSysupdateOnce(unittest.TestCase):
     def configure(self, previous):
         steps = ['mask_units', 'empty_motd', 'unmask_units', 'rename_sources', 'remove_excluded',
                  'fix_modes', 'link_resolv_conf', 'divert', 'enable_units', 'fill_domain',
-                 'https_sources', 'mask_sysupdate']
+                 'https_sources', 'mask_sysupdate', 'remove_old_keys_dir']
         fake = Fake()
         with contextlib.ExitStack() as stack:
             mocks = {step: stack.enter_context(mock.patch.object(postinst, step))

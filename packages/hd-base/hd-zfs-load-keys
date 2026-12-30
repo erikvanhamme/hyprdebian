@@ -5,7 +5,9 @@ The package hd-base installs this as /usr/lib/hd-base/hd-zfs-load-keys, which
 hd-zfs-load-keys.service runs after the pools are imported and before their datasets are mounted
 and their zvols are waited for. It is not run by hand.
 
-A data pool is encrypted at its root, with its pool key in /etc/zfs/keys/<pool>.key (ADR 0015).
+A data pool is encrypted at its root, with its pool key in
+/etc/hyprdebian/hd-base/pool-keys/<pool>.key (ADR 0015). The folder is not in /etc/zfs, as the zdev
+hook of zfs-initramfs copies all of /etc/zfs into every initrd, which goes onto the ESPs.
 Debian masks zfs-load-key.service, and zfs-mount.service mounts without loading keys, so without
 this a data pool stays locked after a boot.
 
@@ -23,7 +25,7 @@ import subprocess
 import sys
 
 # The folder of the pool keys, on the rpool.
-KEYS_DIR = "/etc/zfs/keys"
+KEYS_DIR = "/etc/hyprdebian/hd-base/pool-keys"
 FILE_PREFIX = "file://"
 
 

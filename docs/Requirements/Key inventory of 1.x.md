@@ -42,7 +42,7 @@ Where the code leaves something to the owner (a passphrase that may be empty, a 
 | K29 | Tape backups | plaintext tar | LTO tapes | none; the tape drive has no hardware encryption | — | — | the backed-up files |
 | K30 | Wi-Fi PSKs | passphrase | systems with wifi, iwd in `/var/lib/iwd` | root, rpool encryption | the access point | by hand | join the wifi |
 | K31 | Test vm password | password | `local-testvm/test.json`, not in git | none | the test vm | by hand | the test vm (dev only) |
-| K32 | Pool keys, *since 2.36* | 64 hex characters, ZFS `keyformat=hex` | each system with a data pool, `/etc/zfs/keys/<pool>.key`; the owner's `hd-backup`; on paper next to the paper copy of the vault | `0440 root:sudo`, rpool encryption | the data pool | none | read a drive of that pool |
+| K32 | Pool keys, *since 2.36* | 64 hex characters, ZFS `keyformat=hex` | each system with a data pool, `/etc/hyprdebian/hd-base/pool-keys/<pool>.key` (`/etc/zfs/keys` from 2.36 to 2.39), never in an initrd or on an ESP (STOR-6); the owner's `hd-backup`; on paper next to the paper copy of the vault | `0440 root:sudo`, rpool encryption | the data pool | none | read a drive of that pool |
 
 ## Boot and firmware
 
@@ -213,7 +213,7 @@ Wifi uses iwd (`hd-installer/scripts/base.sh:365`); the owner joins networks wit
 
 ### K32: pool keys (since 2.36)
 
-Not in 1.x. Every data pool is encrypted at its root with `keyformat=hex` and `keylocation=file:///etc/zfs/keys/<pool>.key`: the key is 64 hex characters on the encrypted rpool, `0440 root:sudo`, which `hd-zfs-load-keys.service` of hd-base loads at boot. The owner's `hd-backup` backs `/etc/zfs/keys` up without `sudo`, and each key is printed on a sheet kept next to the paper copy of the vault. A member of the group `sudo` reads them without a password (ACC-10). Whoever can read the rpool can read every data pool of the system; losing the rpool without the backup or the sheet loses the pool. See [§21 of Security](Security.md#21-data-pools).
+Not in 1.x. Every data pool is encrypted at its root with `keyformat=hex` and `keylocation=file:///etc/hyprdebian/hd-base/pool-keys/<pool>.key`: the key is 64 hex characters on the encrypted rpool, `0440 root:sudo`, which `hd-zfs-load-keys.service` of hd-base loads at boot. The owner's `hd-backup` backs `/etc/hyprdebian/hd-base/pool-keys` up without `sudo`, and each key is printed on a sheet kept next to the paper copy of the vault. A member of the group `sudo` reads them without a password (ACC-10). Whoever can read the rpool can read every data pool of the system; losing the rpool without the backup or the sheet loses the pool. See [§21 of Security](Security.md#21-data-pools).
 
 ## Plain HTTP and other unauthenticated channels
 
