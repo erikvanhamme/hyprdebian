@@ -1,7 +1,7 @@
 # Tests for hd-harden, on the parts that decide what it changes and what it shows: the users of
 # sudo who can log in with a key, the ~/.ssh of the users below /home that --ssh sets to 0700
 # without following a symlink and the state of ssh they give, the state of a file it writes, the modules that are loaded
-# already, the ZFS dataset of /home and its mounts without nosuid or nodev, the local IPv4
+# already, those of AF_VSOCK in the file of --modules, the ZFS dataset of /home and its mounts without nosuid or nodev, the local IPv4
 # networks from networkctl, the services that --ufw limits, among them the ports of hd-dashboard
 # and hd-ca, the rules of ufw that let them in from anywhere, the networks of --network, the options that
 # --all takes, and --recpwd: the password of at least 16 characters it asks for, the hash with
@@ -502,6 +502,26 @@ class TestLoadedModules(unittest.TestCase):
 
     def test_none_loaded(self):
         self.assertEqual(harden.loaded_modules("zfs 6602752 6 - Live 0x0\n"), [])
+
+    def test_vsock_loaded(self):
+        # The modules that a socket of AF_VSOCK loaded in a trixie VM without a <vsock> device.
+        proc_modules = ("vsock_loopback 12288 0 - Live 0x0\n"
+                        "vmw_vsock_vmci_transport 45056 0 - Live 0x0\n"
+                        "vmw_vmci 110592 1 vmw_vsock_vmci_transport, Live 0x0\n"
+                        "vsock 61440 3 vmw_vsock_vmci_transport,vsock_loopback, Live 0x0\n")
+        self.assertEqual(harden.loaded_modules(proc_modules),
+                         ['vsock', 'vsock_loopback', 'vmw_vsock_vmci_transport'])
+
+
+class TestModprobeConf(unittest.TestCase):
+    def setUp(self):
+        use_templates_of_the_package(self)
+
+    def test_vsock(self):
+        conf = harden.render("hd-harden-modprobe.conf.j2", modules=harden.MODULES).decode()
+        for module in ("vsock", "vsock_loopback", "vmw_vsock_vmci_transport",
+                       "vmw_vsock_virtio_transport", "hv_sock", "vhost_vsock"):
+            self.assertIn(f"install {module} /bin/false\n", conf)
 
 
 class TestHomeDataset(unittest.TestCase):

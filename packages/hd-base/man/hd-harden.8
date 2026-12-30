@@ -190,6 +190,14 @@ the network protocols
 .B rds
 and
 .BR tipc ,
+and the modules of AF_VSOCK,
+.BR vsock ,
+.BR vsock_loopback ,
+.BR vmw_vsock_vmci_transport ,
+.BR vmw_vsock_virtio_transport ,
+.B hv_sock
+and
+.BR vhost_vsock ,
 which the kernel loads when any user opens a socket of them, the line
 discipline
 .BR n_hdlc ,
@@ -203,6 +211,9 @@ and
 and
 .B udf
 stay, for disks of macOS and for DVDs.
+Without the modules of AF_VSOCK a virtual machine with a
+.B <vsock>
+device does not start on the host, and a guest has no vsock.
 A module that is loaded already stays loaded until a reboot;
 .B hd-harden
 names it.

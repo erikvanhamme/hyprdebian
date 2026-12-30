@@ -12,8 +12,8 @@ The package hd-base installs this as /usr/sbin/hd-harden.
                                          with a certificate of the user CA
     hd-harden --sysctl                   the sysctls that limit ptrace, kernel pointers and
                                          line disciplines
-    hd-harden --modules                  no loading of the modules of rare network protocols
-                                         and old file systems
+    hd-harden --modules                  no loading of the modules of rare network protocols,
+                                         vsock and old file systems
     hd-harden --zfs                      no setuid programs and device files below /home
     hd-harden --ufw [--network <cidr>]   ssh, the dashboard when hd-dashboard is installed,
                                          the issuer when hd-ca is and the repository when
@@ -83,7 +83,12 @@ MODPROBE_CONF = "/etc/modprobe.d/hd-harden.conf"
 # The modules that --modules keeps from being loaded: network protocols that the kernel loads
 # when any user opens a socket of them, a line discipline that any user can attach to a tty, and
 # file systems that are rarely used. hfsplus and udf stay, for disks of macOS and for DVDs.
-MODULES = ("dccp", "sctp", "rds", "tipc", "n_hdlc", "cramfs", "freevxfs", "jffs2", "hfs")
+# AF_VSOCK loads the transports of the alias net-pf-40 (vmw_vsock_vmci_transport, hv_sock,
+# vsock_loopback), which pull in vsock; all of them are listed, also the virtio transport of a
+# guest and vhost_vsock of a host, so no VM has a <vsock> device and no socket of AF_VSOCK opens.
+MODULES = ("dccp", "sctp", "rds", "tipc", "vsock", "vsock_loopback", "vmw_vsock_vmci_transport",
+           "vmw_vsock_virtio_transport", "hv_sock", "vhost_vsock", "n_hdlc", "cramfs", "freevxfs",
+           "jffs2", "hfs")
 PROC_MODULES = "/proc/modules"
 HOME = "/home"
 # The user CA of the estate, the online and the standby CA key, and the user KRL, which enrolment
@@ -821,8 +826,8 @@ def parse_args(argv=None):
                         help="set the sysctls that limit ptrace, kernel pointers and line "
                         "disciplines")
     parser.add_argument("--modules", action="store_true",
-                        help="keep the modules of rare network protocols and old file systems "
-                        "from being loaded")
+                        help="keep the modules of rare network protocols, vsock and old file "
+                        "systems from being loaded")
     parser.add_argument("--zfs", action="store_true",
                         help="no setuid programs and device files on the ZFS dataset of /home")
     parser.add_argument("--ufw", action="store_true",
