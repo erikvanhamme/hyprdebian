@@ -108,9 +108,17 @@ _Avoid_: Vault (alone), key server, secret store
 A login certificate of one week, signed by hand in a session of the offline vault with the standby user CA key, for when the issuer cannot renew the owner's certificates. It is not in the issuance log; the history of the offline vault records it.
 _Avoid_: Emergency key, backup login, authorized_keys
 
+**Session certificate**:
+A login certificate of 2 minutes for a key that lives only in memory on the desktop, issued after one touch of the owner's FIDO2 key, that opens new connections to every host of the estate until it ends; it is never extended without a new touch.
+_Avoid_: Touch window, short-lived key, temporary certificate
+
 **Managed system**:
 A system of the estate whose agent reports to the dashboard with the system's machine certificate.
 _Avoid_: Host, machine, node, client
+
+**Standalone system**:
+A HyprDebian system that is not part of an estate and never will be; it gets its hd-\* packages from a live ISO, not from a repository.
+_Avoid_: Unmanaged system, offline system, unenrolled system (that one may still be enrolled)
 
 **Firmware key pin**:
 The hash of the Secure Boot keys in the firmware of a managed system, which the dashboard keeps from the first report that brings one and never changes; a report with another hash marks the system bad. Forgetting the system is the only way to pin a new one.
