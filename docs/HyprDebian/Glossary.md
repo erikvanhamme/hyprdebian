@@ -177,7 +177,7 @@ A ZFS pool of a physical system, besides its rpool and bpool, that stays attache
 _Avoid_: Extra pool, additional pool, storage pool
 
 **Pool key**:
-The key of a data pool: 64 hex characters, kept on the encrypted rpool of its system, so it can be printed and backed up. Whoever can read the rpool can read the data pool.
+The key of a data pool: 64 hex characters, kept on the encrypted rpool of its system, so it can be printed and backed up, and never in what the system boots from. Whoever can read the rpool can read the data pool.
 _Avoid_: Key file (for the key itself), passphrase (of a data pool)
 
 ### Backups
