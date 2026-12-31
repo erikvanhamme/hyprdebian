@@ -14,6 +14,9 @@ and that snapshot. The folder and the files of the run are given to the user <ow
 The owner can change everything below <dir>/<vm> at any time, also while a run works there, so the
 backup folder is opened once, without following a symlink anywhere in its path, and every file in
 it is read, created, renamed and removed through the fd of that folder, never by path.
+
+The streams hold the disks of the VM, keys among them, so <dir> must be on a ZFS dataset that is
+encrypted and not shared over NFS or SMB; so must <dir>/<vm> when it is a dataset of its own.
 """
 
 import argparse
@@ -48,6 +51,9 @@ DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 # A temporary file of the run, a new name of its own.
 CREATE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+# The properties of the dataset of the backup folder that are checked; a property is turned off with
+# the value "off".
+CHECKED_PROPERTIES = ("encryption", "sharenfs", "sharesmb")
 # The sequence file holds two short fields.
 SEQUENCE_MAX = 4096
 
@@ -152,12 +158,55 @@ def open_dir_path(path):
     return fd
 
 
+def dataset_properties(fd, path):
+    """Returns the dataset that holds the folder open at fd, and its properties of
+    CHECKED_PROPERTIES, set or inherited. zfs is given the folder through the fd, so a change of
+    the path in the meantime changes nothing."""
+    result = subprocess.run(["zfs", "get", "-H", "-o", "name,property,value",
+                             ",".join(CHECKED_PROPERTIES), f"/proc/self/fd/{fd}"],
+                            pass_fds=(fd,), text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL)
+    if result.returncode != 0:
+        raise BackupError(f"{path} is not on a ZFS dataset.")
+
+    dataset = ""
+    properties = {}
+    for line in result.stdout.splitlines():
+        fields = line.split("\t")
+        if len(fields) == 3:
+            dataset = fields[0]
+            properties[fields[1]] = fields[2]
+
+    if not dataset or any(name not in properties for name in CHECKED_PROPERTIES):
+        raise BackupError(f"the properties of the dataset of {path} cannot be read.")
+
+    return dataset, properties
+
+
+def check_dataset(fd, path):
+    """Refuses a folder on a dataset that is not encrypted, or that is shared over NFS or SMB."""
+    dataset, properties = dataset_properties(fd, path)
+    reasons = []
+    if properties["encryption"] == "off":
+        reasons.append("is not encrypted")
+    if properties["sharenfs"] != "off":
+        reasons.append(f"is shared over NFS (sharenfs={properties['sharenfs']})")
+    if properties["sharesmb"] != "off":
+        reasons.append(f"is shared over SMB (sharesmb={properties['sharesmb']})")
+
+    if reasons:
+        raise BackupError(f"{path} is on the dataset {dataset}, which {' and '.join(reasons)}; "
+                          "VM backups go to an encrypted dataset that is not shared.")
+
+
 def open_backup_dir(backup_root, vm, uid):
-    """Opens the backup folder <dir>/<vm> and returns its fd. <dir> must exist, only <vm> is
-    created. An existing <vm> must belong to the owner or to root; it is given to the owner."""
+    """Opens the backup folder <dir>/<vm> and returns its fd. <dir> must exist and be on a dataset
+    that check_dataset accepts, only <vm> is created. An existing <vm> must belong to the owner or
+    to root; it is given to the owner. A <vm> that is a dataset of its own is checked as well."""
     root_fd = open_dir_path(backup_root)
     path = os.path.join(os.path.abspath(backup_root), vm)
     try:
+        check_dataset(root_fd, os.path.abspath(backup_root))
         try:
             os.mkdir(vm, 0o755, dir_fd=root_fd)
         except FileExistsError:
@@ -170,6 +219,13 @@ def open_backup_dir(backup_root, vm, uid):
                 raise BackupError(f"{path} is a symlink; the backup folder must be a real folder.")
             if error.errno == errno.ENOTDIR:
                 raise BackupError(f"{path} is not a folder.")
+            raise
+
+        try:
+            if os.fstat(fd).st_dev != os.fstat(root_fd).st_dev:
+                check_dataset(fd, path)
+        except BaseException:
+            os.close(fd)
             raise
     finally:
         os.close(root_fd)

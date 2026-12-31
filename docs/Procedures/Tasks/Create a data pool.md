@@ -2,7 +2,7 @@ Creates a data pool: a ZFS pool besides the rpool and the bpool that stays attac
 
 ## Needs
 - The pool key `/etc/hyprdebian/hd-base/pool-keys/<pool>.key`, from [Make a pool key](Make%20a%20pool%20key.md), printed and backed up.
-- The disks of the pool, empty, by their names in `/dev/disk/by-id`, and its layout, such as `mirror` for two disks. An SSD that held data before is discarded first, see [Recreate a pool encrypted](Recreate%20a%20pool%20encrypted.md).
+- The disks of the pool, empty, by their names in `/dev/disk/by-id`, and its layout, such as `mirror` for two disks. An SSD that held data before is trimmed once the pool is created and filled, with `zpool trim <pool>`, see step 11 of [Recreate a pool encrypted](Recreate%20a%20pool%20encrypted.md).
 - A moment when the system may reboot, for the check at the end.
 
 ## Steps

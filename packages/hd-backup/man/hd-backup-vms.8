@@ -51,6 +51,9 @@ The name of the VM in libvirt.
 .B dir
 The folder that holds the backup folder of the VM; the backup goes to
 .IR dir / vm .
+It must be on an encrypted ZFS dataset that is not shared over NFS or SMB:
+.BR hd\-backup\-vm (8)
+refuses any other, and the backup of the VM fails.
 .TP
 .B owner
 The backup user, who gets the files of the backup.

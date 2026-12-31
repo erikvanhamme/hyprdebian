@@ -104,6 +104,8 @@ class FakeSystem:
         with open(self.nvram, 'w') as f:
             f.write('nvram 1')
         self.set_xml(VM_XML.format(nvram=self.nvram))
+        # The backup folder is an encrypted dataset that is not shared.
+        self.mount(self.backups, 'fpool/backups/vm', encryption='aes-256-gcm')
 
         patches = [
             mock.patch.dict(os.environ, {'FAKE_STATE': self.state,
@@ -124,6 +126,17 @@ class FakeSystem:
     def set_xml(self, xml):
         with open(os.path.join(self.state, 'vm.xml'), 'w') as f:
             f.write(xml)
+
+    def mount(self, folder, dataset, **properties):
+        """Makes folder the mountpoint of dataset, with properties; the others are off."""
+        with open(os.path.join(self.state, 'mounts'), 'a') as f:
+            f.write(f'{folder} {dataset}\n')
+        with open(os.path.join(self.state, 'properties'), 'a') as f:
+            for name, value in properties.items():
+                f.write(f'{dataset} {name} {value}\n')
+
+    def unmount_all(self):
+        os.remove(os.path.join(self.state, 'mounts'))
 
     def set_state(self, vm_state):
         with open(os.path.join(self.state, 'domstate'), 'w') as f:
@@ -490,6 +503,79 @@ class TestBackupVmFolder(unittest.TestCase):
         self.assertEqual(status, 1, out)
         self.assertEqual(snapshot(self.outside), before)
         self.assertFalse(os.path.exists(self.folder))
+
+
+class TestBackupVmDataset(unittest.TestCase):
+    """The streams hold the disks of the VM, keys among them: they only go to an encrypted dataset
+    that is not shared over the network."""
+
+    def setUp(self):
+        self.system = FakeSystem(self)
+        self.folder = os.path.join(self.system.backups, 'git')
+
+    def assert_refused(self, message, folder_made=False):
+        status, out = self.system.backup()
+        self.assertEqual(status, 1, out)
+        self.assertIn(message, out)
+        self.assertNotIn('Traceback', out)
+        self.assertEqual(self.system.snapshots(), [])
+        # Nothing of the VM is asked before the check.
+        self.assertFalse([call for call in self.system.calls() if call[0] == 'virsh'])
+        self.assertEqual(os.path.exists(self.folder), folder_made)
+
+    def use_dataset(self, **properties):
+        self.system.unmount_all()
+        self.system.mount(self.system.backups, 'dpool/backups/vm', **properties)
+
+    def test_dataset_is_read_through_the_fd_of_the_folder(self):
+        status, out = self.system.backup()
+        self.assertEqual(status, 0, out)
+        gets = [call for call in self.system.calls() if call[:2] == ['zfs', 'get']]
+        self.assertEqual(len(gets), 1)
+        self.assertEqual(gets[0][2:-1], ['-H', '-o', 'name,property,value',
+                                         'encryption,sharenfs,sharesmb'])
+        self.assertRegex(gets[0][-1], r'^/proc/self/fd/[0-9]+$')
+
+    def test_dataset_that_is_not_encrypted_is_refused(self):
+        self.use_dataset()
+        self.assert_refused(f'{self.system.backups} is on the dataset dpool/backups/vm, '
+                            'which is not encrypted;')
+
+    def test_dataset_shared_over_nfs_is_refused(self):
+        self.use_dataset(encryption='aes-256-gcm', sharenfs='rw=@192.168.1.0/24')
+        self.assert_refused('which is shared over NFS (sharenfs=rw=@192.168.1.0/24);')
+
+    def test_dataset_shared_over_smb_is_refused(self):
+        self.use_dataset(encryption='aes-256-gcm', sharesmb='on')
+        self.assert_refused('which is shared over SMB (sharesmb=on);')
+
+    def test_every_reason_is_named(self):
+        self.use_dataset(sharenfs='on')
+        self.assert_refused('which is not encrypted and is shared over NFS (sharenfs=on);')
+
+    def test_folder_that_is_not_on_zfs_is_refused(self):
+        self.system.unmount_all()
+        self.assert_refused(f'{self.system.backups} is not on a ZFS dataset.')
+
+    def test_backup_folder_that_is_a_dataset_of_its_own_is_checked(self):
+        # <dir>/<vm> is a dataset of its own when it is on another device than <dir>.
+        os.makedirs(self.folder)
+        self.system.mount(self.folder, 'fpool/backups/vm/git', encryption='aes-256-gcm',
+                          sharesmb='on')
+        real_fstat = os.fstat
+        folder_dev = os.stat(self.system.backups).st_dev + 1
+
+        def fstat(fd):
+            result = real_fstat(fd)
+            if os.path.realpath(f'/proc/self/fd/{fd}') == self.folder:
+                fields = list(result)
+                fields[stat.ST_DEV] = folder_dev
+                return os.stat_result(fields)
+            return result
+
+        with mock.patch.object(backup_vm.os, 'fstat', side_effect=fstat):
+            self.assert_refused('fpool/backups/vm/git, which is shared over SMB (sharesmb=on);',
+                                folder_made=True)
 
 
 class TestBackupVms(unittest.TestCase):

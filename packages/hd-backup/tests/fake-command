@@ -3,7 +3,11 @@
 every call to $FAKE_STATE/log and keeps the snapshots in $FAKE_STATE/snapshots. The VM is
 running, unless $FAKE_STATE/domstate holds another state. $FAKE_STATE/domains holds the defined
 VMs, a line "<name> <uuid>" each, and $FAKE_STATE/datasets the datasets, to which zfs receive adds
-the one it makes; a stream with "filesystem" in it makes a filesystem, any other a volume. A file
+the one it makes; a stream with "filesystem" in it makes a filesystem, any other a volume.
+$FAKE_STATE/mounts holds the folders that are mounted datasets, a line "<folder> <dataset>" each, and
+$FAKE_STATE/properties their properties, a line "<dataset> <property> <value>" each; a property
+that is not there is off. zfs get of a path answers for the dataset of the longest mounted folder
+it is in, after symlinks such as /proc/self/fd/<n> are resolved. A file
 $FAKE_STATE/fail-<command>-<subcommand> makes that call fail, and a file $FAKE_STATE/hang-<command>-<subcommand> makes it
 hang."""
 
@@ -77,6 +81,22 @@ elif command == "zfs":
         save([name for name in snapshots() if name != args[-1]])
     elif args[0] == "list" and "filesystem,volume" in args:
         print("\n".join(lines("datasets")))
+    elif args[0] == "get" and args[-1].startswith("/"):
+        path = os.path.realpath(args[-1])
+        mounts = [line.split(" ", 1) for line in lines("mounts")]
+        mounts = [(folder, dataset) for folder, dataset in mounts
+                  if path == folder or path.startswith(folder.rstrip("/") + "/")]
+        if not mounts:
+            print(f"'{args[-1]}': not a ZFS filesystem", file=sys.stderr)
+            sys.exit(1)
+        dataset = max(mounts, key=lambda mount: len(mount[0]))[1]
+        values = {}
+        for line in lines("properties"):
+            name, prop, value = line.split(" ", 2)
+            if name == dataset:
+                values[prop] = value
+        for prop in args[-2].split(","):
+            print(f"{dataset}\t{prop}\t{values.get(prop, 'off')}")
     elif args[0] == "get":
         types = dict(line.split() for line in lines("types"))
         print(types.get(args[-1], ""))

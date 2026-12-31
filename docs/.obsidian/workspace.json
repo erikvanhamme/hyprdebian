@@ -13,7 +13,7 @@
             "state": {
               "type": "markdown",
               "state": {
-                "file": "Procedures/Encrypt a data pool.md",
+                "file": "Procedures/Tasks/Recreate a pool encrypted.md",
                 "mode": "preview",
                 "source": false,
                 "backlinks": null,
@@ -21,10 +21,45 @@
                 "inlineTitle": null
               },
               "icon": "lucide-file",
-              "title": "Encrypt a data pool"
+              "title": "Recreate a pool encrypted"
+            }
+          },
+          {
+            "id": "b30eff6b7bd66905",
+            "type": "leaf",
+            "state": {
+              "type": "markdown",
+              "state": {
+                "file": "Procedures/Tasks/Create a data pool.md",
+                "mode": "source",
+                "source": false,
+                "backlinks": null,
+                "propertiesDisplay": null,
+                "inlineTitle": null
+              },
+              "icon": "lucide-file",
+              "title": "Create a data pool"
+            }
+          },
+          {
+            "id": "6bd64b5330079250",
+            "type": "leaf",
+            "state": {
+              "type": "markdown",
+              "state": {
+                "file": "Procedures/Tasks/Make a pool key.md",
+                "mode": "source",
+                "source": false,
+                "backlinks": null,
+                "propertiesDisplay": null,
+                "inlineTitle": null
+              },
+              "icon": "lucide-file",
+              "title": "Make a pool key"
             }
           }
-        ]
+        ],
+        "currentTab": 1
       }
     ],
     "direction": "vertical"
@@ -191,8 +226,13 @@
       "bases:Create new base": false
     }
   },
-  "active": "25831a4c7d65f104",
+  "active": "b30eff6b7bd66905",
   "lastOpenFiles": [
+    "Procedures/Tasks/Make a pool key.md",
+    "Procedures/Tasks/Create a data pool.md",
+    "Procedures/Tasks/Recreate a pool encrypted.md",
+    "Procedures/Encrypt a data pool.md",
+    "adr/0016-one-touch-opens-the-estate-for-2-minutes.md",
     "HyprDebian/Glossary.md.tmp.101487.1f0f35606288",
     "packages/sedYC7CA2",
     "Procedures/Procedures and tasks.md",
@@ -218,16 +258,11 @@
     "Procedures/New repo.md",
     "Procedures/New ca.md",
     "Procedures/New first manager.md",
-    "Procedures/Installing and enrolling a new system.md",
-    "Procedures/New offline vault.md",
     "Procedures/Installing and enrolling a new system.md.tmp.119987.44c5045e2902",
     "Procedures/New Estate.md.tmp.119987.01f847248568",
-    "Procedures/Tasks/Enrol the FIDO2 keys of the owner.md",
-    "Procedures/Tasks/Harden a system.md",
     "Procedures/Tasks/Harden a system.md.tmp.119987.cda05cfdd422",
     "Procedures/Tasks/Add a role.md.tmp.119987.9321900cfa8c",
     "Procedures/Tasks/Enrol the owner's FIDO2 keys.md.tmp.119987.c1d3fa6d7c97",
-    "Procedures/Tasks/Install the desktop.md.tmp.119987.24a1d679d1fe",
-    "Procedures/Tasks/Install the agent.md.tmp.119987.31ec46f652c1"
+    "Procedures/Tasks/Install the desktop.md.tmp.119987.24a1d679d1fe"
   ]
 }

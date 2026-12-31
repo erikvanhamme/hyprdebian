@@ -31,6 +31,37 @@ An existing
 .IR dir / vm
 must belong to the backup user or to root.
 .PP
+The streams hold the disks of the VM, keys among them, so
+.I dir
+must be on a ZFS dataset that is encrypted and not shared over the network.
+Before it dumps the XML or takes a snapshot,
+.B hd\-backup\-vm
+reads the properties
+.BR encryption ,
+.B sharenfs
+and
+.B sharesmb
+of the dataset that holds
+.IR dir ,
+through the open folder, and refuses with a message that names the dataset
+when its
+.B encryption
+is
+.BR off ,
+or its
+.B sharenfs
+or
+.B sharesmb
+is not
+.BR off ,
+set or inherited.
+A
+.I dir
+that is not on ZFS is refused too.
+When
+.IR dir / vm
+is a dataset of its own, it is checked the same way.
+.PP
 The backup user can change everything in
 .IR dir / vm ,
 also while a run works there, so

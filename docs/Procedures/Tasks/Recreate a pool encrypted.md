@@ -39,29 +39,30 @@ The copy is a stream file per top-level dataset, not a received copy: a copy rec
    ```
    sudo zpool destroy <pool>
    ```
-6. Discard each SSD of the pool, so its old blocks are gone; a hard disk is wiped before it leaves the house instead:
-   ```
-   sudo blkdiscard -f /dev/disk/by-id/<disk>
-   ```
-7. Create the pool again, with the same name, disks and layout: steps 1 to 3 of [Create a data pool](Create%20a%20data%20pool.md). Its reboot comes in step 11.
-8. Receive each top-level dataset back from its file. `-x encryption` lets it inherit the encryption of the pool; the snapshots keep their GUIDs, so the backup chains go on:
+6. Create the pool again, with the same name, disks and layout: steps 1 to 3 of [Create a data pool](Create%20a%20data%20pool.md). Its reboot comes in step 10.
+7. Receive each top-level dataset back from its file. `-x encryption` lets it inherit the encryption of the pool; the snapshots keep their GUIDs, so the backup chains go on:
    ```
    sudo sh -c 'zfs recv -u -x encryption <pool>/<dataset> < <temp>/<dataset>.zfs'
    ```
-9. Check that every dataset has the pool as its encryption root, that the count is that of the first `wc -l` of step 1 plus the second one less one, for the `@recreate` of every dataset below the root, and that the properties came back:
+8. Check that every dataset has the pool as its encryption root, that the count is that of the first `wc -l` of step 1 plus the second one less one, for the `@recreate` of every dataset below the root, and that the properties came back:
    ```
    zfs list -H -r -o encryptionroot <pool> | sort | uniq -c
    zfs list -H -r -t all -o name <pool> | wc -l
    zfs get -r -s local,received mountpoint,sharenfs <pool>
    ```
-10. Mount and share the datasets, and start what was stopped:
+9. Mount and share the datasets, and start what was stopped:
+   ```
+   sudo zfs mount -a
+   sudo zfs share -a
+   virsh start <vm>
+   sudo systemctl start hd-backup-vms.timer
+   ```
+10. Reboot and check, as in steps 4 and 5 of [Create a data pool](Create%20a%20data%20pool.md); the VMs with autostart start again.
+11. Trim the SSDs of the pool. Creating the pool again does not erase the plaintext blocks of the old one; the received data overwrites some of them, and the trim discards every block the new pool does not use, the rest of them. It runs in the background while the pool is in use, `zpool status -t` shows how far it is, and it can be stopped at any moment: `sudo zpool trim -s <pool>` suspends it, and `sudo zpool trim <pool>` again goes on where it stopped. A pool of hard disks has no trim; such a disk is wiped before it leaves the house instead.
     ```
-    sudo zfs mount -a
-    sudo zfs share -a
-    virsh start <vm>
-    sudo systemctl start hd-backup-vms.timer
+    sudo zpool trim <pool>
+    zpool status -t <pool>
     ```
-11. Reboot and check, as in steps 4 and 5 of [Create a data pool](Create%20a%20data%20pool.md); the VMs with autostart start again.
 12. Once a backup of each kind ran on the new pool, such as the next nightly `hd-backup-vms`, which continues the chains from their last snapshots, remove the snapshots `@recreate` and the stream files:
     ```
     sudo zfs destroy -r <pool>@recreate
@@ -69,6 +70,6 @@ The copy is a stream file per top-level dataset, not a received copy: a copy rec
     ```
 
 ## Done when
-`uniq -c` names only `<pool>`, the count matches, the VMs and services run after the reboot, a backup continued its chain, and the stream files in `<temp>` are gone.
+`uniq -c` names only `<pool>`, the count matches, the VMs and services run after the reboot, `zpool status -t` shows each SSD of the pool `100% trimmed`, a backup continued its chain, and the stream files in `<temp>` are gone.
 
-See [Pool keys](../../packages/hd-base.md#pool-keys), [Backing up VMs](../../packages/hd-backup.md#backing-up-vms) and `man zfs-recv`.
+See [Pool keys](../../packages/hd-base.md#pool-keys), [Backing up VMs](../../packages/hd-backup.md#backing-up-vms), `man zfs-recv` and `man zpool-trim`.
