@@ -228,6 +228,9 @@
   },
   "active": "b30eff6b7bd66905",
   "lastOpenFiles": [
+    "packages/hd-bootloader.md.tmp.4343.bef69eee4e14",
+    "packages/hd-bootloader.md.tmp.4343.aa67527a4073",
+    "packages/hd-bootloader.md.tmp.4343.76999e64aeca",
     "Procedures/Tasks/Make a pool key.md",
     "Procedures/Tasks/Create a data pool.md",
     "Procedures/Tasks/Recreate a pool encrypted.md",
@@ -257,12 +260,9 @@
     "Procedures/First manager joins the estate.md",
     "Procedures/New repo.md",
     "Procedures/New ca.md",
-    "Procedures/New first manager.md",
     "Procedures/Installing and enrolling a new system.md.tmp.119987.44c5045e2902",
     "Procedures/New Estate.md.tmp.119987.01f847248568",
     "Procedures/Tasks/Harden a system.md.tmp.119987.cda05cfdd422",
-    "Procedures/Tasks/Add a role.md.tmp.119987.9321900cfa8c",
-    "Procedures/Tasks/Enrol the owner's FIDO2 keys.md.tmp.119987.c1d3fa6d7c97",
-    "Procedures/Tasks/Install the desktop.md.tmp.119987.24a1d679d1fe"
+    "Procedures/Tasks/Add a role.md.tmp.119987.9321900cfa8c"
   ]
 }

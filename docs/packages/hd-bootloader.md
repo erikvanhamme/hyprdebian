@@ -6,7 +6,7 @@ The hyprdebian bootloader is a small UEFI bootloader that shows a menu of the un
 | `hd-bootloader-gfx` | The graphical frontend: the menu on the background of the theme of the system of `hd-desktop`, in its colours and font, as [hd-menu](hd-menu.md) shows a menu. |
 | `hd-bootloader-txt` | The text frontend: the menu on the text console of the firmware. |
 
-`hd-bootloader-update` builds the UKIs and writes them, the bootloader and `assets.efi` to an EFI system partition (ESP). `assets.efi` holds the settings, the menu and the DKMS MOK, which the bootloader hands to the kernel so that it loads the DKMS-built ZFS module under Secure Boot. A system with only the kernels of [hd-kernel](hd-kernel.md) has no DKMS MOK: their ZFS module is signed with the key the kernel was built with, and `assets.efi` then has no MOK.
+`hd-bootloader-update` builds the UKIs and writes them, the bootloader and `assets.efi` to an EFI system partition (ESP). `assets.efi` holds the settings, the menu and the DKMS MOK, which the bootloader hands to the kernel so that it loads the DKMS-built ZFS module under Secure Boot. A system with only the kernels of [hd-kernel](hd-kernel.md) needs no DKMS MOK: their ZFS module is signed with the key the kernel was built with. Once `/var/lib/dkms/mok.pub` is gone, `assets.efi` has no MOK. A system that switched from the kernel of Debian keeps it until it is removed, see [The way back](#the-way-back).
 
 `/usr/lib/hd-bootloader/update-esps` runs `hd-bootloader-update` once for `/boot/efi` and, when it exists, `/boot/efi2`, which builds and signs each file that changed once and copies it to both. The kernel and initramfs hooks of the package run it when a kernel or an initrd is installed or removed. All ESPs are checked before any is written; a missing one makes the hook, and with it the kernel package or apt, fail: a system with a missing drive should not be upgraded. A file whose inputs did not change is not built again, see [The manifest](#the-manifest), so `update-initramfs -u -k all`, whose hook runs once for every initrd, costs little more than one run.
 
@@ -30,7 +30,7 @@ This builds `build/hd-bootloader-gfx_<version>_amd64.deb` and `build/hd-bootload
 | `hd-bootloader-gfx` | `python3`, `python3-pil`, `systemd-ukify`, `systemd-boot-efi`, `kmod`, `initramfs-tools-core`, `fontconfig`, `hd-base`, `hd-desktop` |
 | `hd-bootloader-txt` | `python3`, `systemd-ukify`, `systemd-boot-efi`, `kmod`, `initramfs-tools-core`, `hd-base` |
 
-Both recommend `dkms`. Install one of them with:
+Install one of them with:
 ```
 sudo apt install ./build/hd-bootloader-gfx_<version>_amd64.deb
 ```
@@ -252,6 +252,13 @@ Switching from the kernel of Debian to one of `hd-kernel` removes `zfs-dkms`, an
 
 Such a UKI is the way back when the new kernel does not boot, and not a kernel to stay on. It is not built again, so it keeps the command line it has and gets no new settings; the module in it does not follow the upgrades of ZFS, so it may not import a pool after `zpool upgrade`. On a system booted from it, `zfs-load-module.service` fails, as `modprobe zfs` finds no module in `/lib/modules`, although the module is loaded; the rest of ZFS runs. To stay on the kernel of Debian, switch back as [hd-kernel](hd-kernel.md#switching) describes.
 
+Once the new kernel boots and the kernels of Debian are purged, as [hd-kernel](hd-kernel.md#switching) describes, the way back is gone, and the DKMS MOK can go too, so that the kernel no longer trusts modules signed with `/var/lib/dkms/mok.key`, a key that lies on disk, readable by root:
+```
+sudo rm /var/lib/dkms/mok.key /var/lib/dkms/mok.pub
+sudo /usr/lib/hd-bootloader/update-esps
+```
+After that, `assets.efi` on every ESP has no MOK, and `hd-bootloader-update` prints `No DKMS MOK: /var/lib/dkms/mok.pub is missing`. `sudo apt autoremove --purge` removes `dkms`, but not the compiler that it pulled in: apt also keeps what an installed package suggests (`APT::AutoRemove::SuggestsImportant`, true by default), and `perl` suggests `make`, `apt` suggests `dpkg-dev` and `libfile-fcntllock-perl` suggests `gcc`. Removing the compiler takes a purge of its packages by name; turning `SuggestsImportant` off removes more than the compiler: on a server of the estate, also `git`, `nfs-common`, `apparmor` and `xz-utils`.
+
 ## The recovery rows
 Each kernel has two rows in the menu: the normal one, and a `(recovery)` row that opens the BusyBox shell of the initrd before the root is mounted, in which [hd-rollback](hd-base.md#hd-rollback) undoes an upgrade. The command line of each is in the UKI and cannot be changed at the menu: the bootloader only passes the profile, `@1` for the recovery row, to the signed UKI. So the recovery row is the only way into a shell before the system runs.
 
@@ -276,7 +283,7 @@ A UKI that is kept as [the way back](#the-way-back) is not built again, so it ke
 | `/etc/apt/apt.conf.d/90hd-bootloader` | The apt hook that runs `update-initrds` after every dpkg run of apt, a conffile. |
 | `/usr/sbin/hd-bootloader-update` | A link to `/usr/lib/hd-bootloader/update-bootloader.py`. |
 | `/etc/kernel/postinst.d/zz-hd-bootloader`, `/etc/kernel/postrm.d/zz-hd-bootloader`, `/etc/initramfs/post-update.d/zz-hd-bootloader` | The hooks that run `update-esps` when a kernel or initrd changes, conffiles. |
-| `/var/lib/dkms/mok.pub` | The DKMS MOK. |
+| `/var/lib/dkms/mok.pub` | The DKMS MOK, while the kernel of Debian with `zfs-dkms` is installed or its UKI is the way back. After a switch to a kernel of hd-kernel and the purge of the kernels of Debian, remove it, with `mok.key`, and run `update-esps`, see [The way back](#the-way-back). |
 | `EFI/hyprdebian/manifest.json` on each ESP | The fingerprints of the files of the bootloader on that ESP, see [The manifest](#the-manifest). |
 | `/var/cache/hd-bootloader` | The listings of the initrds, by their sha256. |
 | `/etc/hyprdebian/secboot/db.key`, `/etc/hyprdebian/secboot/db.crt` | The Secure Boot db key and its certificate, when they are there. |

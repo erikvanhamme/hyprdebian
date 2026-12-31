@@ -27,10 +27,17 @@ holds the settings, the menu and the DKMS MOK, which the bootloader hands to
 the kernel so that it loads the DKMS-built ZFS module under Secure Boot.
 A system with only the kernels of
 .BR hd-kernel (7)
-has no DKMS MOK: their ZFS module is signed with the key the kernel was built
-with, and
+needs no DKMS MOK: their ZFS module is signed with the key the kernel was
+built with.
+Once
+.I /var/lib/dkms/mok.pub
+is gone,
 .I assets.efi
-then has no MOK.
+has no MOK.
+A system that switched from the kernel of Debian keeps it until it is removed,
+see
+.I /var/lib/dkms/mok.pub
+in FILES.
 The UKIs and the labels of all menu rows are in one section each, so
 .I assets.efi
 has the same number of sections whatever the number of kernels: the firmware
@@ -345,7 +352,27 @@ The hooks that run
 when a kernel or initrd changes.
 .TP
 .I /var/lib/dkms/mok.pub
-The DKMS MOK.
+The DKMS MOK, while the kernel of Debian with
+.B zfs-dkms
+is installed or its UKI is the way back.
+After a switch to a kernel of
+.BR hd-kernel (7)
+and the purge of the kernels of Debian, remove it, with
+.IR mok.key ,
+so that the kernel no longer trusts modules signed with a key on disk, and run
+.IR /usr/lib/hd-bootloader/update-esps ;
+.BR hd-bootloader-update (8)
+then prints
+.IR "No DKMS MOK" .
+.B apt autoremove \-\-purge
+removes
+.BR dkms ,
+but not the compiler: the Suggests of
+.BR perl ,
+.B apt
+and
+.B libfile-fcntllock-perl
+keep it, and it goes only with a purge of its packages by name.
 .TP
 .I /etc/hyprdebian/secboot/db.key
 .TQ
