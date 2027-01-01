@@ -16,9 +16,10 @@
 #                               spl.ko of ZFS among them, in
 #                               /lib/modules/<release>/extra/zfs, without
 #                               the module index, which its postinst
-#                               writes; it provides zfs-modules
+#                               writes
 #                 hd-kernel_<version>_amd64.deb
-#                               depends on it, with the man page in man/;
+#                               depends on it and provides zfs-modules,
+#                               with the man page in man/;
 #                               installing it switches a system to the
 #                               kernel of HyprDebian
 #                 linux-headers-<release>_<version>_amd64.deb

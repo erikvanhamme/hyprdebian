@@ -1,4 +1,4 @@
-.TH HD-KERNEL 7 "December 2026" "hd-kernel" "HyprDebian"
+.TH HD-KERNEL 7 "January 2027" "hd-kernel" "HyprDebian"
 .SH NAME
 hd-kernel \- the HyprDebian kernel with a prebuilt ZFS module
 .SH DESCRIPTION
@@ -21,15 +21,22 @@ in the index and in the initrd, as with the kernels of Debian.
 It also holds the ZFS module of the
 .B zfs-linux
 of Debian, built against that kernel, in
-.IR /lib/modules/ release /extra/zfs ,
-and provides
-.BR zfs-modules ,
-which
-.B zfs-initramfs
-takes in place of
-.BR zfs-dkms .
+.IR /lib/modules/ release /extra/zfs .
 ZFS stays a module, and is not built into the kernel, as its licence, the
 CDDL, conflicts with the GPL of the kernel.
+.PP
+.B hd-kernel
+itself provides
+.BR zfs-modules ,
+which
+.BR hd-base ,
+.B zfs-initramfs
+and
+.B zfs-zed
+take in place of
+.BR zfs-dkms ;
+the kernel package does not, so that old kernels can be autoremoved, see
+.BR "OLD KERNELS" .
 .PP
 The headers of each kernel, for DKMS, are in
 .BI linux-headers- release\fR,
@@ -162,7 +169,49 @@ sudo apt install linux-image-amd64 linux-headers-amd64 zfs-dkms
 .PP
 This removes
 .BR hd-kernel ;
-the HyprDebian kernels stay until they are purged, with the ZFS module in them.
+the HyprDebian kernels then go as old kernels, all but the one that runs and
+the newest, see
+.BR "OLD KERNELS" .
+.SH OLD KERNELS
+The kernel meta package depends on the newest kernel package only, and
+provides
+.BR zfs-modules .
+The kernel packages are installed as its dependencies, so a kernel that it no
+longer depends on is one that
+.B apt autoremove
+removes, and
+.BR hd-up (1)
+purges it after an upgrade.
+apt keeps the kernel that runs and the newest ones, two in all, see
+.B APT::NeverAutoRemove::KernelCount
+in
+.BR apt.conf (5):
+after an upgrade with a new kernel the one that runs and the new one, after
+the reboot into it the new one and the one before.
+A kernel installed by hand stays;
+.PP
+.RS
+sudo apt-mark auto linux-image-<release>
+.RE
+.PP
+lets it go with the others.
+.PP
+Kernels built before the meta package provided
+.BR zfs-modules ,
+whose
+.BI linux-image- release
+or
+.BI zfs-modules- release
+provides it, are never autoremoved.
+Once a kernel built after it runs, purge them by name, with their headers;
+the purge of a kernel also removes its
+.BI zfs-modules- release\fR:
+.PP
+.RS
+dpkg -l 'linux-image-*' 'zfs-modules-*'
+.br
+sudo apt purge linux-image-<release> linux-headers-<release>
+.RE
 .SH FILES
 .TP
 .IR /boot/vmlinuz- release
@@ -182,6 +231,7 @@ removed it.
 .SH SEE ALSO
 .BR hd-bootloader-update (8),
 .BR hd-buildserver (8),
+.BR hd-up (1),
 .BR hd-kernel-desktop (7),
 .BR hd-kernel-server (7),
 .BR hd-kernel-vm (7),

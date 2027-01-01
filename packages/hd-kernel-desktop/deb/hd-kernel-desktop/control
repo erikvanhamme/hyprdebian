@@ -4,6 +4,7 @@ Architecture: amd64
 Maintainer: Erik Van Hamme <erik.vanhamme@gmail.com>
 Installed-Size: @INSTALLED_SIZE@
 Depends: linux-image-@RELEASE@ (= @KERNEL_DEB_VERSION@)
+Provides: zfs-modules (= @ZFS_UPSTREAM@)
 Conflicts: hd-kernel, hd-kernel-vm, hd-kernel-server, linux-image-amd64, linux-headers-amd64,
  linux-base-amd64, zfs-dkms
 Section: kernel

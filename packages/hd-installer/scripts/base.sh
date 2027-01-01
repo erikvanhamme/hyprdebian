@@ -295,15 +295,15 @@ b_initramfs() {
 
 # The HyprDebian kernel of Q_KERNEL, from the local repository of the live cd, with its ZFS module,
 # built and signed with the kernel, so the system needs neither DKMS nor a compiler. Its package
-# depends on the kernel and the module of the newest build, and conflicts with the kernel of Debian
-# and zfs-dkms.
+# depends on the kernel package of the newest build, with the module in it; it provides zfs-modules
+# and conflicts with the kernel of Debian and zfs-dkms.
 b_kernel() {
     in_target apt install -y "${KERNEL_PACKAGES[${Q_KERNEL}]}"
 }
 
 # The ZFS tools and the initramfs hook, which adds the module of the kernel to its initrd. The
-# module itself is in the kernel package, which provides zfs-modules, which hd-base takes in place
-# of zfs-dkms.
+# module itself is in the kernel package; its meta package, installed above, provides zfs-modules,
+# which hd-base takes in place of zfs-dkms.
 b_zfs_support() {
     in_target env DEBIAN_FRONTEND=noninteractive apt install -y zfsutils-linux zfs-initramfs
 }

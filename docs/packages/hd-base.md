@@ -134,7 +134,7 @@ The installer starts from the minimal base of Debian, the `minbase` variant of d
 | Secure Boot | `openssl`, `efitools` and `sbsigntool`, which make the keys, enroll them and sign EFI files with them; see [hd-secboot](hd-secboot.md). |
 | Remote access and firewall | `openssh-server` and `openssh-client`, the ssh server and client, which `openssh-server` no longer pulls in; `kitty-terminfo` so that the kitty terminal works over ssh; `ufw`, the firewall; `curl`, the one download tool of HyprDebian, as for the live ISO from the repository, chosen over wget, see [ADR 0013](../adr/0013-curl-not-wget.md). |
 | Network | `iproute2` and `iputils-ping`, with `linux-sysctl-defaults`, which lets every user ping; `netbase`. |
-| ZFS | `zfs-dkms` or the prebuilt ZFS module in the kernel package of a HyprDebian kernel, which provides `zfs-modules`, see [hd-kernel](hd-kernel.md); `zfsutils-linux` and `zfs-initramfs`; `zfs-zed`, the event daemon that reports pool errors, resilvers and scrubs; `initramfs-tools` for the initrd, and `zstd` to compress it. DKMS builds the ZFS module with the compiler that the kernel headers bring along; there is no `build-essential`. |
+| ZFS | `zfs-dkms` or the prebuilt ZFS module in the kernel package of a HyprDebian kernel, whose meta package provides `zfs-modules`, see [hd-kernel](hd-kernel.md); `zfsutils-linux` and `zfs-initramfs`; `zfs-zed`, the event daemon that reports pool errors, resilvers and scrubs; `initramfs-tools` for the initrd, and `zstd` to compress it. DKMS builds the ZFS module with the compiler that the kernel headers bring along; there is no `build-essential`. |
 | Boot | `efibootmgr` for the boot entries of the firmware. |
 | Console | `locales`, `keyboard-configuration`, `console-setup` and `ca-certificates`; `whiptail`, which shows the debconf questions in dialogs. |
 | System services | `systemd-resolved`, name resolution; `libpam-systemd` and `libnss-systemd`, which register every login as a session of systemd-logind, with its runtime directory and the user instance of systemd. The logs stay in the journal of systemd-journald; there is no syslog daemon. |
@@ -177,8 +177,9 @@ hd-up [--unattended]
 4. It downloads the packages, so a download that fails leaves no snapshot behind.
 5. It takes the snapshot `rpool/hyprdebian@hd-up-<date>_<time>`, with the property `org.hyprdebian:hd-up` set to `manual` or `unattended`, and stops when that fails.
 6. It runs `apt full-upgrade`, so upgrades that need new packages or remove old ones are not held back.
-7. After an upgrade that succeeded, it destroys the oldest `hd-up-` snapshots, so only the newest 8 are kept. Other snapshots, such as `@install`, are left alone.
-8. It runs `hd-reboot-check --write`, which writes `/run/reboot-required` when the new kernel or ZFS module needs a reboot, and says why; also when everything was current.
+7. After an upgrade that succeeded, it purges the old kernels, see [Old kernels](#old-kernels).
+8. It destroys the oldest `hd-up-` snapshots, so only the newest 8 are kept. Other snapshots, such as `@install`, are left alone.
+9. It runs `hd-reboot-check --write`, which writes `/run/reboot-required` when the new kernel or ZFS module needs a reboot, and says why; also when everything was current.
 
 Run it as a user who may use sudo, or as root; as a user it runs itself again with sudo. Only one `hd-up` runs at a time. It holds the [work lock](#work-lock) while it runs, and upgrades nothing when the system is about to reboot. To undo an upgrade, reboot into a recovery row of the boot menu and run `hd-rollback`, see [below](#hd-rollback).
 
@@ -186,6 +187,13 @@ To keep another number of snapshots, set `keep` under the key `hd-up` of `/etc/h
 ```
 sudo hd-config-update hd-up '{"keep": 12}'
 ```
+
+### Old kernels
+After an upgrade that succeeded, `hd-up` purges the packages `linux-image-<release>`, `linux-headers-<release>` and `zfs-modules-<release>` that `apt-get -s autoremove` lists, and no other package: those are the kernels that apt would autoremove. apt keeps the kernel that runs and the newest ones, two in all (`APT::NeverAutoRemove::KernelCount` of `apt.conf`), so after an upgrade with a new kernel the system has the kernel that runs and the new one, and after the reboot into it, the new one and the one before. A kernel installed by hand is never autoremoved, and so never purged. The other packages that `apt autoremove` would remove, such as the libraries that an upgrade left behind, stay for the admin to remove. A run in which there was nothing to upgrade purges nothing either.
+
+This works for the kernels of [hd-kernel](hd-kernel.md), as their meta package depends on the newest kernel only, and provides `zfs-modules`, which `hd-base` depends on, see [Old kernels](hd-kernel.md#old-kernels) there. The purge removes the UKIs of the kernels from the ESPs, through the hook of [hd-bootloader](hd-bootloader.md), and runs after the snapshot, so a rollback to it brings the kernels back.
+
+When the purge would remove other packages too, as one that depends on a kernel, it purges nothing, says which, and `hd-up` exits with 1. When the purge fails, as with a missing ESP, `hd-up` exits with its exit status. In both cases the upgrade itself succeeded, the old snapshots are still pruned, and an unattended run fails, so it shows after a login and on the dashboard.
 
 ### Unattended upgrades
 `hd-up.timer` runs `hd-up.service` every Tuesday at 04:30, or after the next boot when the system was off then. The service runs `hd-up --unattended`, which does not ask and keeps the configuration files that were changed, with the same snapshot as a run by hand. It upgrades nothing when the system runs on battery power, when the pool `rpool` is not `ONLINE`, such as with a missing drive, when `dpkg --audit` shows packages that are not fully installed, or when the upgrade removes packages; run `hd-up` by hand for such an upgrade, which shows them first. In all but the first case the service fails, so the failed unit shows after a login and on the dashboard. It never reboots; see [hd-reboot-check](#hd-reboot-check).
@@ -196,7 +204,7 @@ sudo systemctl disable --now hd-up.timer
 sudo systemctl edit hd-up.timer
 ```
 
-The tests in `packages/hd-base/tests/test_up.py` cover the parts that read the simulation of `apt-get`, the setting `keep` and the list of snapshots, and how it holds the [work lock](#work-lock).
+The tests in `packages/hd-base/tests/test_up.py` cover the parts that read the simulations of `apt-get`, the purge of the old kernels with `apt-get` replaced, the setting `keep` and the list of snapshots, and how it holds the [work lock](#work-lock).
 
 ## hd-rollback
 `hd-rollback` undoes an upgrade: it rolls the root, `rpool/hyprdebian`, back to a snapshot and writes the EFI system partitions (ESPs) to match it. It is a command of the initrd, not of the running system. Reboot, choose a `(recovery)` row of the boot menu, give the recovery password when one is set, see [The recovery password](#the-recovery-password), and in the BusyBox shell that it then opens run:

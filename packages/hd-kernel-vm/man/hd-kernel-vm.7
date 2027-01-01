@@ -1,4 +1,4 @@
-.TH HD-KERNEL-VM 7 "December 2026" "hd-kernel-vm" "HyprDebian"
+.TH HD-KERNEL-VM 7 "January 2027" "hd-kernel-vm" "HyprDebian"
 .SH NAME
 hd-kernel-vm \- the HyprDebian kernel for KVM virtual machines
 .SH DESCRIPTION
@@ -16,13 +16,22 @@ the modules that a KVM virtual machine needs.
 It also holds the ZFS module of the
 .B zfs-linux
 of Debian, built against that kernel, in
-.IR /lib/modules/ release /extra/zfs ,
-and provides
+.IR /lib/modules/ release /extra/zfs .
+.PP
+.B hd-kernel-vm
+itself provides
 .BR zfs-modules ,
 which
+.BR hd-base ,
 .B zfs-initramfs
-takes in place of
-.BR zfs-dkms .
+and
+.B zfs-zed
+take in place of
+.BR zfs-dkms ;
+the kernel package does not, so that old kernels can be autoremoved, see
+.B OLD KERNELS
+in
+.BR hd-kernel (7).
 .PP
 What the config of Debian builds into the kernel stays, and so do FAT, VFAT
 and the code page 437 and ASCII tables, which every HyprDebian kernel builds
@@ -117,9 +126,11 @@ menu, with
 .B -hd
 in its name, see
 .BR hd-bootloader-update (8).
-Once it boots, the other kernels can be purged, as
+Once it boots, the kernels of Debian can be purged, as
 .BR hd-kernel (7)
-describes for the kernels of Debian.
+describes; the other HyprDebian kernels go as old kernels, see
+.B OLD KERNELS
+there.
 .PP
 The removal of
 .B zfs-dkms
@@ -147,7 +158,11 @@ sudo apt install linux-image-amd64 linux-headers-amd64 zfs-dkms
 .PP
 Either removes
 .BR hd-kernel-vm ;
-its kernels stay until they are purged.
+its kernels then go as old kernels, all but the one that runs and the newest,
+see
+.B OLD KERNELS
+in
+.BR hd-kernel (7).
 .SH FILES
 .TP
 .IR /boot/vmlinuz- release

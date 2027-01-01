@@ -12,7 +12,8 @@ every Tuesday at 04:30.
 
 Run it as the user, who must be allowed to use sudo, or as root; as the user it runs itself again
 with sudo. The snapshot lets an upgrade that went wrong be undone with hd-rollback in the shell of a
-recovery row of the boot menu. After an upgrade that succeeded, hd-reboot-check writes
+recovery row of the boot menu. After an upgrade that succeeded, hd-up purges the old kernels that
+apt autoremove would remove, and no other package, see old_kernels(); then hd-reboot-check writes
 /run/reboot-required when the new kernel or ZFS module needs a reboot, and hd-up says why; it never
 reboots. Only the newest hd-up snapshots are kept: as many as the value of keep
 under the key hd-up in /etc/hyprdebian/config.json, KEEP_DEFAULT without it. The snapshot has the
@@ -45,6 +46,10 @@ KEEP_DEFAULT = 8
 LOCK_FILE = "/run/hd-up.lock"
 # apt waits this many seconds for another apt or dpkg to finish.
 LOCK_TIMEOUT = "600"
+# The packages of a kernel of one release: its kernel, headers and, for a HyprDebian kernel built
+# before the ZFS module moved into the kernel package, its ZFS module. The release starts with a
+# digit, so linux-image-amd64 and the like never match.
+KERNEL_PACKAGE = re.compile(r"(linux-image|linux-headers|zfs-modules)-\d[^\s:]*")
 
 
 def run(*command, check=True, capture=False):
@@ -87,6 +92,41 @@ def parse_simulation(text):
 def simulate():
     result = run("apt-get", "-s", "full-upgrade", capture=True)
     return parse_simulation(result.stdout)
+
+
+def old_kernels(autoremove):
+    """Returns the kernel packages of `autoremove`, the output of apt-get -s autoremove: those that
+    apt removes by its own rule, which keeps the kernel that runs and the newest, see
+    APT::NeverAutoRemove::KernelCount."""
+    _, removals = parse_simulation(autoremove)
+    return [name for name in removals if KERNEL_PACKAGE.fullmatch(name)]
+
+
+def other_removals(purge, kernels):
+    """Returns the packages that `purge`, the output of apt-get -s purge of `kernels`, removes
+    besides them, such as one that depends on a kernel."""
+    removed = set()
+    for line in purge.splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and fields[0] in ("Remv", "Purg"):
+            removed.add(fields[1])
+    return sorted(removed - set(kernels))
+
+
+def remove_old_kernels(apt, options):
+    """Purges the kernels that apt autoremove would remove, and no other package. Returns 0 when it
+    purged them or there were none, otherwise 1 or the exit status of apt."""
+    kernels = old_kernels(run("apt-get", "-s", "autoremove", capture=True).stdout)
+    if not kernels:
+        print("No old kernels.")
+        return 0
+    others = other_removals(run("apt-get", "-s", "purge", *kernels, capture=True).stdout, kernels)
+    if others:
+        print(f"Error: Not removing the old kernels {' '.join(kernels)}: that would also remove "
+              f"{' '.join(others)}.", file=sys.stderr)
+        return 1
+    print(f"Removing: {' '.join(kernels)}")
+    return run(apt, *options, "purge", "-y", *kernels, check=False).returncode
 
 
 def keep_count(config):
@@ -239,10 +279,17 @@ def upgrade(unattended):
               file=sys.stderr)
         return status
 
-    print("\n--- 6. Removing Old Snapshots ---")
+    # After the upgrade, so the snapshot still has the old kernels, and hd-rollback brings them back.
+    print("\n--- 6. Removing Old Kernels ---")
+    kernel_status = remove_old_kernels(apt, options)
+    if kernel_status != 0:
+        print("Error: The old kernels were not removed; the upgrade itself succeeded.",
+              file=sys.stderr)
+
+    print("\n--- 7. Removing Old Snapshots ---")
     prune()
     check_reboot()
-    return 0
+    return kernel_status
 
 
 def main():

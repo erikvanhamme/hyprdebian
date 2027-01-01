@@ -16,10 +16,9 @@
 #
 #   linux-image-<release>_<version>_amd64.deb     the kernel and its modules, zfs.ko and spl.ko
 #                                                 of ZFS among them, in extra/zfs, without the
-#                                                 module index; its postinst writes it, see INDEX.
-#                                                 It provides zfs-modules, as zfs-modules of
-#                                                 Debian does
-#   <PACKAGE>_<version>_amd64.deb                 depends on it, see deb/<PACKAGE>/control
+#                                                 module index; its postinst writes it, see INDEX
+#   <PACKAGE>_<version>_amd64.deb                 depends on it and provides zfs-modules, see
+#                                                 deb/<PACKAGE>/control
 #   linux-headers-<release>_<version>_amd64.deb   the headers of the kernel, for DKMS, which
 #                                                 nothing depends on
 #
@@ -801,6 +800,7 @@ fill() {
     -e "s|@META_DEB_VERSION@|${META_DEB_VERSION}|g" \
     -e "s|@KERNEL_VERSION@|${KERNEL_VERSION}|g" \
     -e "s|@ZFS_VERSION@|${ZFS_VERSION}|g" \
+    -e "s|@ZFS_UPSTREAM@|${ZFS_UPSTREAM}|g" \
     -e "s|@SUITE@|${SUITE}|g" \
     -e "s|@PACKAGE@|${PACKAGE}|g" \
     -e "s|@MODDIR@|${moddir}|g" \
@@ -887,14 +887,10 @@ mv "${stage}/md5sums" "${stage}/DEBIAN/md5sums"
 chmod 0644 "${stage}/DEBIAN/md5sums"
 insert_script /src/deb/linux-image/postinst "${stage}/DEBIAN/postinst"
 insert_script /src/deb/linux-image/postrm "${stage}/DEBIAN/postrm"
-# It provides zfs-modules, as zfs-modules of Debian does, on the Provides line of make bindeb-pkg
-# when it has one.
-provides="zfs-modules (= ${ZFS_UPSTREAM})"
-if grep -q '^Provides:' "${stage}/DEBIAN/control"; then
-  sed -i -e "s|^Provides: .*|&, ${provides}|" "${stage}/DEBIAN/control"
-else
-  sed -i -e "/^Architecture:/a Provides: ${provides}" "${stage}/DEBIAN/control"
-fi
+# The kernel package does not provide zfs-modules; the meta package does. apt counts every
+# installed provider of a virtual package as needed, so with a kernel package as the provider,
+# hd-base, zfs-initramfs and zfs-zed would keep every kernel that was ever installed, and apt
+# autoremove would remove none. The meta package depends on one kernel only.
 sed -i -e "s|^Installed-Size: .*|Installed-Size: $(du -sk --apparent-size --exclude=DEBIAN "${stage}" | cut -f1)|" \
   "${stage}/DEBIAN/control"
 dpkg-deb --root-owner-group -Zxz --build "${stage}" "${image_deb}"

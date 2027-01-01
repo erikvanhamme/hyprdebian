@@ -11,12 +11,11 @@
 #
 #   linux-image-<release>_<version>_amd64.deb
 #               the kernel and its modules, zfs.ko and spl.ko of ZFS among
-#               them, in /lib/modules/<release>/extra/zfs; it provides
-#               zfs-modules
+#               them, in /lib/modules/<release>/extra/zfs
 #   hd-kernel-desktop_<version>_amd64.deb
-#               depends on it, with the man page in man/; installing it
-#               switches a desktop or laptop to the kernel of HyprDebian for
-#               desktops
+#               depends on it and provides zfs-modules, with the man page in
+#               man/; installing it switches a desktop or laptop to the kernel
+#               of HyprDebian for desktops
 #   linux-headers-<release>_<version>_amd64.deb
 #               the headers of the kernel, for DKMS, which nothing depends
 #               on

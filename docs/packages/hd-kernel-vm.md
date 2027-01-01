@@ -11,7 +11,7 @@ The network protocols SCTP and TIPC, which the kernel loads when any user opens 
 `keep-modules` in the package directory lists them, see [The keep list](hd-kernel.md#the-keep-list).
 
 ## The packages
-`make deb` builds three packages for each suite, `trixie` and `unstable`, each only for the repository of its suite: `linux-image-<release>`, the kernel package, with the ZFS module in it, and `linux-headers-<release>`, as for [hd-kernel](hd-kernel.md#the-packages), and `hd-kernel-vm`, the kernel meta package, which depends on the exact version of the kernel package and installs the man page `man hd-kernel-vm`.
+`make deb` builds three packages for each suite, `trixie` and `unstable`, each only for the repository of its suite: `linux-image-<release>`, the kernel package, with the ZFS module in it, and `linux-headers-<release>`, as for [hd-kernel](hd-kernel.md#the-packages), and `hd-kernel-vm`, the kernel meta package, which depends on the exact version of the kernel package, provides `zfs-modules` and installs the man page `man hd-kernel-vm`.
 
 The release is `<x.y.z>+debNN-hdvm-<id>-<key>-amd64`, such as `6.12.122+deb13-hdvm-6adb5f-7a6e-amd64`, as for [hd-kernel](hd-kernel.md#the-packages): the input id `<id>` comes from the versions of `linux`, `zfs-linux` and `hd-kernel-vm`, the files that `hd-kernel` builds with, and `deb/`, `man/` and `keep-modules` of the package directory, and `<key>` from the module signing key of the build, so every build has a release of its own. The version of `hd-kernel-vm` ends in the UTC time of the build, so the newest build wins.
 
@@ -21,7 +21,7 @@ In a virtual machine with `hd-base`:
 sudo apt install hd-kernel-vm
 ```
 
-This removes the other HyprDebian kernels, `hd-kernel`, `hd-kernel-server` and `hd-kernel-desktop`, and `linux-image-amd64`, `linux-headers-amd64`, `linux-base-amd64` and `zfs-dkms`, as installing `hd-kernel` does, and writes `/etc/zfs/zpool.cache` again when the removal of `zfs-dkms` deleted it, so that every pool that was imported comes up at the next boot, see [Switching](hd-kernel.md#switching). The new kernel is at the top of the menu of the bootloader. Once it boots, the other kernels can be purged, as [hd-kernel](hd-kernel.md#switching) describes for the kernels of Debian.
+This removes the other HyprDebian kernels, `hd-kernel`, `hd-kernel-server` and `hd-kernel-desktop`, and `linux-image-amd64`, `linux-headers-amd64`, `linux-base-amd64` and `zfs-dkms`, as installing `hd-kernel` does, and writes `/etc/zfs/zpool.cache` again when the removal of `zfs-dkms` deleted it, so that every pool that was imported comes up at the next boot, see [Switching](hd-kernel.md#switching). The new kernel is at the top of the menu of the bootloader. Once it boots, the kernels of Debian can be purged, as [hd-kernel](hd-kernel.md#switching) describes; the other HyprDebian kernels go as [old kernels](hd-kernel.md#old-kernels).
 
 To switch back to the kernel of `hd-kernel`, or to that of Debian:
 ```
@@ -29,7 +29,7 @@ sudo apt install hd-kernel
 sudo apt install linux-image-amd64 linux-headers-amd64 zfs-dkms
 ```
 
-Either removes `hd-kernel-vm`; its kernels stay until they are purged. Nothing more is needed for the kernel of Debian to boot: the apt hook of hd-bootloader puts its ZFS module, which DKMS builds after its initrd, into that initrd at the end of the apt run, see [Switching](hd-kernel.md#switching).
+Either removes `hd-kernel-vm`; its kernels then go as [old kernels](hd-kernel.md#old-kernels), all but the one that runs and the newest. Nothing more is needed for the kernel of Debian to boot: the apt hook of hd-bootloader puts its ZFS module, which DKMS builds after its initrd, into that initrd at the end of the apt run, see [Switching](hd-kernel.md#switching).
 
 ## Building the packages
 The packages are built from `packages/hd-kernel-vm` in this repository, with `kernel.mk` and `build-kernel.sh` of `packages/hd-kernel`, which has the same targets:

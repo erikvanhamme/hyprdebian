@@ -1,4 +1,4 @@
-.TH HD-UP 1 "October 2026" "hd-base" "HyprDebian"
+.TH HD-UP 1 "January 2027" "hd-base" "HyprDebian"
 .SH NAME
 hd-up \- upgrade the system after a ZFS snapshot
 .SH SYNOPSIS
@@ -39,7 +39,24 @@ It runs
 .BR "apt full-upgrade" ,
 so upgrades that need new packages or remove old ones are not held back.
 .IP 7. 4
-After an upgrade that succeeded, it destroys the oldest
+After an upgrade that succeeded, it purges the old kernels: the packages
+.BI linux-image- release\fR,
+.BI linux-headers- release
+and
+.BI zfs-modules- release
+that
+.B apt autoremove
+would remove, and no other package.
+apt keeps the kernel that runs and the newest ones, two in all, see
+.B APT::NeverAutoRemove::KernelCount
+in
+.BR apt.conf (5),
+and a kernel installed by hand.
+When the purge would remove other packages too, such as one that depends on
+a kernel, it purges nothing and says which.
+The snapshot still has the old kernels.
+.IP 8. 4
+It destroys the oldest
 .B hd-up-
 snapshots, so only the newest are kept; 8, unless the configuration says
 otherwise, see
@@ -47,7 +64,7 @@ otherwise, see
 Other snapshots, such as
 .BR @install ,
 are left alone.
-.IP 8. 4
+.IP 9. 4
 It runs
 .BR "hd-reboot-check \-\-write" ,
 which writes
@@ -136,9 +153,12 @@ sudo hd\-config\-update hd\-up '{"keep": 12}'
 .RE
 .SH EXIT STATUS
 0 when the system is up to date, was upgraded, or the upgrade was
-cancelled, 1 when an unattended upgrade was not started another
+cancelled, 1 when an unattended upgrade was not started, another
 .B hd-up
-is running or the system is about to reboot, otherwise the exit status of the command that failed.
+is running, the system is about to reboot, or the purge of the old kernels
+would remove other packages, otherwise the exit status of the command that
+failed, also that of the purge of the old kernels after an upgrade that
+succeeded.
 .SH EXAMPLES
 Undo the last upgrade: reboot, choose a
 .B (recovery)

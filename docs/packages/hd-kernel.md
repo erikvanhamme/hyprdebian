@@ -9,16 +9,16 @@ FAT and VFAT, with the code page 437 and ASCII tables that the mount of the ESP 
 
 Three more packages have the same kernel with only the modules of one kind of system, and are built and installed the same way: [hd-kernel-vm](hd-kernel-vm.md) for KVM virtual machines, [hd-kernel-server](hd-kernel-server.md) for servers and [hd-kernel-desktop](hd-kernel-desktop.md) for desktops and laptops. The four conflict with each other, so a system has one of them.
 
-The installer installs the one that is asked, from the live ISO; an existing system switches when its admin installs `hd-kernel` or one of the others. `hd-base` depends on `zfs-dkms` or `zfs-modules`; a system without the HyprDebian kernel gets `zfs-dkms`, and the HyprDebian kernels conflict with it, so DKMS builds no ZFS module that the kernel does not trust, not even when their headers are installed.
+The installer installs the one that is asked, from the live ISO; an existing system switches when its admin installs `hd-kernel` or one of the others. `hd-base` depends on `zfs-dkms` or `zfs-modules`, which the kernel meta package provides; a system without the HyprDebian kernel gets `zfs-dkms`, and the HyprDebian kernels conflict with it, so DKMS builds no ZFS module that the kernel does not trust, not even when their headers are installed.
 
 ## The packages
 `make deb` builds three packages for each suite, `trixie` and `unstable`, each only for the repository of its suite:
 
 | Package | |
 | --- | --- |
-| `linux-image-<release>` | The kernel package: the kernel and its modules, the ZFS module among them, `zfs.ko` and `spl.ko` in `/lib/modules/<release>/extra/zfs`. It provides `zfs-modules`, which `zfs-initramfs` takes in place of `zfs-dkms`. It has no module index, the files that `depmod` writes, as the kernels of Debian have none: its postinst writes the index from the modules on the disk, before the hooks build the initrd, and its postrm removes it. So a reinstall of the package, with `apt-get install --reinstall`, keeps the modules that DKMS built for the kernel in the index and in the initrd. |
+| `linux-image-<release>` | The kernel package: the kernel and its modules, the ZFS module among them, `zfs.ko` and `spl.ko` in `/lib/modules/<release>/extra/zfs`. It has no module index, the files that `depmod` writes, as the kernels of Debian have none: its postinst writes the index from the modules on the disk, before the hooks build the initrd, and its postrm removes it. So a reinstall of the package, with `apt-get install --reinstall`, keeps the modules that DKMS built for the kernel in the index and in the initrd. |
 | `linux-headers-<release>` | The headers of the kernel, for DKMS, which no package depends on: `sudo apt install linux-headers-$(uname -r)` installs those of the kernel that runs. |
-| `hd-kernel` | The kernel meta package: depends on the exact version of the kernel package, so that the newest build is installed and upgraded with it. It conflicts with `hd-kernel-vm`, `hd-kernel-server`, `hd-kernel-desktop`, `linux-image-amd64`, `linux-headers-amd64`, `linux-base-amd64` and `zfs-dkms`, writes `/etc/zfs/zpool.cache` again when it is missing, see [Switching](#switching), and installs the man page `man hd-kernel`. |
+| `hd-kernel` | The kernel meta package: depends on the exact version of the kernel package, so that the newest build is installed and upgraded with it, and provides `zfs-modules`, which `hd-base`, `zfs-initramfs` and `zfs-zed` take in place of `zfs-dkms`, see [Old kernels](#old-kernels). It conflicts with `hd-kernel-vm`, `hd-kernel-server`, `hd-kernel-desktop`, `linux-image-amd64`, `linux-headers-amd64`, `linux-base-amd64` and `zfs-dkms`, writes `/etc/zfs/zpool.cache` again when it is missing, see [Switching](#switching), and installs the man page `man hd-kernel`. |
 
 The release is `<x.y.z>+debNN-hd-<id>-<key>-amd64`, such as `6.12.122+deb13-hd-6adb5f-7a6e-amd64` ([ADR 0014](../adr/0014-kernel-release-unique-per-build.md)). `debNN` is as in the release of the kernel of Debian, with its `.N` when it has one, such as `deb13.1`. The build part after it has three pieces:
 
@@ -36,7 +36,7 @@ The bootloader names the UKI of such a kernel after its build part, such as `Hyp
 
 A kernel of before this change has a release of the old form, `<x.y.z>+debNN-hd<id>-amd64`, and keeps its UKI name, such as `HyprDebian-Kernel-6.12.122-hd6adb5f.efi`.
 
-A kernel built before the ZFS module moved into the kernel package has its ZFS module in a package of its own, `zfs-modules-<release>`, which depends on its `linux-image-<release>`. It stays installed with that kernel, and goes when the kernel is purged or autoremoved; a new build installs next to it, and replaces no package.
+A kernel built before the ZFS module moved into the kernel package has its ZFS module in a package of its own, `zfs-modules-<release>`, which depends on its `linux-image-<release>`. It stays installed with that kernel, and goes when the kernel is purged; a new build installs next to it, and replaces no package. Such a kernel, and one of a build whose kernel package provides `zfs-modules` itself, is never autoremoved, see [Old kernels](#old-kernels).
 
 ## The keep list
 `hd-kernel` keeps every module of the config of Debian. The other kernels keep only those of their `keep-modules`, a file in their package directory: the build turns every other module off with `make localmodconfig`. What the config of Debian builds into the kernel stays. A line is one of:
@@ -99,9 +99,20 @@ To switch back to the kernel of Debian, which gets its ZFS module from `zfs-dkms
 sudo apt install linux-image-amd64 linux-headers-amd64 zfs-dkms
 ```
 
-This removes `hd-kernel`; the HyprDebian kernels stay until they are purged, with the ZFS module in them.
+This removes `hd-kernel`; the HyprDebian kernels then go as [old kernels](#old-kernels), all but the one that runs and the newest, with the ZFS module in them.
 
 The one command is enough. DKMS builds the ZFS module of the kernel of Debian only after the postinst of the kernel built its initrd, so that initrd has no module, and `hd-bootloader-update` writes no UKI of it. At the end of the apt run the apt hook of hd-bootloader rebuilds the initrd with the module, which writes the UKI, see [The ZFS module in the initrd](hd-bootloader.md#the-zfs-module-in-the-initrd); the kernel of Debian is then at the top of the menu, and boots.
+
+## Old kernels
+The kernel meta package depends on the newest kernel package only, and provides `zfs-modules`, which `hd-base`, `zfs-initramfs` and `zfs-zed` depend on, or on `zfs-dkms`. The kernel packages are installed as its dependencies, so a kernel that it no longer depends on is one that `apt autoremove` removes, and [hd-up](hd-base.md#old-kernels) purges it after an upgrade. apt keeps the kernel that runs and the newest ones, two in all (`APT::NeverAutoRemove::KernelCount` of `apt.conf`): after an upgrade with a new kernel the one that runs and the new one, after the reboot into it the new one and the one before. A kernel installed by hand, as with `apt install linux-image-<release>`, stays; `sudo apt-mark auto linux-image-<release>` lets it go with the others.
+
+The kernel package does not provide `zfs-modules` itself: apt counts every installed package that provides a virtual package as needed, so with the kernel package as the provider every kernel that was ever installed would stay. The meta packages conflict with each other, so a system has one provider, which depends on one kernel.
+
+Kernels built before the meta package provided `zfs-modules`, whose `linux-image-<release>` or `zfs-modules-<release>` provides it, are never autoremoved. Once a kernel built after it runs, purge them by name, with their headers; the purge of a `linux-image-<release>` also removes its `zfs-modules-<release>`:
+```
+dpkg -l 'linux-image-*' 'zfs-modules-*'
+sudo apt purge linux-image-<release> linux-headers-<release>
+```
 
 ## Building the packages
 The packages are built from `packages/hd-kernel` in this repository:
@@ -123,7 +134,7 @@ A suite is only built when it has to be. `make deb` starts a container of each s
 2. It changes the config only where it has to: the kernel trusts no keys of Debian (`SYSTEM_TRUSTED_KEYS`), signs every module with a key that the build makes in `certs/signing_key.pem` and `certs/signing_key.x509` (`MODULE_SIG_ALL`), with `make certs/` before it sets the release, as the release has the identifier of the key, has the release above (`LOCALVERSION`), and builds in the support for the ESP (`FAT_FS`, `VFAT_FS`, `NLS_CODEPAGE_437` and `NLS_ASCII`), and stops when one of those four is not `=y` in the final config, or when the default code page and character set of FAT in it are not 437 and `ascii`, those of Debian. It also stops when an option that Debian has on is off in the config of the build, as `olddefconfig` silently turns off what the tools in the container cannot build, such as Rust.
 3. It builds the kernel and its headers with `make bindeb-pkg`, but not the package of the debug info, `linux-image-<release>-dbg` (the build profile `pkg.linux-upstream.nokerneldbg`), with the ccache of the compiler, and prints the statistics of the ccache of the build at the end.
 4. It builds the ZFS module against that kernel tree, as DKMS would, and signs `zfs.ko` and `spl.ko` with the key of the build, which it then removes, and checks that both are signed with it.
-5. It unpacks the kernel package that `make bindeb-pkg` made, adds `zfs.ko` and `spl.ko` in `extra/zfs`, `Provides: zfs-modules` and the copyright of `zfs-linux`, takes out the module index, adds the parts of its postinst and postrm in `deb/linux-image`, and packs it again; then it packages `hd-kernel`, with the control file and the postinst in `deb/`.
+5. It unpacks the kernel package that `make bindeb-pkg` made, adds `zfs.ko` and `spl.ko` in `extra/zfs` and the copyright of `zfs-linux`, takes out the module index, adds the parts of its postinst and postrm in `deb/linux-image`, and packs it again; then it packages `hd-kernel`, with the control file and the postinst in `deb/`.
 
 ### A kernel newer than ZFS
 Debian may have a `linux` in a suite before its `zfs-linux` supports it, as `linux` 7.3 in unstable with `zfs-linux` 2.4.4, whose `Linux-Maximum` is 7.2. ZFS does not build against such a kernel, so `build-kernel.sh` builds the newest `linux` that Debian uploaded to that suite and that `zfs-linux` does support instead, such as 7.2.15-1 for unstable, and says so, with both versions:

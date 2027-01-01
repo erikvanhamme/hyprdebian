@@ -1,5 +1,6 @@
 # Tests for hd-up, which upgrades the system after a ZFS snapshot, on the parts that read the
-# simulation of apt-get, the configuration and the list of snapshots.
+# simulations of apt-get, purge the old kernels, and read the configuration and the list of
+# snapshots.
 
 import contextlib
 import importlib.machinery
@@ -51,6 +52,77 @@ class TestSimulation(unittest.TestCase):
 
     def test_nothing_to_do(self):
         self.assertEqual(up.parse_simulation("Reading package lists...\n0 upgraded\n"), ([], []))
+
+
+AUTOREMOVE = """NOTE: This is only a simulation!
+Reading package lists...
+The following packages will be REMOVED:
+  libfmt11 linux-headers-7.3.9+deb14-hddesktop528e12-amd64 ...
+Remv libfmt11 [11.1.1+ds1-2]
+Remv zfs-modules-7.3.9+deb14-hddesktop528e12-amd64 [2.4.5-1+hd0.17]
+Remv linux-image-7.3.9+deb14-hddesktop528e12-amd64 [7.3.9-1+hd0.17]
+Remv linux-headers-7.3.9+deb14-hddesktop528e12-amd64 [7.3.9-1+hd0.17]
+Remv linux-image-amd64 [6.12.9-1]
+Remv linux-base [4.11]
+Remv libx265-217:i386 [4.3-3]
+"""
+
+OLD_KERNELS = ["zfs-modules-7.3.9+deb14-hddesktop528e12-amd64",
+               "linux-image-7.3.9+deb14-hddesktop528e12-amd64",
+               "linux-headers-7.3.9+deb14-hddesktop528e12-amd64"]
+
+
+class TestOldKernels(unittest.TestCase):
+    def test_only_the_packages_of_a_release(self):
+        self.assertEqual(up.old_kernels(AUTOREMOVE), OLD_KERNELS)
+
+    def test_none(self):
+        self.assertEqual(up.old_kernels("Reading package lists...\n0 upgraded\n"), [])
+
+    def test_purge_of_only_the_kernels(self):
+        purge = "".join(f"Purg {name} [1]\n" for name in OLD_KERNELS)
+        self.assertEqual(up.other_removals(purge, OLD_KERNELS), [])
+
+    def test_purge_that_removes_more(self):
+        purge = "".join(f"Purg {name} [1]\n" for name in OLD_KERNELS)
+        purge += "Remv some-dkms-module [1.0]\nPurg other [2]\nInst new [3]\n"
+        self.assertEqual(up.other_removals(purge, OLD_KERNELS), ["other", "some-dkms-module"])
+
+
+class TestRemoveOldKernels(unittest.TestCase):
+    def remove(self, autoremove, purge, status=0):
+        """Runs remove_old_kernels() with apt-get replaced. Returns its exit status and the
+        commands that it ran, but the simulations."""
+        commands = []
+
+        def run(*command, check=True, capture=False):
+            if command[:3] == ("apt-get", "-s", "autoremove"):
+                return mock.Mock(stdout=autoremove, returncode=0)
+            if command[:3] == ("apt-get", "-s", "purge"):
+                return mock.Mock(stdout=purge, returncode=0)
+            commands.append(command)
+            return mock.Mock(stdout="", returncode=status)
+
+        with mock.patch.object(up, "run", run), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            return up.remove_old_kernels("apt-get", ["-o", "x"]), commands
+
+    def test_purges_the_old_kernels(self):
+        purge = "".join(f"Purg {name} [1]\n" for name in OLD_KERNELS)
+        self.assertEqual(self.remove(AUTOREMOVE, purge),
+                         (0, [("apt-get", "-o", "x", "purge", "-y", *OLD_KERNELS)]))
+
+    def test_nothing_to_purge(self):
+        self.assertEqual(self.remove("Remv libfmt11 [11]\n", ""), (0, []))
+
+    def test_purges_nothing_when_it_would_remove_more(self):
+        purge = "".join(f"Purg {name} [1]\n" for name in OLD_KERNELS) + "Remv other [1]\n"
+        self.assertEqual(self.remove(AUTOREMOVE, purge), (1, []))
+
+    def test_failing_purge(self):
+        purge = "".join(f"Purg {name} [1]\n" for name in OLD_KERNELS)
+        self.assertEqual(self.remove(AUTOREMOVE, purge, status=100)[0], 100)
 
 
 class TestKeep(unittest.TestCase):
