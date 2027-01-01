@@ -4,8 +4,8 @@ hd-kernel \- the HyprDebian kernel with a prebuilt ZFS module
 .SH DESCRIPTION
 The package
 .B hd-kernel
-depends on the most recent HyprDebian kernel of the suite and its ZFS module,
-so that they are installed and upgraded with it:
+depends on the most recent HyprDebian kernel of the suite, so that it is
+installed and upgraded with it:
 .TP
 .BI linux-image- release
 The kernel of Debian, with the patches and the config of Debian and the
@@ -16,30 +16,20 @@ Its postinst writes the module index with
 .BR depmod (8),
 from the modules on the disk, before the initrd is built, and its postrm
 removes it; the package has none.
-So a reinstall of the package keeps the ZFS module in the index and in the
-initrd.
-.TP
-.BI zfs-modules- release
-The ZFS module of the
+So a reinstall of the package keeps the modules that DKMS built for the kernel
+in the index and in the initrd, as with the kernels of Debian.
+It also holds the ZFS module of the
 .B zfs-linux
 of Debian, built against that kernel, in
-.IR /lib/modules/ release /extra/zfs .
-It provides
+.IR /lib/modules/ release /extra/zfs ,
+and provides
 .BR zfs-modules ,
 which
 .B zfs-initramfs
 takes in place of
 .BR zfs-dkms .
-Its postinst adds the module to the module index, and builds the initrd of
-the kernel again only when the initrd is older than the module: when the
-change time of
-.I zfs.ko
-or
-.IR spl.ko ,
-set when dpkg installed them, is not before the modification time of the
-initrd.
-In the usual order of an apt run the postinst of the kernel builds the
-initrd with the module already in it, and it is built once.
+ZFS stays a module, and is not built into the kernel, as its licence, the
+CDDL, conflicts with the GPL of the kernel.
 .PP
 The headers of each kernel, for DKMS, are in
 .BI linux-headers- release\fR,
@@ -68,8 +58,7 @@ with, as
 shows it in
 .BR sig_key .
 Every build makes a new key, so every build has a release of its own, also
-two builds of the same sources: it installs next to the kernel that runs, and
-apt never pairs the kernel of one build with the ZFS module of another.
+two builds of the same sources: it installs next to the kernel that runs.
 The version of
 .B hd-kernel
 ends in
@@ -173,7 +162,7 @@ sudo apt install linux-image-amd64 linux-headers-amd64 zfs-dkms
 .PP
 This removes
 .BR hd-kernel ;
-the HyprDebian kernels stay until they are purged, with their ZFS modules.
+the HyprDebian kernels stay until they are purged, with the ZFS module in them.
 .SH FILES
 .TP
 .IR /boot/vmlinuz- release

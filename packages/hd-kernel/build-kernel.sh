@@ -12,35 +12,35 @@
 #
 # A build gets the source packages and the config of Debian for amd64, linux-config-<series> of the
 # same source, and builds the kernel with the patches of Debian and those of HyprDebian, see below,
-# then the ZFS module against that kernel tree as DKMS would, and makes four packages in /out:
+# then the ZFS module against that kernel tree as DKMS would, and makes three packages in /out:
 #
-#   linux-image-<release>_<version>_amd64.deb     the kernel and its modules, without the
-#                                                 module index; its postinst writes it, see INDEX
-#   zfs-modules-<release>_<version>_amd64.deb     zfs.ko and spl.ko, in extra/zfs
-#   <PACKAGE>_<version>_amd64.deb                 depends on both, see deb/<PACKAGE>/control
+#   linux-image-<release>_<version>_amd64.deb     the kernel and its modules, zfs.ko and spl.ko
+#                                                 of ZFS among them, in extra/zfs, without the
+#                                                 module index; its postinst writes it, see INDEX.
+#                                                 It provides zfs-modules, as zfs-modules of
+#                                                 Debian does
+#   <PACKAGE>_<version>_amd64.deb                 depends on it, see deb/<PACKAGE>/control
 #   linux-headers-<release>_<version>_amd64.deb   the headers of the kernel, for DKMS, which
 #                                                 nothing depends on
 #
-# PACKAGE is one of those four. The release is <x.y.z>+debNN-<TAG>-<id>-<key>-amd64, such as
+# PACKAGE is one of hd-kernel, hd-kernel-vm, hd-kernel-server and hd-kernel-desktop. The release is <x.y.z>+debNN-<TAG>-<id>-<key>-amd64, such as
 # 6.12.122+deb13-hdvm-6adb5f-7a6e-amd64 (ADR 0014): debNN as in the release of the kernel of
 # Debian, with its .N when it has one, such as deb13.1; TAG hd for hd-kernel, hdvm for
 # hd-kernel-vm, hdserver for hd-kernel-server and hddesktop for hd-kernel-desktop, with test after
 # it in the mode test; <id>, the input id, six hex digits of a sha256 of everything the packages
 # are made of: the versions of linux, zfs-linux and PACKAGE, this script, the patches of HyprDebian
 # that the sources get, the shared layer of the Dockerfile of the build image, in /Dockerfile, the
-# templates of zfs-modules, of the parts of the maintainer scripts of linux-image and of the
-# postinst of PACKAGE, the control file, the man page and the keep list of PACKAGE, and in the mode
+# templates of the parts of the maintainer scripts of linux-image and of the postinst of PACKAGE, the control file, the man page and the keep list of PACKAGE, and in the mode
 # test the modules in /lsmod; and <key> the first four hex digits, lower case, of the key
 # identifier of the module signing key of the build, as modinfo shows it in sig_key: the serial
 # of its certificate. Every build signs the modules with a key of its own, so every build gets a
 # release of its own, also two builds of the same sources: it installs next to the kernel that
-# runs, whose modules stay signed with the key it trusts, and apt can never pair the kernel of one
-# build with the ZFS module of another. The version of PACKAGE ends in +b<UTC time of the build>,
+# runs, whose modules stay signed with the key it trusts. The version of PACKAGE ends in +b<UTC time of the build>,
 # YYYYMMDDHHMM, so of two builds of the same sources apt installs the newer.
 #
 # A build only builds when it has to. Once it knows the versions, those of the fallback below
 # too, and so the input id: when /out already has the packages of a build of that id, it stops
-# there. /out/build-id says which: the input id, the release and the four packages, written
+# there. /out/build-id says which: the input id, the release and the three packages, written
 # only at the end of a build that went through. A make clean removes them, and with them the
 # reason to skip. Otherwise, when /cache has a build of the id, it copies its packages from
 # there. Only then does it build, and first removes the packages of other builds from /out.
@@ -84,6 +84,10 @@
 # zfs.ko built that way does not link. Built apart, configure checks them and zfs.ko uses its own
 # code where it may not use the kernel's.
 #
+# ZFS stays a module of its own, in the kernel package, and is not built into the kernel
+# (CONFIG_ZFS=y): the CDDL of ZFS in the image of the kernel would be the clearest form of its
+# licence conflict with the GPL.
+#
 # The config is that of Debian, with these changes:
 #   - with KEEP, the keep list of PACKAGE, only the modules it keeps (make localmodconfig)
 #   - the kernel trusts no keys of Debian, and every module, zfs.ko too, is signed with a key that
@@ -109,9 +113,9 @@
 # Comments start with #. The modules of a directory are those its Makefiles build.
 #
 # The container gets:
-#   /src    the directory of this script, read-only: the templates of zfs-modules in
-#           deb/zfs-modules, the parts that go into the postinst and the postrm of linux-image in
-#           deb/linux-image, and the postinst of PACKAGE in deb/meta, the same for every kernel
+#   /src    the directory of this script, read-only: the parts that go into the postinst and the
+#           postrm of linux-image in deb/linux-image, and the postinst of PACKAGE in deb/meta, the
+#           same for every kernel
 #   /package
 #           the package directory of PACKAGE, read-only: its control file in deb/<PACKAGE>,
 #           its man page in man/<PACKAGE>.7 and its keep list; that of hd-kernel is /src
@@ -521,7 +525,7 @@ DEBNN="$(grep -oE '\+deb[0-9]+(\.[0-9]+)?' <<< "${DEBIAN_RELEASE}")"
 # shared layer of the Dockerfile without its comments and empty lines: everything before the
 # layers of the suites, which have the packages of the other builds, so that a change to those
 # does not make a new kernel.
-inputs="$(cd /src && find build-kernel.sh deb/linux-image deb/zfs-modules deb/meta -type f | LC_ALL=C sort | xargs sha256sum)"
+inputs="$(cd /src && find build-kernel.sh deb/linux-image deb/meta -type f | LC_ALL=C sort | xargs sha256sum)"
 # The patches of HyprDebian that the sources of this build get.
 mapfile -t patches < <(source_patches linux "${KERNEL_VERSION}"
   source_patches zfs-linux "${ZFS_VERSION}")
@@ -544,7 +548,6 @@ if [[ "${MODE}" == "test" ]]; then
   TAG="${TAG}test"
 fi
 KERNEL_DEB_VERSION="${KERNEL_VERSION}+hd${HD_VERSION}"
-ZFS_DEB_VERSION="${ZFS_VERSION}+hd${HD_VERSION}"
 # The sources, and the directory of this build with its kernel tree. Their paths do not change
 # with the versions.
 KERNEL_DIR=/work/src/linux
@@ -784,8 +787,9 @@ fi
 make -C module clean
 time make -j"${JOBS}" -C module modules
 
-# The modules go where those of the kernel package are, under extra/zfs as in zfs-modules of Debian.
-# sed reads the whole list, so dpkg-deb does not end on a closed pipe, as it would with head.
+# The modules of ZFS go where the other modules of the kernel package are, under extra/zfs as in
+# zfs-modules of Debian. sed reads the whole list, so dpkg-deb does not end on a closed pipe, as it
+# would with head.
 moddir="$(dpkg-deb -c "${image_deb}" | grep -o "[a-z/.]*/modules/${RELEASE}/kernel/" | sed -n 1p)"
 moddir="${moddir#.}"
 moddir="${moddir%kernel/}"
@@ -794,11 +798,9 @@ moddir="${moddir%kernel/}"
 fill() {
   sed -e "s|@RELEASE@|${RELEASE}|g" \
     -e "s|@KERNEL_DEB_VERSION@|${KERNEL_DEB_VERSION}|g" \
-    -e "s|@ZFS_DEB_VERSION@|${ZFS_DEB_VERSION}|g" \
     -e "s|@META_DEB_VERSION@|${META_DEB_VERSION}|g" \
     -e "s|@KERNEL_VERSION@|${KERNEL_VERSION}|g" \
     -e "s|@ZFS_VERSION@|${ZFS_VERSION}|g" \
-    -e "s|@ZFS_UPSTREAM@|${ZFS_UPSTREAM}|g" \
     -e "s|@SUITE@|${SUITE}|g" \
     -e "s|@PACKAGE@|${PACKAGE}|g" \
     -e "s|@MODDIR@|${moddir}|g" \
@@ -808,12 +810,13 @@ fill() {
 }
 
 # The module index that depmod writes, in the directory of the modules of a kernel. make
-# modules_install, and so make bindeb-pkg, writes it into the kernel package, without the ZFS module
-# of zfs-modules, which only the postinst of zfs-modules adds. A reinstall of the kernel package
-# would put that index back and build an initrd without ZFS, as the postinst of zfs-modules does not
-# run again. So the package leaves out the index, and its postinst writes it, before the hooks build
-# the initrd, and its postrm removes it; modules.order, modules.builtin and
-# modules.builtin.modinfo come from make modules_install and stay in the package.
+# modules_install, and so make bindeb-pkg, writes it into the kernel package, with only the modules
+# of the kernel tree. A reinstall of the kernel package would put that index back, without the
+# modules that DKMS built for the kernel, and the hooks would build an initrd without them. So the
+# package leaves out the index, as the kernels of Debian do, and its postinst writes it from the
+# modules on the disk, before the hooks build the initrd, and its postrm removes it; modules.order,
+# modules.builtin and modules.builtin.modinfo come from make modules_install and stay in the
+# package.
 INDEX=(modules.alias modules.alias.bin modules.builtin.alias.bin modules.builtin.bin modules.dep
   modules.dep.bin modules.devname modules.softdep modules.symbols modules.symbols.bin
   modules.weakdep)
@@ -832,36 +835,17 @@ insert_script() {
   rm -f "${part}"
 }
 
-echo "--> Taking the module index out of the kernel package..."
+echo "--> Signing the ZFS module..."
 stage="${BUILD_DIR}/image-deb"
 rm -rf "${stage}"
 dpkg-deb -R "${image_deb}" "${stage}"
-for index in "${INDEX[@]}"; do
-  rm -f "${stage}${moddir}${index}"
-done
-# The lines of md5sums are "<md5>  <path>", the path without its leading /.
-awk -v dir="${moddir#/}" -v index_files="${INDEX[*]}" '
-  BEGIN { n = split(index_files, names, " "); for (i = 1; i <= n; i++) drop[dir names[i]] = 1 }
-  !($2 in drop)' "${stage}/DEBIAN/md5sums" > "${stage}/md5sums"
-mv "${stage}/md5sums" "${stage}/DEBIAN/md5sums"
-chmod 0644 "${stage}/DEBIAN/md5sums"
-insert_script /src/deb/linux-image/postinst "${stage}/DEBIAN/postinst"
-insert_script /src/deb/linux-image/postrm "${stage}/DEBIAN/postrm"
-sed -i -e "s|^Installed-Size: .*|Installed-Size: $(du -sk --apparent-size --exclude=DEBIAN "${stage}" | cut -f1)|" \
-  "${stage}/DEBIAN/control"
-dpkg-deb --root-owner-group -Zxz --build "${stage}" "${image_deb}"
-rm -rf "${stage}"
-
-echo "--> Signing the ZFS module..."
-stage="${BUILD_DIR}/zfs-deb"
-rm -rf "${stage}"
-install -d "${stage}/DEBIAN" "${stage}${moddir}extra/zfs"
+install -d "${stage}${moddir}extra/zfs"
 find module -name '*.ko' -exec install -m 0644 {} "${stage}${moddir}extra/zfs/" \;
 for module in "${stage}${moddir}"extra/zfs/*.ko; do
   strip --strip-debug "${module}"
   "${OBJ_DIR}/scripts/sign-file" sha256 "${OBJ_DIR}/certs/signing_key.pem" \
     "${OBJ_DIR}/certs/signing_key.x509" "${module}"
-  # The release names the key that modinfo shows, which hd-bootloader-update compares.
+  # The release names the key that modinfo shows, the key the kernel trusts.
   sig_key="$(modinfo -F sig_key "${module}" | tr -d ':' | tr 'A-F' 'a-f')"
   if [[ "${sig_key:0:4}" != "${KEY}" ]]; then
     echo "${module##*/} is signed with the key ${sig_key}, not one that starts with ${KEY}" >&2
@@ -869,15 +853,52 @@ for module in "${stage}${moddir}"extra/zfs/*.ko; do
   fi
 done
 rm -f "${OBJ_DIR}/certs/signing_key.pem"
+for module in zfs spl; do
+  if [[ ! -f "${stage}${moddir}extra/zfs/${module}.ko" ]]; then
+    echo "The build of ZFS made no ${module}.ko" >&2
+    exit 1
+  fi
+done
 
-echo "--> Packaging the ZFS module..."
-install -D -m 0644 debian/copyright "${stage}/usr/share/doc/zfs-modules-${RELEASE}/copyright"
-fill /src/deb/zfs-modules/control "${stage}/DEBIAN/control" "${stage}"
-fill /src/deb/zfs-modules/postinst "${stage}/DEBIAN/postinst" "${stage}"
-fill /src/deb/zfs-modules/postrm "${stage}/DEBIAN/postrm" "${stage}"
-chmod 0755 "${stage}/DEBIAN/postinst" "${stage}/DEBIAN/postrm"
-zfs_deb="${BUILD_DIR}/zfs-modules-${RELEASE}_${ZFS_DEB_VERSION}_amd64.deb"
-dpkg-deb --root-owner-group --build "${stage}" "${zfs_deb}"
+echo "--> Adding the ZFS module to the kernel package, without the module index..."
+# The copyright of ZFS goes below that of the kernel: a package has one copyright file.
+doc="${stage}/usr/share/doc/linux-image-${RELEASE}"
+if [[ ! -f "${doc}/copyright" ]]; then
+  echo "The kernel package of make bindeb-pkg has no ${doc#"${stage}"}/copyright" >&2
+  exit 1
+fi
+{
+  echo
+  echo "--- OpenZFS (zfs.ko, spl.ko), CDDL-1.0 ---"
+  echo
+  cat debian/copyright
+} >> "${doc}/copyright"
+for index in "${INDEX[@]}"; do
+  rm -f "${stage}${moddir}${index}"
+done
+# The lines of md5sums are "<md5>  <path>", the path without its leading /: without the index, with
+# the ZFS modules, and with the copyright file as it is now.
+awk -v dir="${moddir#/}" -v index_files="${INDEX[*]}" -v copyright="${doc#"${stage}/"}/copyright" '
+  BEGIN { n = split(index_files, names, " "); for (i = 1; i <= n; i++) drop[dir names[i]] = 1 }
+  !($2 in drop) && $2 != copyright' "${stage}/DEBIAN/md5sums" > "${stage}/md5sums"
+(cd "${stage}" && md5sum "${doc#"${stage}/"}/copyright" "${moddir#/}"extra/zfs/*.ko) \
+  >> "${stage}/md5sums"
+mv "${stage}/md5sums" "${stage}/DEBIAN/md5sums"
+chmod 0644 "${stage}/DEBIAN/md5sums"
+insert_script /src/deb/linux-image/postinst "${stage}/DEBIAN/postinst"
+insert_script /src/deb/linux-image/postrm "${stage}/DEBIAN/postrm"
+# It provides zfs-modules, as zfs-modules of Debian does, on the Provides line of make bindeb-pkg
+# when it has one.
+provides="zfs-modules (= ${ZFS_UPSTREAM})"
+if grep -q '^Provides:' "${stage}/DEBIAN/control"; then
+  sed -i -e "s|^Provides: .*|&, ${provides}|" "${stage}/DEBIAN/control"
+else
+  sed -i -e "/^Architecture:/a Provides: ${provides}" "${stage}/DEBIAN/control"
+fi
+sed -i -e "s|^Installed-Size: .*|Installed-Size: $(du -sk --apparent-size --exclude=DEBIAN "${stage}" | cut -f1)|" \
+  "${stage}/DEBIAN/control"
+dpkg-deb --root-owner-group -Zxz --build "${stage}" "${image_deb}"
+rm -rf "${stage}"
 
 echo "--> Packaging ${PACKAGE}..."
 stage="${BUILD_DIR}/meta-deb"
@@ -897,11 +918,11 @@ rm -f "${OBJ_DIR}.building"
 # The packages go to /out last, and their build-id after them, so a build that stops halfway
 # leaves none that a later build takes for its own.
 echo "--> Copying the packages to /out..."
-install -m 0644 "${image_deb}" "${headers_deb}" "${zfs_deb}" "${meta_deb}" /out/
+install -m 0644 "${image_deb}" "${headers_deb}" "${meta_deb}" /out/
 {
   echo "id ${ID}"
   echo "release ${RELEASE}"
-  for deb in "${image_deb}" "${headers_deb}" "${zfs_deb}" "${meta_deb}"; do
+  for deb in "${image_deb}" "${headers_deb}" "${meta_deb}"; do
     echo "package ${deb##*/}"
   done
 } > "${BUILD_DIR}/${BUILD_ID}"
@@ -913,7 +934,7 @@ if [[ -d /cache ]]; then
   echo "--> Storing the packages of ${ID}, release ${RELEASE}, in the cache..."
   rm -rf "${CACHE}.new"
   install -d "${CACHE}.new/${ID}"
-  install -m 0644 "${image_deb}" "${headers_deb}" "${zfs_deb}" "${meta_deb}" \
+  install -m 0644 "${image_deb}" "${headers_deb}" "${meta_deb}" \
     "${BUILD_DIR}/${BUILD_ID}" "${CACHE}.new/${ID}/"
   rm -rf "${CACHE}"
   mv "${CACHE}.new" "${CACHE}"

@@ -59,7 +59,7 @@
             }
           }
         ],
-        "currentTab": 1
+        "currentTab": 2
       }
     ],
     "direction": "vertical"
@@ -226,13 +226,15 @@
       "bases:Create new base": false
     }
   },
-  "active": "b30eff6b7bd66905",
+  "active": "6bd64b5330079250",
   "lastOpenFiles": [
+    "HyprDebian/Glossary.md.tmp.5382.18f8aa2e67ae",
+    "HyprDebian/Glossary.md.tmp.5382.a583c83b2fb1",
+    "Procedures/Tasks/Create a data pool.md",
     "packages/hd-bootloader.md.tmp.4343.bef69eee4e14",
     "packages/hd-bootloader.md.tmp.4343.aa67527a4073",
     "packages/hd-bootloader.md.tmp.4343.76999e64aeca",
     "Procedures/Tasks/Make a pool key.md",
-    "Procedures/Tasks/Create a data pool.md",
     "Procedures/Tasks/Recreate a pool encrypted.md",
     "Procedures/Encrypt a data pool.md",
     "adr/0016-one-touch-opens-the-estate-for-2-minutes.md",
@@ -261,8 +263,6 @@
     "Procedures/New repo.md",
     "Procedures/New ca.md",
     "Procedures/Installing and enrolling a new system.md.tmp.119987.44c5045e2902",
-    "Procedures/New Estate.md.tmp.119987.01f847248568",
-    "Procedures/Tasks/Harden a system.md.tmp.119987.cda05cfdd422",
-    "Procedures/Tasks/Add a role.md.tmp.119987.9321900cfa8c"
+    "Procedures/New Estate.md.tmp.119987.01f847248568"
   ]
 }

@@ -7,11 +7,11 @@
 # of the Makefile of hd-kernel, and make deb builds into build/<suite>:
 #
 #   linux-image-<release>_<version>_amd64.deb
-#               the kernel and its modules
-#   zfs-modules-<release>_<version>_amd64.deb
-#               zfs.ko and spl.ko, in /lib/modules/<release>/extra/zfs
+#               the kernel and its modules, zfs.ko and spl.ko of ZFS among
+#               them, in /lib/modules/<release>/extra/zfs; it provides
+#               zfs-modules
 #   hd-kernel-vm_<version>_amd64.deb
-#               depends on both, with the man page in man/; installing it
+#               depends on it, with the man page in man/; installing it
 #               switches a vm to the kernel of HyprDebian for vms
 #   linux-headers-<release>_<version>_amd64.deb
 #               the headers of the kernel, for DKMS, which nothing depends

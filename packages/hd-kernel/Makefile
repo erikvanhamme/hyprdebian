@@ -12,14 +12,13 @@
 #
 #   make deb    build the packages of every suite, into build/<suite>:
 #                 linux-image-<release>_<version>_amd64.deb
-#                               the kernel and its modules, without
+#                               the kernel and its modules, zfs.ko and
+#                               spl.ko of ZFS among them, in
+#                               /lib/modules/<release>/extra/zfs, without
 #                               the module index, which its postinst
-#                               writes
-#                 zfs-modules-<release>_<version>_amd64.deb
-#                               zfs.ko and spl.ko, in
-#                               /lib/modules/<release>/extra/zfs
+#                               writes; it provides zfs-modules
 #                 hd-kernel_<version>_amd64.deb
-#                               depends on both, with the man page in man/;
+#                               depends on it, with the man page in man/;
 #                               installing it switches a system to the
 #                               kernel of HyprDebian
 #                 linux-headers-<release>_<version>_amd64.deb

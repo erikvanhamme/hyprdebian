@@ -302,7 +302,8 @@ b_kernel() {
 }
 
 # The ZFS tools and the initramfs hook, which adds the module of the kernel to its initrd. The
-# module itself comes with the kernel, as zfs-modules, which hd-base takes in place of zfs-dkms.
+# module itself is in the kernel package, which provides zfs-modules, which hd-base takes in place
+# of zfs-dkms.
 b_zfs_support() {
     in_target env DEBIAN_FRONTEND=noninteractive apt install -y zfsutils-linux zfs-initramfs
 }

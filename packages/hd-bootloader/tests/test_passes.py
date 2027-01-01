@@ -42,7 +42,7 @@ class Pass(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
-        for name in ("bin", "boot", "modules", "dpkg-info", "var-tmp", "lib"):
+        for name in ("bin", "boot", "var-tmp", "lib"):
             (self.dir / name).mkdir()
         fakes.install(self.dir / "bin")
         self.log = self.dir / "log"
@@ -94,8 +94,7 @@ class Pass(unittest.TestCase):
         self.log.write_text("")
         argv = ["hd-bootloader-update", "--config", str(self.config), "--bootloader-dir", str(self.dir / "lib"),
                 "--assets-stub", str(self.dir / "lib" / "assets.efi"), "--boot-dir", str(self.dir / "boot"),
-                "--modules-dir", str(self.dir / "modules"), "--mok", str(self.dir / "no-mok"),
-                "--dpkg-info", str(self.dir / "dpkg-info"), "--cache-dir", str(self.dir / "cache"),
+                "--mok", str(self.dir / "no-mok"), "--cache-dir", str(self.dir / "cache"),
                 "--db-key", str(self.db_key if signed else self.dir / "no-key"),
                 "--db-cert", str(self.db_cert)]
         for esp in self.esps if esps is None else esps:

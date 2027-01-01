@@ -4,8 +4,8 @@ hd-kernel-server \- the HyprDebian kernel for servers
 .SH DESCRIPTION
 The package
 .B hd-kernel-server
-depends on the most recent HyprDebian kernel for servers of the suite and its
-ZFS module, so that they are installed and upgraded with it:
+depends on the most recent HyprDebian kernel for servers of the suite, so that
+it is installed and upgraded with it:
 .TP
 .BI linux-image- release
 The kernel of
@@ -13,13 +13,11 @@ The kernel of
 the kernel of Debian, with the patches and the config of Debian and the
 patches of HyprDebian, built by the build server of HyprDebian, but with only
 the modules that a server needs.
-.TP
-.BI zfs-modules- release
-The ZFS module of the
+It also holds the ZFS module of the
 .B zfs-linux
 of Debian, built against that kernel, in
-.IR /lib/modules/ release /extra/zfs .
-It provides
+.IR /lib/modules/ release /extra/zfs ,
+and provides
 .BR zfs-modules ,
 which
 .B zfs-initramfs
@@ -85,8 +83,7 @@ with, as
 shows it in
 .BR sig_key .
 Every build makes a new key, so every build has a release of its own, also
-two builds of the same sources: it installs next to the kernel that runs, and
-apt never pairs the kernel of one build with the ZFS module of another.
+two builds of the same sources: it installs next to the kernel that runs.
 The version of
 .B hd-kernel-server
 ends in

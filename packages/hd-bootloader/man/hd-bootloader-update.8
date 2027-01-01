@@ -47,9 +47,7 @@ A kernel whose initrd holds no
 .IR zfs.ko ,
 compressed or not, as
 .BR lsinitramfs (8)
-lists it, and that has no ZFS built in, by
-.IR /lib/modules/ version /modules.builtin ,
-cannot mount the root and gets no UKI.
+lists it, cannot mount the root and gets no UKI.
 The initrd counts, not
 .IR /lib/modules :
 when DKMS builds the module after the initrd was built,
@@ -67,28 +65,6 @@ those of the kernels with such a UKI.
 .I EFI/hyprdebian/manifest.json
 the manifest: the fingerprint, the size and the signature of each of these files, see
 .BR "THE MANIFEST" .
-.PP
-Before it writes the UKI of a kernel of
-.BR hd-kernel (7),
-one whose ZFS module comes from the package
-.BI zfs\-modules\- release\fR,
-it compares the key that
-.I spl.ko
-and
-.I zfs.ko
-of that package are signed with, the
-.B sig_key
-of
-.BR modinfo (8),
-with that of a module of
-.BI linux\-image\- release\fR,
-by the file lists of dpkg.
-Under Secure Boot the kernel refuses a module signed with another key, and the initrd then cannot load ZFS.
-When the keys differ, it writes no UKI of that kernel: a UKI of it already on the ESP stays as it is, in its
-place in the menu.
-It writes everything else, and then fails with a message that names the release and the keys, so the apt run
-that called it fails too.
-The ZFS module of DKMS, signed with the DKMS MOK, is not checked.
 .PP
 No pool key of a data pool may be in a UKI, as the ESP is not encrypted.
 Before it writes the UKI of a kernel, it lists the initrd with
@@ -108,9 +84,10 @@ Both checks run on the listing of the initrd, which is kept in
 with the sha256 of the initrd: an initrd is listed again only when it changed, and the checks run on
 the kept listing in every run, so a changed keylocation is still checked.
 The listings of initrds that are gone are removed.
-An initrd that holds a key file is refused in the same way: no UKI of that
-kernel is written, a UKI of it already on the ESP stays as it is, and it fails
-with a message that names the kernel and the key files.
+An initrd that holds a key file is refused: no UKI of that kernel is written,
+a UKI of it already on the ESP stays as it is, in its place in the menu.
+It writes everything else, and then fails with a message that names the kernel
+and the key files, so the apt run that called it fails too.
 .PP
 See
 .BR hd-bootloader (7)
@@ -222,17 +199,6 @@ Where the kernels are;
 .I /boot
 by default.
 .TP
-.BI \-\-modules\-dir " dir"
-Where the modules of the kernels are, to find ZFS built in;
-.I /lib/modules
-by default.
-.TP
-.BI \-\-dpkg\-info " dir"
-Where the file lists of dpkg of the installed packages are, to find the modules of a kernel and of its ZFS
-module for the check of their keys;
-.I /var/lib/dpkg/info
-by default.
-.TP
 .BI \-\-mok " file"
 The certificate of the DKMS MOK, DER or PEM;
 .I /var/lib/dkms/mok.pub
@@ -301,7 +267,6 @@ The listings of the initrds.
 .BR hd-secboot (7),
 .BR hd-zfs-load-keys (8),
 .BR lsinitramfs (8),
-.BR modinfo (8),
 .BR sbverify (1),
 .BR update-initrds (8),
 .BR ukify (1),

@@ -1,7 +1,7 @@
 # The build of a HyprDebian kernel, for the Makefile of the package directory of a kernel, which
 # sets these and then includes this file:
 #
-#   PACKAGE   the package that depends on the kernel and its ZFS module; the package directory
+#   PACKAGE   the package that depends on the kernel, with its ZFS module; the package directory
 #             has its control file in deb/$(PACKAGE)/control and its man page in
 #             man/$(PACKAGE).7
 #   TAG       what the release of the kernel has in front of its build part:
@@ -10,8 +10,8 @@
 #             config of Debian, see build-kernel.sh; empty to keep them all
 #
 # The package directory also has the version of its packages in version.json. build-kernel.sh,
-# next to this file, does the work, with the templates of the package of the ZFS module in
-# deb/zfs-modules next to it. The Makefile of hd-kernel describes the targets.
+# next to this file, does the work, with the templates of the maintainer scripts in deb/ next to
+# it. The Makefile of hd-kernel describes the targets.
 
 # The directory of this file, of build-kernel.sh.
 KERNEL_SRC := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))

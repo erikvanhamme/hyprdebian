@@ -15,4 +15,4 @@ Until this change the release held only the input hash, so two builds of one com
 - The release can no longer be computed from the inputs alone. The check that skips a release that is already built, and the kernel cache (`HD_KERNEL_CACHE`), find earlier builds by the input id, kept next to their packages, not by the release.
 - The build makes its signing key itself, before it sets `CONFIG_LOCALVERSION`, as the release needs the key's identifier.
 - A system installed from a live cd with a local build moves to the build server's build once that build is newer, as a new kernel next to the old one.
-- `hd-bootloader-update` still refuses to write a UKI whose `spl.ko` or `zfs.ko` is signed with a key other than the kernel's own, in case a mixed pair arrives some other way.
+- `hd-bootloader-update` refused to write a UKI whose `spl.ko` or `zfs.ko` was signed with a key other than the kernel's own, in case a mixed pair arrived some other way. That guard went when the ZFS module moved into the kernel package, `linux-image-<release>`: the kernel and its ZFS module are one package of one build, so a mixed pair can no longer be installed.

@@ -19,8 +19,8 @@ after every dpkg run of apt, so the module reaches the initrd in the same
 run.
 
 The ctime of the module counts, not its mtime: dpkg gives a file the mtime
-it has in its package, so a packaged module, such as that of
-zfs-modules-<release> of hd-kernel, has the time of its build. The ctime is
+it has in its package, so a packaged module, such as that of the kernel
+package of hd-kernel, has the time of its build. The ctime is
 set when the file is installed. Every kernel with an initrd is checked, not
 only those of the menu, as which kernels the menu shows depends on which
 initrds hold the ZFS module.

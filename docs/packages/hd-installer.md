@@ -221,8 +221,8 @@ The base phase installs Debian on the root of the new system and prepares it:
 | `b_debconf` | Sets the debconf selections of the answers file, if any, and with `Q_DEBCONF_DEFAULTS` the defaults of the packages it has none of, in the new system. |
 | `b_console` | Installs and asks the locales, the time zone, the keyboard and the console font; a package with debconf selections, from the answers file or the defaults, is configured with them, without questions. |
 | `b_initramfs` | Installs `initramfs-tools` with `zstd`, so every initramfs is compressed with zstd, and makes the initramfs not wait for a resume device. |
-| `b_kernel` | Installs the package of the kernel of `Q_KERNEL` from the local repository, which depends on the kernel and the ZFS module of its newest build, `linux-image-<release>` and `zfs-modules-<release>`. The module is built and signed with the kernel, so the system needs neither DKMS nor a compiler, and there is no DKMS MOK. |
-| `b_zfs_support` | Installs the ZFS tools and the initramfs hook, `zfsutils-linux` and `zfs-initramfs`. The module comes with the kernel, as `zfs-modules`, which `hd-base` takes in place of `zfs-dkms`. |
+| `b_kernel` | Installs the package of the kernel of `Q_KERNEL` from the local repository, which depends on the kernel package of its newest build, `linux-image-<release>`, with the ZFS module in it. The module is built and signed with the kernel, so the system needs neither DKMS nor a compiler, and there is no DKMS MOK. |
+| `b_zfs_support` | Installs the ZFS tools and the initramfs hook, `zfsutils-linux` and `zfs-initramfs`. The module is in the kernel package, which provides `zfs-modules`, which `hd-base` takes in place of `zfs-dkms`. |
 | `b_esp` | Mounts the EFI system partitions on `/boot/efi` and `/boot/efi2` in the new system. |
 | `b_firmware` | Adds `pkg_firmware`, before `pkg_esps`, so the UKIs have the firmware in their initrd. |
 | `b_bootloader` | Marks `hd-bootloader-txt` and `efibootmgr`. |

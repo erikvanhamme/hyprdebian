@@ -86,8 +86,7 @@
 #               tests/pack_image.py writes with png2bin.py, as the graphical
 #               frontend does; then the unittest tests in tests/test_*.py: of
 #               update-bootloader.py the names of the UKIs, the check of the
-#               keys of the ZFS modules, which needs openssl and modinfo, the
-#               check of the initrds for the ZFS module and for pool keys, and
+#               initrds for the ZFS module and for pool keys, and
 #               in tests/test_passes.py, with the fake ukify, sbsign, sbverify
 #               and lsinitramfs of tests/fakes.py, which files a run builds,
 #               signs and writes by the manifests of the ESPs, the listings of

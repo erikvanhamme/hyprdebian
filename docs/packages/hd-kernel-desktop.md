@@ -12,7 +12,7 @@ The network protocols SCTP and TIPC, which the kernel loads when any user opens 
 `keep-modules` in the package directory lists them, see [The keep list](hd-kernel.md#the-keep-list).
 
 ## The packages
-`make deb` builds four packages for each suite, `trixie` and `unstable`, each only for the repository of its suite: `linux-image-<release>`, `zfs-modules-<release>` and `linux-headers-<release>`, as for [hd-kernel](hd-kernel.md#the-packages), and `hd-kernel-desktop`, which depends on the exact versions of the kernel and its ZFS module and installs the man page `man hd-kernel-desktop`.
+`make deb` builds three packages for each suite, `trixie` and `unstable`, each only for the repository of its suite: `linux-image-<release>`, the kernel package, with the ZFS module in it, and `linux-headers-<release>`, as for [hd-kernel](hd-kernel.md#the-packages), and `hd-kernel-desktop`, the kernel meta package, which depends on the exact version of the kernel package and installs the man page `man hd-kernel-desktop`.
 
 The release is `<x.y.z>+debNN-hddesktop-<id>-<key>-amd64`, such as `6.12.122+deb13-hddesktop-6adb5f-7a6e-amd64`, as for [hd-kernel](hd-kernel.md#the-packages): the input id `<id>` comes from the versions of `linux`, `zfs-linux` and `hd-kernel-desktop`, the files that `hd-kernel` builds with, and `deb/`, `man/` and `keep-modules` of the package directory, and `<key>` from the module signing key of the build, so every build has a release of its own. The version of `hd-kernel-desktop` ends in the UTC time of the build, so the newest build wins.
 
@@ -61,5 +61,5 @@ packages/hd-kernel/deb/meta/postinst
 | --- | --- |
 | `/boot/vmlinuz-<release>` | The kernel. |
 | `/lib/modules/<release>` | Its modules. |
-| `/lib/modules/<release>/extra/zfs` | The ZFS module. |
+| `/lib/modules/<release>/extra/zfs` | The ZFS module, `zfs.ko` and `spl.ko`. |
 | `/usr/share/man/man7/hd-kernel-desktop.7.gz` | The man page. |

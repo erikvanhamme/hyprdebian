@@ -124,31 +124,18 @@ The most recent kernels are those installed last: their /boot/vmlinuz-* has the
 latest change time, as its modification time is that of the build of the kernel,
 which can be older than the build of the kernel that runs.
 A kernel whose initrd holds no ZFS module, zfs.ko, compressed or not, as
-lsinitramfs lists it, and that has no ZFS built in (modules.builtin in
-/lib/modules/<version>), cannot mount the root and gets no UKI. The initrd
-counts, not /lib/modules: when DKMS builds the module after the postinst of
-the kernel built its initrd, /lib/modules has it and the initrd does not,
-until update-initrds rebuilds it at the end of the apt run. And a kernel of
-Debian whose DKMS module is gone has an initrd without it once that is
-rebuilt. When the ESP already has a UKI of such a kernel, it stays as it is,
-as long as the kernel is in /boot and there is a DKMS MOK: its initrd holds
-the ZFS module that the kernel lost, so it is the way back when the kernel
-that replaced it does not boot. It is not built again while the initrd has
-no module, and its rows come below those of the other kernels, in the slots
-that they leave. Other HyprDebian-Kernel-*.efi files in EFI/Linux are
-removed.
-
-The kernel refuses a module that is not signed with its own key under
-Secure Boot, and then the initrd cannot load ZFS. So before it writes the
-UKI of a kernel of hd-kernel, one whose ZFS module comes from the package
-zfs-modules-<release>, the key that spl.ko and zfs.ko of that package are
-signed with, as modinfo shows it in sig_key, is compared with that of a
-module of linux-image-<release>, by the file lists of dpkg in --dpkg-info.
-When they differ, the UKI of that kernel is not written: a UKI of it already
-on the ESP stays as it is, in its place in the menu, everything else is
-written, and the script fails with a message that names the release and
-the keys, so the apt run that called it fails too. The ZFS module of DKMS,
-signed with the DKMS MOK, is not checked: its key differs on purpose.
+lsinitramfs lists it, cannot mount the root and gets no UKI; a kernel with
+ZFS built in is not supported. The initrd counts, not /lib/modules: when
+DKMS builds the module after the postinst of the kernel built its initrd,
+/lib/modules has it and the initrd does not, until update-initrds rebuilds
+it at the end of the apt run. And a kernel of Debian whose DKMS module is
+gone has an initrd without it once that is rebuilt. When the ESP already has
+a UKI of such a kernel, it stays as it is, as long as the kernel is in /boot
+and there is a DKMS MOK: its initrd holds the ZFS module that the kernel
+lost, so it is the way back when the kernel that replaced it does not boot.
+It is not built again while the initrd has no module, and its rows come
+below those of the other kernels, in the slots that they leave. Other
+HyprDebian-Kernel-*.efi files in EFI/Linux are removed.
 
 A UKI holds its initrd, and the ESP is not encrypted, so no pool key of a
 data pool may be in an initrd (STOR-6 of Security in the docs): the zdev
@@ -157,9 +144,10 @@ other hook could copy a key as well. So before it writes the UKI of a
 kernel, the files of its initrd, as lsinitramfs lists them, are compared
 with the key files of the imported pools: the path of every file://
 keylocation of an encryption root, from zfs list. An initrd that holds one
-is refused in the same way: its UKI is not written, a UKI of it already on
-the ESP stays as it is, and the script fails with a message that names the
-kernel and the key files. The check goes by path, not by content, and
+is refused: its UKI is not written, a UKI of it already on the ESP stays as
+it is, in its place in the menu, everything else is written, and the script
+fails with a message that names the kernel and the key files, so the apt run
+that called it fails too. The check goes by path, not by content, and
 without zfs or an imported pool there are no key files to look for.
 
 Both checks of an initrd, whether it holds the ZFS module and whether it
@@ -201,9 +189,8 @@ made for a file whose entry in the manifest does not say that it is signed
 with the db certificate of now. Without the keys the files are written
 unsigned, with a message saying so.
 
-Needs systemd-ukify, and for the UKIs systemd-boot-efi; modinfo of kmod
-for the check of the keys, and lsinitramfs of initramfs-tools-core for the
-checks of the initrds. Signing needs sbsigntool. The graphical frontend
+Needs systemd-ukify, and for the UKIs systemd-boot-efi; lsinitramfs of
+initramfs-tools-core for the checks of the initrds. Signing needs sbsigntool. The graphical frontend
 needs python3-pil and fontconfig.
 
 The packages hd-bootloader-gfx (graphical) and hd-bootloader-txt (text) install
@@ -393,27 +380,19 @@ def load_config(path):
     return config, frontend
 
 
-def zfs_built_in(modules_dir, version):
-    """True if the kernel version has ZFS built in, by modules.builtin in modules_dir/version."""
-    builtin = modules_dir / version / "modules.builtin"
-    return builtin.is_file() and any(line.endswith("/zfs.ko") for line in builtin.read_text().split())
+def has_zfs(initrd):
+    """True if the kernel of the initrd can mount the root: zfs.ko, compressed or not, in its initrd.
 
-
-def has_zfs(modules_dir, version, initrd):
-    """True if the kernel version can mount the root: ZFS built in, or zfs.ko, compressed or not, in its initrd.
-
-    The initrd counts, not modules_dir: the module may have come after the
+    The initrd counts, not /lib/modules: the module may have come after the
     initrd was built, as when DKMS builds it after the postinst of the
     kernel, and then the UKI of that initrd cannot load ZFS.
     """
-    if zfs_built_in(modules_dir, version):
-        return True
     if not initrd.is_file():
         return False
     return any(ZFS_MODULE.match(os.path.basename(path)) for path in initrd_files(initrd))
 
 
-def find_kernels(boot_dir, modules_dir):
+def find_kernels(boot_dir):
     """Returns (version, vmlinuz, initrd) of the KERNEL_COUNT most recent kernels, newest first.
 
     Kernels without an initrd or without a ZFS module in their initrd are
@@ -435,7 +414,7 @@ def find_kernels(boot_dir, modules_dir):
         name = uki_name(version)
         if name in names:
             continue
-        if not has_zfs(modules_dir, version, initrd):
+        if not has_zfs(initrd):
             print(f"Skipping {version}: no ZFS module in {initrd}", flush=True)
             continue
         names.add(name)
@@ -466,64 +445,6 @@ def uki_name(version):
 def tool(name):
     """The path of the command name, also when PATH does not have the sbin directories; None when it is missing."""
     return shutil.which(name) or shutil.which(name, path=SBIN)
-
-
-def modinfo():
-    """The path of modinfo."""
-    found = tool("modinfo")
-    if found is None:
-        sys.exit("modinfo is missing; install kmod to check the keys of the ZFS modules")
-    return found
-
-
-def sig_key(module):
-    """The identifier of the key that the module file is signed with, as modinfo shows it; "" when unsigned."""
-    result = subprocess.run([modinfo(), "-F", "sig_key", module], capture_output=True, text=True)
-    if result.returncode != 0:
-        sys.exit(f"{module}: modinfo cannot read it: {result.stderr.strip()}")
-    return result.stdout.strip()
-
-
-def package_modules(dpkg_info, package):
-    """The modules, *.ko and compressed ones, in the file list of the installed package; None when it has none."""
-    listing = dpkg_info / f"{package}.list"
-    if not listing.is_file():
-        return None
-    return [Path(line) for line in listing.read_text().splitlines() if re.search(r"\.ko(\.[a-z]+)?$", line)]
-
-
-def key_mismatch(version, dpkg_info):
-    """Why the UKI of the kernel version must not be written, or None when it may.
-
-    Only a kernel of hd-kernel is checked, whose spl.ko and zfs.ko come from
-    the package zfs-modules-<version>: they must be signed with the key of the
-    modules of linux-image-<version>, or the kernel refuses them under Secure
-    Boot. A ZFS module of DKMS is signed with the DKMS MOK on purpose.
-    """
-    zfs = package_modules(dpkg_info, f"zfs-modules-{version}")
-    if zfs is None:
-        return None
-    zfs = [module for module in zfs if module.name.split(".")[0] in ("spl", "zfs")]
-    own = None
-    for module in package_modules(dpkg_info, f"linux-image-{version}") or []:
-        if module.is_file():
-            own = sig_key(module)
-            if own:
-                break
-    if not own:
-        return f"{version}: no module of linux-image-{version} is signed, to compare the ZFS module with"
-    wrong = []
-    for module in zfs:
-        key = sig_key(module)
-        if key != own:
-            wrong.append(f"{module.name} with {key or 'no key'}")
-    if not wrong:
-        return None
-    return (
-        f"{version}: the ZFS module of zfs-modules-{version} is signed with another key than the "
-        f"kernel: {', '.join(wrong)}, the modules of linux-image-{version} with {own}; under Secure "
-        "Boot the kernel does not load it"
-    )
 
 
 def pool_key_files():
@@ -652,16 +573,15 @@ def pool_keys_in(version, initrd, key_files):
     return f"{version}: its initrd {initrd} holds {what} {keys}; its UKI would put {'it' if len(found) == 1 else 'them'} on the ESP"
 
 
-def check_kernels(kernels, dpkg_info):
-    """Returns {version: [why]} of the kernels whose UKI must not be written: those whose ZFS module
-    is signed with another key than the kernel, and those whose initrd holds a pool key."""
+def check_kernels(kernels):
+    """Returns {version: [why]} of the kernels whose UKI must not be written: those whose initrd
+    holds a pool key."""
     key_files = pool_key_files()
     refused = {}
     for version, _, initrd in kernels:
-        problems = [key_mismatch(version, dpkg_info), pool_keys_in(version, initrd, key_files)]
-        problems = [problem for problem in problems if problem is not None]
-        if problems:
-            refused[version] = problems
+        problem = pool_keys_in(version, initrd, key_files)
+        if problem is not None:
+            refused[version] = [problem]
     return refused
 
 
@@ -999,7 +919,7 @@ def build_ukis(config, frontend, esps, kernels, signing, refused, work):
     return names
 
 
-def keep_ukis(esp, boot_dir, modules_dir, names, signing):
+def keep_ukis(esp, boot_dir, names, signing):
     """Returns the names of the UKIs on the ESP to keep, newest first, of the kernels in boot_dir
     without a ZFS module in their initrd, in the slots that the UKIs in names leave.
 
@@ -1018,7 +938,7 @@ def keep_ukis(esp, boot_dir, modules_dir, names, signing):
         uki = esp.root / path
         if name in names or name in kept or not uki.is_file():
             continue
-        if has_zfs(modules_dir, version, boot_dir / f"initrd.img-{version}"):
+        if has_zfs(boot_dir / f"initrd.img-{version}"):
             continue
         keep_signed(esp, path, signing)
         print(f"Keeping {uki}: the ZFS module of its kernel is only in this UKI", flush=True)
@@ -1138,12 +1058,6 @@ def main():
     )
     parser.add_argument("--boot-dir", type=Path, default=Path("/boot"), help="where the kernels are (default: /boot)")
     parser.add_argument(
-        "--modules-dir",
-        type=Path,
-        default=Path("/lib/modules"),
-        help="where the modules of the kernels are, to find a ZFS module built in (default: /lib/modules)",
-    )
-    parser.add_argument(
         "--mok",
         type=Path,
         default=Path("/var/lib/dkms/mok.pub"),
@@ -1160,13 +1074,6 @@ def main():
         type=Path,
         default=Path("/etc/hyprdebian/secboot/db.crt"),
         help="PEM certificate of the db key (default: /etc/hyprdebian/secboot/db.crt)",
-    )
-    parser.add_argument(
-        "--dpkg-info",
-        type=Path,
-        default=Path("/var/lib/dpkg/info"),
-        help="where the file lists of the installed packages are, to compare the keys of the modules "
-        "(default: /var/lib/dpkg/info)",
     )
     parser.add_argument(
         "--cache-dir",
@@ -1204,16 +1111,16 @@ def main():
 def update(args, esps, config, frontend, bootloader, mok, signing, work):
     """Writes the files to the ESPs, building them in work. Returns the refused kernels (check_kernels)."""
     # 1. The UKIs.
-    kernels = find_kernels(args.boot_dir, args.modules_dir)
+    kernels = find_kernels(args.boot_dir)
     if not kernels:
         sys.exit(f"no kernels with an initrd that holds a ZFS module found in {args.boot_dir}")
     # Why each refused kernel gets no UKI is in the message at the end of the run.
-    refused = check_kernels(kernels, args.dpkg_info)
+    refused = check_kernels(kernels)
     uki_names = build_ukis(config, frontend, esps, kernels, signing, refused, work)
     for esp in esps:
         # The module in a kept UKI is signed with the DKMS MOK.
         if mok:
-            uki_names[esp] += keep_ukis(esp, args.boot_dir, args.modules_dir, uki_names[esp], signing)
+            uki_names[esp] += keep_ukis(esp, args.boot_dir, uki_names[esp], signing)
         if not uki_names[esp]:
             sys.exit(f"no UKI to put in the menu of {esp}; it is left as it is")
 

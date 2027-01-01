@@ -46,6 +46,14 @@ _Avoid_: Buildenv, build environment
 The name a HyprDebian kernel and its modules are installed under, unique to one build of it: two builds of the same sources have different kernel releases and install side by side.
 _Avoid_: Kernel version, uname
 
+**Kernel package**:
+The package of one kernel release, `linux-image-<release>`: the kernel and all its modules, the ZFS module among them.
+_Avoid_: Image package, kernel image
+
+**Kernel meta package**:
+`hd-kernel`, `hd-kernel-vm`, `hd-kernel-server` or `hd-kernel-desktop`: it holds no kernel, and pulls in the kernel package of the newest build of its kind.
+_Avoid_: Kernel package, meta package (alone)
+
 **Part**:
 A named piece of a package with a page of its own, once a package of its own and now provided by it, such as `hd-network` of `hd-base` or `hd-theme` of `hd-desktop`.
 _Avoid_: Component, subpackage, module
